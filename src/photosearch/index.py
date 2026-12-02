@@ -196,7 +196,10 @@ def index(a):
             skip(p, "unreadable"); print(f"\n  skip {p.uuid} ({ex.__class__.__name__}: {ex})"); continue
         if len(batch) >= a.batch:
             flush()
-    flush(); con.commit()
+    flush()
+    if not a.limit:  # the whole library has been through: a first index that stops before this is carried on (watch)
+        con.execute("insert or replace into meta values('indexed', ?)", (datetime.now().isoformat(timespec="seconds"),))
+    con.commit()
     register(con)
     print(f"\ndone: {n} embedded, {skipped} skipped (no local preview / unreadable) in {(time.time()-t0)/60:.1f} min")
     if quick:

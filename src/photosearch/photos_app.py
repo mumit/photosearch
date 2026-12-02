@@ -6,10 +6,18 @@ from pathlib import Path
 
 from .config import DISPLAY_PX, LARGE, SHARP_PX, THUMBS, THUMB_PX
 from . import folders
+from .states import Machine
 from .store import db, photos_db
 from .images import open_image
 from .shared import held
 from .stories import STORY_ID, load_review, story_uuids
+
+# A full-size copy from iCloud, for the page (photos_app.Fetcher). sharp: here, or the preview is big enough.
+FETCH = Machine("fetch", "photos_app.Fetcher", "not asked", {
+    "not asked": {"ask": "fetching", "here": "sharp"},
+    "fetching": {"got": "sharp", "miss": "failed"},
+    "failed": {"ask": "fetching"},
+}, "kept in memory: after a restart, a failed one is \"not asked\" again")
 
 
 def add_now(name, uuids):
@@ -148,9 +156,9 @@ def fetch_in_subprocess(con, uuids, wait=True):
 
 
 class Fetcher:
-    """A background thread working through fetch requests in batches, so pages never wait on iCloud. A photo is
-    "sharp" (its full-size copy is here, or its preview is big enough), "fetching" (asked for and not done),
-    "failed" (the last try didn't get it; asking again tries again) or "not asked"."""
+    """A background thread working through fetch requests in batches, so pages never wait on iCloud. Each photo is in
+    the fetch machine (FETCH): "sharp" (its full-size copy is here, or its preview is big enough), "fetching"
+    (asked for and not done), "failed" (the last try didn't get it; asking again tries again) or "not asked"."""
     def __init__(self, con):
         import queue
         self.con, self.q, self.pending, self.failed = con, queue.Queue(), set(), set()
@@ -177,9 +185,10 @@ class Fetcher:
             self.failed.update(left); self.pending.difference_update(batch)
 
     def status(self, u):
+        """Where u is in the fetch machine (FETCH)."""
         if (LARGE / f"{u}.jpg").exists() or not needs_fetch(self.con, u):
             return "sharp"
-        return "fetching" if u in self.pending else "failed" if u in self.failed else "not asked"
+        return FETCH.check("fetching" if u in self.pending else "failed" if u in self.failed else "not asked")
 
 
 def cmd_fetch(a):

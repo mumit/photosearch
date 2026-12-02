@@ -7,14 +7,29 @@ const GAMES = {
   place: { name: "Guess the Place", glyph: "📍", text: "Drop a pin where you think it was taken.", art: "linear-gradient(180deg, transparent 10%, rgba(14,80,90,.55) 45%, #0b2a30 82%)" },
   first: { name: "Which Came First?", glyph: "⚖️", text: "Two photos. Tap the older one.", art: "linear-gradient(180deg, transparent 10%, rgba(70,40,130,.55) 45%, #1e1236 82%)" },
 };
-// game: which one this is (a round that loads after quitting or a new game drops itself); loading: a round on its way
-const P = { mode: null, round: 0, rounds: 10, players: [], turn: 0, cur: null, guess: null, map: null, layers: [], game: 0, loading: false };
+// game: which one this is (a round that loads after quitting or a new game drops itself); phase: where the game is
+const P = { mode: null, round: 0, rounds: 10, players: [], turn: 0, cur: null, guess: null, map: null, layers: [], game: 0, phase: "menu" };
+// a game's state machine: P.phase moves only by these (gameMove), so a double tap or a round that loads after
+// quitting is refused in one place
+const GAME = {
+  menu: { start: "loading" },
+  loading: { loaded: "guessing", quit: "menu", fail: "menu" },
+  guessing: { guess: "revealed", quit: "menu" },
+  revealed: { next: "loading", end: "over", quit: "menu" },
+  over: { again: "loading", quit: "menu" },
+};
+function gameMove(event) {
+  const to = GAME[P.phase][event];
+  if (!to) throw new Error(`game: can't ${event} when ${P.phase} (it can: ${Object.keys(GAME[P.phase]).join(", ")})`);
+  return P.phase = to;
+}
 const COLORS = ["#f2b33d", "#5cc8ff", "#ff7aa8", "#7bd88f", "#c79bff", "#ff9f5a"];
 views.play = () => { if (!P.mode) playMenu(); };
 const loadCollage = once(async () => (await api("/api/rediscover", { n: 9 })).results);
 function players() { return store.get("players", []); }
 function playMenu() {
-  P.mode = null; P.game++; P.loading = false;
+  if (P.phase !== "menu") gameMove("quit");
+  P.mode = null; P.game++;
   const best = store.get("best", {}), ps = players();
   $("playroot").innerHTML = `
     <div class="kick">Play</div>
@@ -54,15 +69,16 @@ function playMenu() {
 }
 async function startGame(mode) {
   const ps = players();
-  P.mode = mode; P.round = 0; P.turn = -1; P.game++; P.loading = false;
+  gameMove(P.phase === "over" ? "again" : "start");
+  P.mode = mode; P.round = 0; P.turn = -1; P.game++;
   P.players = (ps.length ? ps : ["You"]).map((name, k) => ({ name, score: 0, color: COLORS[k % COLORS.length] }));
   P.rounds = P.players.length > 1 ? 5 * P.players.length : 10;
   if (mode === "place") {
     const game = P.game;
-    try { await loadLeaflet(); } catch { if (game === P.game) { P.mode = null; $("playroot").insertAdjacentHTML("afterbegin", `<p class="status">The map didn't load: are you offline?</p>`); } return; }
+    try { await loadLeaflet(); } catch { if (game === P.game) { gameMove("fail"); P.mode = null; $("playroot").insertAdjacentHTML("afterbegin", `<p class="status">The map didn't load: are you offline?</p>`); } return; }
     if (game !== P.game) return;  // quit while the map loaded
   }
-  nextRound();
+  loadRound();
 }
 async function gameRound(mode) {
   if (mode !== "first") return (await api("/api/game", { mode })).results;
@@ -72,18 +88,21 @@ async function gameRound(mode) {
     if (Math.abs(+x.date.slice(0, 4) - +y.date.slice(0, 4)) >= 1 || tries > 4) return { pair: [x, y] };
   }
 }
-async function nextRound() {
-  if (P.loading) return;  // a double tap
-  if (P.round >= P.rounds) return endGame();
-  P.round++; P.turn = (P.turn + 1) % P.players.length; P.guess = null; P.revealed = false;
+function nextRound() {
+  if (P.phase !== "revealed") return;  // a double tap
+  if (P.round >= P.rounds) { gameMove("end"); return endGame(); }
+  gameMove("next"); loadRound();
+}
+async function loadRound() {
+  P.round++; P.turn = (P.turn + 1) % P.players.length; P.guess = null;
   scrollTo(0, 0);
   const me = P.players[P.turn], solo = P.players.length === 1;
-  const game = P.game; P.loading = true;
+  const game = P.game;
   let cur;
   try { cur = await gameRound(P.mode); }
-  catch (e) { if (game === P.game) { P.loading = false; $("playroot").innerHTML = `<p>${esc(e.message)}</p>`; } return; }
+  catch (e) { if (game === P.game) { gameMove("fail"); P.mode = null; $("playroot").innerHTML = `<p>${esc(e.message)}</p>`; } return; }
   if (game !== P.game) return;  // quit meanwhile
-  P.cur = cur; P.loading = false;
+  P.cur = cur; gameMove("loaded");
   const c = P.cur;
   const head = `<div class="ghead">
       <span>Round ${P.round} / ${P.rounds}</span>
@@ -97,7 +116,7 @@ async function nextRound() {
       <div class="pair">${c.pair.map((x, k) => `<figure data-k="${k}"><img src="/photo/${x.uuid}.jpg" alt=""><figcaption></figcaption></figure>`).join("")}</div>
       <div class="gfoot"><div class="reveal" id="reveal"></div><button id="go" hidden>Next →</button></div>`;
     c.pair.forEach((x, k) => sharpen($("playroot").querySelectorAll(".pair img")[k], x.uuid));
-    $("playroot").querySelector(".pair").onclick = e => { const f = e.target.closest("figure"); if (f && !P.revealed) { P.guess = +f.dataset.k; reveal(); } };
+    $("playroot").querySelector(".pair").onclick = e => { const f = e.target.closest("figure"); if (f && P.phase === "guessing") { P.guess = +f.dataset.k; reveal(); } };
   } else {
     $("playroot").innerHTML = head + `
       <div id="play-area">
@@ -117,7 +136,7 @@ async function nextRound() {
       P.map = L.map("map", { worldCopyJump: true }).setView([20, 0], 1);
       L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap" }).addTo(P.map);
       P.map.on("click", ev => {
-        if (P.revealed) return;
+        if (P.phase !== "guessing") return;
         P.guess = ev.latlng; P.layers.forEach(l => l.remove());
         P.layers = [L.circleMarker(ev.latlng, { radius: 8, color: me.color, fillOpacity: .8 }).addTo(P.map)];
       });
@@ -132,7 +151,8 @@ function km(a, b) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 function reveal() {
-  if (P.revealed) return nextRound();
+  if (P.phase === "revealed") return nextRound();
+  if (P.phase !== "guessing") return;
   const c = P.cur, me = P.players[P.turn]; let pts, msg;
   if (P.mode === "first") {
     const [a, b] = c.pair, older = a.date <= b.date ? 0 : 1, right = P.guess === older;
@@ -155,7 +175,7 @@ function reveal() {
     P.map.fitBounds(L.latLngBounds([P.guess, [c.lat, c.lon]]).pad(0.4));
     msg = `${esc(c.place) || "Here"}: ${d < 1 ? "spot on" : Math.round(d).toLocaleString() + " km away"}.`;
   }
-  me.score += pts; P.revealed = true;
+  me.score += pts; gameMove("guess");
   const ppl = P.mode === "first" ? [] : c.persons;
   $("reveal").innerHTML = `${msg} <b class="pts">+${pts}</b>${ppl.length ? `<div class="status">${esc(ppl.join(", "))}</div>` : ""}`;
   const nextUp = P.players[(P.turn + 1) % P.players.length];

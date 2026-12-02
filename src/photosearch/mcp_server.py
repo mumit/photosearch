@@ -14,7 +14,7 @@ from typing import Literal, TypedDict
 from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.types import ToolAnnotations
 
-from . import config, evals, explore, images, photos_app, search, store, stories
+from . import config, evals, explore, images, photos_app, search, store, stories, watch
 
 mcp = MCPServer("photosearch", instructions="""\
 Search the user's Apple Photos library by what's in the pictures.
@@ -99,14 +99,17 @@ def view_photos(uuids: list[str], size: Literal["sheet", "large"] = "sheet") -> 
 def library_overview() -> dict:
     """What's indexed: photo/video counts, date range, the people tagged in Photos and the most common places.
     Use the exact names from here in search filters. "coverage" lists what search can't find yet (photos new
-    since the last index or not indexed, videos not read, words not read), with the command that fixes each: mention it when a search comes up short."""
+    since the last index or not indexed, videos not read, words not read), with the command that fixes each: mention it when a search comes up short.
+    "indexing" says how far indexing has got: a stage of "starting", "first" or "partial" means the first index is
+    still being built, newest photos first, so tell the user results cover only the photos indexed so far."""
     rows = con.execute("select kind, substr(date,1,10), persons, place from photos").fetchall()
     people = Counter(p for r in rows for p in json.loads(r[2]))
     places = Counter(r[3] for r in rows if r[3])
     dates = sorted(r[1] for r in rows)
     return dict(indexed=len(rows), kinds=Counter(r[0] for r in rows), first=dates[0] if dates else None,
                 last=dates[-1] if dates else None, people=dict(people.most_common()), places=dict(places.most_common(40)),
-                coverage=store.coverage(con)["gaps"], data_folder=str(config.DATA))
+                coverage=store.coverage(con)["gaps"], data_folder=str(config.DATA),
+                indexing={k: v for k, v in watch.progress(con).items() if k in ("stage", "job", "photos", "library", "error")})
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
@@ -189,7 +192,8 @@ def save_story(story: str, title: str, intro: str, chapters: list[Chapter], outr
         raise ValueError(f"a story of any photos needs an id like story-grandma-at-80, not {story!r}")
     fields = None if own else stories.story_span(con, story)[2]
     old = stories.saved_review(story)
-    if old and (old.get("made_by") == "you" or old.get("edited")) and not replace:
+    was = stories.author(old)
+    if not replace and "agent saves" not in stories.AUTHOR.moves[was]:  # the user's own, or one they've edited
         raise ValueError(f"the user {'made' if old.get('made_by') == 'you' else 'edited'} the story {story!r} "
                          f"(\"{old.get('title')}\"); ask them before replacing it, then call again with replace=true")
     known = store.photo_info(con, uuids)
@@ -198,6 +202,7 @@ def save_story(story: str, title: str, intro: str, chapters: list[Chapter], outr
         raise ValueError(f"not in the index: {bad}")
     if own:
         fields = stories.own_fields(con, story, uuids)
+    stories.AUTHOR.next(was, "agent replaces" if replace else "agent saves")
     stories.save_review(dict(fields, title=title, intro=intro, outro=outro, made_by="agent", agent=agent(ctx), chapters=chapters))
     # full-size copies from iCloud for photos whose local preview is tiny (~1 s each), so the slideshow is sharp
     photos_app.fetch_in_subprocess(con, [p["uuid"] for c in chapters for p in c.get("photos", [])], wait=False)

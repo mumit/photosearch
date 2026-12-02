@@ -276,3 +276,16 @@ def test_a_story_nobody_made_isnt_found(srv):
 def test_indexing_progress(srv):
     r = srv.json("/api/indexing")
     assert r["job"] is None and r["photos"] == 73 and r["error"] is None
+    assert r["stage"] == "ready"  # the banner stays hidden
+
+
+def test_the_pages_scripts_dont_declare_a_name_twice():
+    """The page's scripts share one scope: a second `function go` stops the whole script that declares it."""
+    seen = {}
+    for f in sorted((config.WEB / "js").glob("*.js")):
+        for line in f.read_text().splitlines():
+            m = re.match(r"(?:async\s+)?(?:function\s+(\w+)|(?:const|let|var|class)\s+([\w$]+)\s*=)", line)
+            if m:
+                name = m.group(1) or m.group(2)
+                assert name not in seen, f"{name} is declared in {seen[name]} and {f.name}"
+                seen[name] = f.name

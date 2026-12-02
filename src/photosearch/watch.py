@@ -8,11 +8,18 @@ newest first, so searches work on the newest photos within minutes and the page 
 read again only when Photos' database changes): new photos are indexed by `index --only-new --no-videos`, and once
 none are new, the quick ones are redone at full quality by a plain `index --no-videos`. Each runs in a process of its
 own at low priority, so searches stay quick and a crash can't take `serve` with it. New videos' sound waits for a
-plain `index`. Only one `index` runs on a data folder at a time."""
-import os, re, subprocess, sys, threading, time
+plain `index`. Only one `index` runs on a data folder at a time.
+
+What it's doing is the index job machine, and what the page and agents are told is the index stage machine
+(INDEX_JOB, STAGE). A first index that stopped part way (the model's download failed, or `serve` was
+stopped) is carried on quick, as a first index, not redone slowly as new photos. The job is written to
+indexing.json too, so an agent (photosearch-mcp, another process) can tell the user an index is running."""
+import json, os, re, subprocess, sys, threading, time
 
 from .config import DATA
-from .store import db, index_library, library_uuids
+from .states import Machine
+from .shared import write_json
+from .store import db, library_uuids
 
 FIRST, EVERY = 60, 15 * 60  # seconds: a minute after `serve` starts, then every quarter of an hour
 INDEX = [sys.executable, "-m", "photosearch", "index"]
@@ -20,7 +27,61 @@ COMMAND = INDEX + ["--only-new", "--no-videos"]
 FIRST_INDEX = INDEX + ["--quick"]  # quick skips videos and the words in photos; the redo reads the words
 REDO = INDEX + ["--no-videos"]
 NO_ACCESS = re.compile(r"permission|not permitted|unable to open|authoriz", re.I)
+STATE = DATA / "indexing.json"  # state, with serve's pid, for other processes (current)
 state: dict = dict(job=None, since=None, error=None)  # what's running now, and why the last run stopped, for the page
+
+# `serve` indexing the library by itself (watch.py). first: nothing indexed yet, so `index --quick`; new: photos
+# new in Photos; redo: quick first vectors redone at full quality. failed: the last run stopped; it's tried again.
+INDEX_JOB = Machine("index job", "watch.check", "idle", {
+    "idle": {"first": "first", "new": "new", "redo": "redo"},
+    "failed": {"first": "first", "new": "new", "redo": "redo"},
+    **{j: {"done": "idle", "fail": "failed"} for j in ("first", "new", "redo")},
+}, "what `serve`'s indexing is doing; shared with agents (watch.current)")
+
+# What the page's banner and an agent are told about the index (watch.stage), from the job, the photos indexed, and
+# whether a first index is unfinished (watch.unfinished).
+STAGE = Machine("index stage", "watch.stage", "empty", {
+    "empty": {"start": "starting", "fail": "blocked"},
+    "blocked": {"start": "starting"},
+    "starting": {"photos": "first", "fail": "blocked", "stop": "empty"},
+    "first": {"done": "ready", "fail": "partial", "stop": "partial"},
+    "partial": {"start": "first", "done": "ready"},
+    "ready": {},
+}, "empty: nothing indexed; blocked: it couldn't start (often Full Disk Access); starting: the first index is "
+   "starting (the model may be downloading); first: photos arriving, search works on those; partial: a first index "
+   "that stopped part way, carried on by `serve`; ready: indexed (new photos and redos happen quietly)")
+
+
+def job_state(s=None):
+    """Where the index job machine is (INDEX_JOB): the job running, else failed or idle."""
+    s = s or state
+    return s["job"] or ("failed" if s["error"] else "idle")
+
+
+def move(event, **changes):
+    """Move the index job machine on by event (refused if it has no such move), and tell other processes."""
+    nxt = INDEX_JOB.next(job_state(), event)
+    state.update(changes, job=nxt if nxt in ("first", "new", "redo") else None)
+    try:
+        write_json(STATE, dict(state, pid=os.getpid()))
+    except OSError:
+        pass  # only agents miss out
+
+
+def current():
+    """What `serve`'s indexing is doing, from any process: this one's own, else serve's (indexing.json) while that
+    serve runs."""
+    try:
+        s = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return dict(state)
+    if s.get("pid") == os.getpid():
+        return dict(state)
+    try:
+        os.kill(int(s["pid"]), 0)
+    except (OSError, KeyError, TypeError, ValueError):
+        return dict(job=None, since=None, error=None)  # that serve has gone
+    return {k: s.get(k) for k in state}
 
 
 def new_photos(con):
@@ -32,11 +93,22 @@ def new_photos(con):
     return len(lib - have)
 
 
+def unfinished(con):
+    """How many photos a first index that stopped part way has left (0 if none did): every photo indexed is quick, and
+    no `index` has been through the whole library (meta "indexed"; an index from before that has redone some)."""
+    if con.execute("select 1 from meta where key='indexed'").fetchone() or \
+            con.execute("select 1 from photos where quick is null limit 1").fetchone():
+        return 0
+    return new_photos(con)
+
+
 def job(con):
-    """(what to do, how many, its command), or None: a first index of a fresh install, else the photos new in
-    Photos, else the quick first vectors to redo at full quality."""
-    if not index_library() and not con.execute("select 1 from photos limit 1").fetchone():
+    """(what to do, how many, its command), or None: a first index (nothing indexed yet, or a first index that stopped
+    part way), else the photos new in Photos, else the quick first vectors to redo at full quality."""
+    if not con.execute("select 1 from photos limit 1").fetchone():
         return "first", None, FIRST_INDEX
+    if n := unfinished(con):
+        return "first", n, FIRST_INDEX
     if n := new_photos(con):
         return "new", n, COMMAND
     if n := con.execute("select count(*) from photos where quick").fetchone()[0]:
@@ -58,48 +130,68 @@ def check(con, log=print):
     if not todo:
         return 0
     kind, n, cmd = todo
-    log("nothing indexed yet: the first index starts now, quick, newest first…" if kind == "first" else
+    log("nothing indexed yet: the first index starts now, quick, newest first…" if kind == "first" and n is None else
+        f"carrying on with the first index: {n:,} to go, quick, newest first…" if kind == "first" else
         f"indexing {n:,} new from Photos…" if kind == "new" else f"redoing {n:,} quick first photos at full quality…")
     f = DATA / "index.log"
     start = f.stat().st_size if f.exists() else 0
-    state.update(job=kind, since=time.time(), error=None)
+    move(kind, since=time.time(), error=None)
+    r = None
     try:
         with open(f, "a") as out:
             r = subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT, preexec_fn=lambda: os.nice(10),
                                env=dict(os.environ, PHOTOSEARCH_STOP_WITH=str(os.getpid())))  # index.stop_with
     finally:
-        state.update(job=None)
+        if r is not None and r.returncode == 0:
+            move("done")
+        else:
+            move("fail", error=(last_line(f, start) or f"`photosearch index` stopped (exit {r.returncode})") if r is not None
+                 else "`photosearch index` couldn't be started")
     if r.returncode == 0:
         log({"first": "the first index is done: every photo is in searches", "new": "indexed: they're in searches now",
              "redo": "redone: every photo is at full quality"}[kind])
     else:
-        state["error"] = last_line(f, start) or f"`photosearch index` stopped (exit {r.returncode})"
         log(f"indexing stopped (exit {r.returncode}), tried again later; see {f}")
     return n if kind == "new" else 0
 
 
+def stage(job, photos, error, left):
+    """Where the index stage machine is (STAGE), for the page's banner and agents. left: what a first index
+    that stopped part way has left (unfinished)."""
+    if not photos:
+        return "starting" if job == "first" else "blocked" if error else "empty"
+    return "first" if job == "first" else "partial" if left else "ready"
+
+
 def progress(con):
-    """For the page: how far indexing has got. job: "first", "new", "redo" or None; library: how many photos and
-    videos Photos has (None until it can be read); error: why the last run stopped, with hint "access" if it
-    couldn't read Photos."""
+    """For the page and agents: how far indexing has got. stage: see STAGE; job: "first", "new", "redo" or
+    None; library: how many photos and videos Photos has (None until it can be read); error: why the last run
+    stopped, with hint "access" if it couldn't read Photos."""
     one = lambda sql: con.execute(sql).fetchone()[0]
-    lib = library_uuids()
-    err = state["error"]
-    return dict(job=state["job"], since=state["since"], photos=one("select count(*) from photos"),
-                quick=one("select count(*) from photos where quick"), library=len(lib) if lib else None,
-                error=err, hint="access" if err and NO_ACCESS.search(err) else None)
+    lib, now = library_uuids(), current()
+    err, photos = now["error"], one("select count(*) from photos")
+    return dict(stage=STAGE.check(stage(now["job"], photos, err, photos and unfinished(con))),
+                job=now["job"], since=now["since"], photos=photos, quick=one("select count(*) from photos where quick"),
+                library=len(lib) if lib else None, error=err, hint="access" if err and NO_ACCESS.search(err) else None)
 
 
 def start(log=print):
-    """Index now and then, for as long as this process runs: at once if nothing is indexed yet."""
+    """Index now and then, for as long as this process runs: at once if a first index is to be done or carried on."""
+    def first(con):
+        try:
+            return (job(con) or ("",))[0] == "first"
+        except Exception:
+            return False
+
     def loop():
         con = db()
-        time.sleep(0 if not index_library() else FIRST)
+        time.sleep(0 if first(con) else FIRST)
         while True:
             try:
                 check(con, log)
             except Exception as ex:  # an unreadable library, say: try again next time
                 log(f"looking for new photos: {ex.__class__.__name__}: {ex}")
-            # a first index that couldn't start (no access to Photos yet, say) is tried again soon, not in 15 minutes
-            time.sleep(FIRST if state["error"] and not index_library() else EVERY)
+            # a first index that couldn't start or stopped (no access to Photos yet, say) is tried again soon, not in
+            # 15 minutes
+            time.sleep(FIRST if state["error"] and first(con) else EVERY)
     threading.Thread(target=loop, daemon=True, name="new photos").start()

@@ -36,6 +36,20 @@ uv run photosearch serve      # the web app on localhost:8765
 PHOTOSEARCH_DATA=data-demo uv run photosearch serve --demo --port 8766   # presenter mode on the demo index
 ```
 
+## State machines
+
+Things that several parties move (an index job, what the page says about the index, a fetch, a recreation, a
+story's author) each have a machine (`states.Machine`) in the module that moves them: `watch.INDEX_JOB` and
+`watch.STAGE`, `photos_app.FETCH`, `recreate.RECREATE`, `stories.AUTHOR`. `photosearch states` prints them all.
+A game in the page has its own, `GAME` in play.js.
+
+- **Move a state with its machine** (`Machine.next(state, event)`), not by writing the new value: a move the machine
+  doesn't have raises ValueError saying what it can do instead, which the page shows (a 400) and an agent reads.
+- **Declare a machine only where the code moves it through one.** A machine nothing checks is a comment that
+  drifts. Add it to `states.machines()`; `tests/test_states.py` checks each is whole and its `where` exists.
+- **The page doesn't work out a state itself** when the server can: `/api/indexing` sends the index stage, and the
+  banner only shows it. Agents get the same stage from `library_overview`.
+
 ## Pitfalls
 
 - **Photos and AppleScript hang when called from a worker thread** (the MCP server, the web server). Run them in a subprocess: `make_album` calls `photosearch add-to-album`, and full-size fetches call `photosearch fetch`. A regression once made `make_album` hang for 120 s.
@@ -53,6 +67,8 @@ PHOTOSEARCH_DATA=data-demo uv run photosearch serve --demo --port 8766   # prese
   `photosearch read-text` processes and stops one that takes over 30 s on a photo, so a hang costs one photo.
 - **PhotoKit downloads stay in the Photos library.** `fetch` and `videos --icloud` leave each original on disk in Photos until it frees space, so a big run uses many GB.
 - **Vectors from different settings don't mix.** The index records its model and vision tokens and refuses others.
+- **The page's scripts share one global scope.** A name declared in two of them (`go` in core.js and play.js, once)
+  stops the second script entirely; a fast test (`test_the_pages_scripts_dont_declare_a_name_twice`) catches it.
 - **Headless Chrome won't go below a 500 px window.** For phone layouts, use `Emulation.setDeviceMetricsOverride` and check that `innerWidth` equals the target width.
 - **VHS throws away the whole recording when a `Wait` times out,** so the Claude take uses a fixed `Sleep`.
 - **The Jev model's yes/no answers need cut-offs of 0.7 to 0.85, not 0.5.** Measure on labelled examples before relying on a new question.
@@ -86,7 +102,10 @@ Update this section when something finishes or starts.
 - **Folders of photos:** done (`folders.py`, `geonames.py`): `index --library FOLDER` indexes a folder not in Photos,
   measured against Photos on the demo library (FINDINGS.md). Not tried on a real folder of scans or RAW files yet.
 - **New photos while serving:** done (`watch.py`): `serve` indexes them by itself, and on a fresh install starts the
-  first index itself, with progress on the page. Tried end to end on the demo library, not yet on a fresh Mac.
+  first index itself, with progress on the page, and carries on one that stopped part way. Tried end to end on the
+  demo library, not yet on a fresh Mac.
+- **Explicit state machines:** done (`states.py`, `photosearch states`). The index job, recreation, story author and
+  game are moved only through their machines; the index stage and fetches are checked by name.
 - **Smart search without a key:** done. Keyword rules read the search box on the Mac when there's no Jev key, close
   to Jev (FINDINGS.md, Smart search without Jev); Jev still reads it with a key, and checking the results still
   needs Jev. Never train a model on Jev's answers (TypeSafe's terms). The `box` and `box-jev` evals in `data/eval/`

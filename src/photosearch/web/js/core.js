@@ -331,36 +331,39 @@ addEventListener("keydown", e => {
 }
 
 /* ---------- indexing: how far a first index has got, while `serve` runs it (watch.py) ---------- */
-const IX = { timer: 0, was: null, photos: null };
+// the index stage machine (watch.STAGE, worked out by the server): the banner shows until it's ready
+const IX = { timer: 0, stage: null }, IX_EMPTY = ["empty", "blocked", "starting"];
 async function indexing() {
   clearTimeout(IX.timer);
   let r;
   try { r = (await api("/api/indexing")).results; } catch { IX.timer = setTimeout(indexing, 15000); return; }
-  const first = r.job === "first" || (!r.photos && (r.job || r.error)), none = !r.photos;
-  document.body.classList.toggle("noindex", none);
-  $("indexing").hidden = !first && !none;
-  $("indexing").classList.toggle("wait", first && !r.photos);
-  const of = r.library ? ` of ${r.library.toLocaleString()}` : "";
-  if (r.job === "first" && !r.photos)
+  const st = r.stage, said = r.error ? ` It said: <code>${esc(r.error)}</code>` : "";
+  document.body.classList.toggle("noindex", IX_EMPTY.includes(st));
+  $("indexing").hidden = st === "ready";
+  $("indexing").classList.toggle("wait", st === "starting");
+  const of = r.library ? ` of ${r.library.toLocaleString()}` : "", n = r.photos.toLocaleString();
+  if (st === "starting")
     [$("ixhead").textContent, $("ixsub").textContent] = ["Getting ready to index your library.",
       "The first time, the search model downloads (about 1.5 GB). Then photos appear here as they're read, newest first."];
-  else if (r.job === "first")
-    [$("ixhead").textContent, $("ixsub").textContent] = [`Indexing your library: ${r.photos.toLocaleString()}${of} photos so far, newest first.`,
+  else if (st === "first")
+    [$("ixhead").textContent, $("ixsub").textContent] = [`Indexing your library: ${n}${of} photos so far, newest first.`,
       "Search works on those already, and the rest join as they're read. Later, they're redone at full quality, in the background."];
-  else if (none && r.error) {
+  else if (st === "partial")
+    [$("ixhead").textContent, $("ixsub").innerHTML] = [`${n}${of} photos indexed so far.`,
+      "The first index stopped part way. It carries on by itself within a minute, and search works on these already." + said];
+  else if (st === "blocked") {
     $("ixhead").textContent = "Couldn't index your library.";
     $("ixsub").innerHTML = (r.hint === "access" ? "photosearch can't read the Photos library yet. Give the app you run it from (Terminal, say) "
-      + "Full Disk Access, in System Settings → Privacy &amp; Security → Full Disk Access. It tries again within a minute. " : "")
-      + `It said: <code>${esc(r.error)}</code>`;
-  } else if (none)
+      + "Full Disk Access, in System Settings → Privacy &amp; Security → Full Disk Access. It tries again within a minute. " : "") + said.trim();
+  } else if (st === "empty")
     [$("ixhead").textContent, $("ixsub").innerHTML] = ["Nothing is indexed yet.",
       "Run <code>photosearch index</code> in a terminal, or start <code>photosearch serve</code> without <code>--no-index</code>, and it indexes the library itself."];
   $("ixfill").style.width = r.library ? `${Math.min(100, 100 * r.photos / r.library)}%` : "0";
   // the first photos arrived, or the first index is done: show the library (views cache what they load, so reload),
   // unless someone's using the page
-  const grew = (IX.was === "first" && r.job !== "first") || (IX.photos === 0 && r.photos > 0);
+  const grew = IX.stage && IX.stage !== st && !IX_EMPTY.includes(st) && (IX_EMPTY.includes(IX.stage) || IX.stage === "first");
   if (grew && tab === "home" && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) location.reload();
-  [IX.was, IX.photos] = [r.job, r.photos];
-  if (first || none) IX.timer = setTimeout(indexing, 5000);
+  IX.stage = st;
+  if (st !== "ready") IX.timer = setTimeout(indexing, 5000);
 }
 indexing();

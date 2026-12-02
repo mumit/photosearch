@@ -14,6 +14,7 @@ from datetime import datetime
 import numpy as np
 
 from . import embed
+from .states import Machine
 from .clutter import found as clutter_found
 from .store import DATED, photo_info, vectors
 
@@ -23,6 +24,13 @@ POSE = ["a child posing for the camera", "a portrait of a smiling child", "a tod
         "a child standing in front of a landmark", "a parent holding a baby, posing for a photo", "a child in a costume"]
 MATCH_AT = 0.80
 _ideas = (None, None)
+
+# Play → Recreate This (recreate.py): an old photo to take again.
+RECREATE = Machine("recreation", "recreate.post", "not picked", {
+    "not picked": {"pick": "todo"},
+    "todo": {"yes": "done", "no": "todo", "unpick": "not picked"},
+    "done": {"undo": "todo", "unpick": "not picked"},
+}, "no: that new shot isn't it, and isn't offered again")
 
 
 def ideas(con, offset=0, limit=24):
@@ -117,6 +125,13 @@ def undo_done(con, uuid):
 def post(con, b):
     """The page's writes: {uuid, action: pick | unpick | yes | no | undo, match}."""
     u, a = str(b.get("uuid", "")), b.get("action")
+    if a not in ("pick", "unpick", "yes", "no", "undo"):
+        raise ValueError(f"unknown action {a!r}")
+    row = con.execute("select state from recreate where uuid=?", (u,)).fetchone()
+    now = row[0] if row else "not picked"
+    if (a, now) == ("unpick", "not picked") or a == "pick" and now != "not picked":
+        return recreations(con)  # already so: picked on another phone, say
+    RECREATE.next(now, a)  # refuses a move it hasn't got (yes on one that's done), saying what it can do
     if a == "pick":
         pick(con, u)
     elif a == "unpick":
@@ -125,6 +140,4 @@ def post(con, b):
         answer(con, u, str(b.get("match", "")), a == "yes")
     elif a == "undo":
         undo_done(con, u)
-    else:
-        raise ValueError(f"unknown action {a!r}")
     return recreations(con)

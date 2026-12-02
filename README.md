@@ -219,7 +219,8 @@ Open **http://localhost:8765**. It works while `index` is still running, and pic
 **No index yet?** You can skip `photosearch index` and start with `serve`: with nothing indexed, it starts the first
 index itself, at once, quick (`--quick`) and newest first. The page says how far it has got ("1,200 of 17,000 photos
 so far"), searches work on the photos read so far, and the page fills in when it's done. If it can't read Photos, the
-page says so (usually Full Disk Access, step 4 above).
+page says so (usually Full Disk Access, step 4 above). A first index that stops part way (the model's download failed,
+say, or `serve` was stopped) is carried on, still quick, the next time `serve` runs.
 
 While it runs, it also looks for photos new in Photos (a minute after it starts, then every 15 minutes) and indexes
 them in the background, at low priority, so they're in searches without running `index`; it prints a line when it
@@ -612,6 +613,7 @@ thing, and they only import downwards in this list:
 | Module | What it does |
 |---|---|
 | `config.py` | Where things live (`data/` in a checkout, Application Support once installed, or `PHOTOSEARCH_DATA`), sizes |
+| `states.py` | State machines: a thing's states and the moves between them, refusing others; each lives in the module that moves it (`photosearch states` prints them) |
 | `store.py` | The index in `data/index.sqlite`: vectors in memory, photo details |
 | `embed.py` | The search model |
 | `images.py` | Reading photos, writing JPEGs, contact sheets |

@@ -77,6 +77,14 @@ def test_quick_then_full(con, photos):
     assert m.calls == []  # nothing left to redo
 
 
+def test_an_index_through_the_whole_library_is_recorded(con, photos):
+    con.execute("delete from meta where key='indexed'"); con.commit()
+    run(quick=True, limit=1)  # a trial isn't the whole library
+    assert not con.execute("select 1 from meta where key='indexed'").fetchone()
+    run(quick=True)  # so a first index that stops before this is carried on by serve (watch.unfinished)
+    assert con.execute("select 1 from meta where key='indexed'").fetchone()
+
+
 def test_a_photo_it_cant_read_is_kept_track_of(con, photos):
     from photosearch import store
     ps, m = photos

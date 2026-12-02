@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 import numpy as np
 
 from .config import DATA, WEB
+from .states import Machine
 from .store import DATED, photo_info, vectors
 from .images import photo_jpeg
 from .search import MIN_INTEREST, interest, search, similar
@@ -19,6 +20,15 @@ MONTHS = "January February March April May June July August September October No
 STORY_ID = re.compile(r"\d{4}|trip-\d{4}-\d{2}-\d{2}|story-[a-z0-9]+(-[a-z0-9]+)*")
 OWN = "story-"  # the start of a story of any photos' id
 AGENT = ("agent", "claude")  # made_by for a story an AI agent made; "claude" from before any other agent could
+
+# Who a story is by (stories.author). edited: an agent's story you've changed. An agent can't replace yours or one
+# you've edited unless the user says so (save_story's replace=True: "agent replaces").
+AUTHOR = Machine("story author", "stories.edit_review, mcp_server.save_story", "auto", {
+    "auto": {"edit": "you", "agent saves": "agent", "agent replaces": "agent"},
+    "you": {"edit": "you", "agent replaces": "agent"},
+    "agent": {"edit": "edited", "agent saves": "agent", "agent replaces": "agent"},
+    "edited": {"edit": "edited", "agent replaces": "agent"},
+}, "auto stories are made afresh each time, so they follow the library; the others are kept as made")
 
 
 def day_after(d):
@@ -239,6 +249,14 @@ def story_candidates(con, rid, q=None, like=None, k=48):
     return [info[r["uuid"]] for r in res if r["uuid"] in info]
 
 
+def author(review):
+    """Where a story is in the story author machine (AUTHOR): auto, you, agent, or edited (an agent's you've
+    changed). None is a story nobody has made yet: auto."""
+    r = review or {}
+    by = r.get("made_by", "auto")
+    return AUTHOR.check(("edited" if r.get("edited") else "agent") if by in AGENT else by)
+
+
 def edit_review(con, body):
     """Save a story edited in the web page. Its author becomes "you" if it was automatic; an agent's stays the agent's,
     marked edited."""
@@ -255,9 +273,10 @@ def edit_review(con, body):
         raise ValueError(f"not in the index: {sorted(bad)}")
     if fields["kind"] == "own" and uuids:  # its days follow its photos
         fields = own_fields(con, rid, uuids)
-    made_by = "you" if old["made_by"] == "auto" else old["made_by"]
+    by = AUTHOR.next(author(old), "edit")
+    made_by = "you" if by == "you" else old["made_by"]
     save_review(dict(fields, title=text(body.get("title"), 120) or old["title"], intro=text(body.get("intro"), 300),
-                     outro=text(body.get("outro"), 300), made_by=made_by, **({"agent": old.get("agent"), "edited": True} if made_by in AGENT else {}),
+                     outro=text(body.get("outro"), 300), made_by=made_by, **({"agent": old.get("agent"), "edited": True} if by == "edited" else {}),
                      chapters=chapters))
     return dict(photos=len(uuids), chapters=len(chapters), made_by=made_by)
 
