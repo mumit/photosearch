@@ -504,6 +504,11 @@ matched.
 
 ### Photo quality
 
+`photosearch index` refreshes edited and cropped assets under the same photo ID. It rebuilds the search vector,
+thumbnail, recognized text, and any local video moments, and clears older full-size images and face crops.
+The index watcher picks up Photos database changes while `serve` runs. Run `photosearch videos` to read updated
+video moments after the watcher refreshes their posters. An edited video needs its rendered version on this Mac.
+
 With *Optimize Mac Storage*, Photos keeps only a small preview of most photos on the Mac (here 60% are 256–511 px;
 the rest about 2048 px). That's plenty for the model and for the grid, but blurry full screen. So:
 
@@ -716,6 +721,10 @@ judge. Each judge's answers are kept under their name, the results are shown onc
 the report says how often two judges called a photo the same way. An AI agent can judge through MCP (`eval_sheet` and
 `score_eval_sheet`, under its own name; any of Claude's apps judges as `claude`), or Claude from the terminal with
 `--judge claude`.
+
+To measure retrieval of an exact photo or video moment, use `photosearch eval known-items`. It reports target rank
+and success@10, and can summarize timed trials in PhotoSearch and other tools. See the
+[known-item evaluation protocol](docs/known-item-evaluation.md).
 
 ### Measurements
 
