@@ -28,7 +28,7 @@ def pick(con, uuid, who, on=True):
 
 
 def loved_by(con, uuid):
-    return [w for (w,) in con.execute("select who from picks where uuid=? order by at", (uuid,))]
+    return [w for (w,) in con.execute("select who from picks join photos using(uuid) where uuid=? order by at", (uuid,))]
 
 
 def picks(con, who=None):
@@ -40,5 +40,5 @@ def picks(con, who=None):
         by.setdefault(u, []).append(w); last[u] = at
     info = photo_info(con, list(by))
     order = sorted((u for u in by if u in info), key=lambda u: (len(by[u]), last[u]), reverse=True)
-    people = con.execute("select who, count(*) from picks group by who order by count(*) desc, who").fetchall()
+    people = con.execute("select who, count(*) from picks join photos using(uuid) group by who order by count(*) desc, who").fetchall()
     return dict(photos=[dict(info[u], by=by[u]) for u in order], people=[dict(who=w, n=n) for w, n in people])

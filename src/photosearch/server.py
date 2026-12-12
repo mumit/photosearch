@@ -7,14 +7,14 @@ import numpy as np
 
 from . import embed, evals, folders, photos_app, smartbox, watch
 from .config import DATA, LIBRARY, ROOT, THUMBS, WEB
-from .store import ThreadCon, index_library, photo_info, photos_db
+from .store import ThreadCon, index_library, indexed, photo_info, photos_db
 from .images import photo_jpeg
 from .search import SEASONS, best_of, search, similar
 from .checks import CHECK_N, check
 from .smartbox import parse_query
 from .places import near, world
 from .people import people, person, choose as choose_portrait, face
-from .explore import days, galaxy, game_round, on_this_day, overview, photo_math, rediscover, timeline
+from .explore import around, days, galaxy, game_round, on_this_day, overview, photo_math, rediscover, timeline
 from .stories import STORY_ID, edit_review, export_name, load_review, render_review, stories, story_candidates, story_for_editor, story_uuids
 from .albums import album_preview, album_to_photos, album_view, albums, delete_album, save_album
 from .dupes import DUP_LEVELS, dupes, dupes_choose, dupes_send
@@ -27,6 +27,7 @@ from .videos import FRAMES, frame_list
 from .why import explain, vocab
 from .photos_app import Fetcher
 from .lan import LOGIN, LanAccess
+from .shared import user_held
 
 VIDEO_FRAME = re.compile(r"[0-9A-F-]{36}/\d{1,6}\.jpg")  # a frame kept by `photosearch videos`
 UUID_ISH = re.compile(r"[0-9A-F-]{36}")
@@ -135,7 +136,7 @@ def make_server(a):
         sh = evals.sheet(q.get("name", ""), int(q["n"]) if q.get("n") else None, q.get("who", ""))
         if not sh.get("done"):
             info = photo_info(con, sh["x"] + sh["y"])
-            sh["x"], sh["y"] = ([info.get(u, dict(uuid=u, gone=True)) for u in sh[r]] for r in ("x", "y"))  # numbers stay put
+            sh["x"], sh["y"] = ([info.get(u, dict(gone=True)) for u in sh[r]] for r in ("x", "y"))  # numbers stay put
         return sh
 
     def api_parse(q):
@@ -148,12 +149,15 @@ def make_server(a):
 
     def api_open(q):  # reveal in Photos via AppleScript, or a folder's file in Finder (on this Mac's screen, so only for this Mac)
         import subprocess
-        uuid = "".join(c for c in q["uuid"] if c.isalnum() or c in "-/")
+        uuid = q.get("uuid", "")
+        if not UUID_ISH.fullmatch(uuid) or not indexed(con, uuid):
+            raise LookupError(uuid)
         if folders.in_use():
             if p := photos_db().get_photo(uuid):
                 subprocess.run(["open", "-R", p.path])
             return {}
-        subprocess.run(["osascript", "-e", f'tell application "Photos" to spotlight media item id "{uuid}"'])
+        with user_held("photos-app"):
+            subprocess.run(["osascript", "-e", f'tell application "Photos" to spotlight media item id "{uuid}"'])
         return {}
 
     def api_info(q):
@@ -167,6 +171,7 @@ def make_server(a):
            "/api/story_photos": lambda q: story_candidates(con, q.get("id", ""), q.get("q"), q.get("like")),
            "/api/evals": lambda q: evals.runs(), "/api/eval_sheet": api_eval_sheet,
            "/api/eval_results": lambda q: evals.results(q.get("name", ""), q.get("who", "")),
+           "/api/around": lambda q: around(con, q.get("uuid", ""), q.get("window", "2h")),
            "/api/search": api_search, "/api/open": api_open, "/api/info": api_info, "/api/parse": api_parse,
            "/api/galaxy": lambda q: galaxy(con), "/api/overview": lambda q: overview(con),
            "/api/rediscover": lambda q: rediscover(con, min(60, int(q.get("n", 24)))),
@@ -193,6 +198,7 @@ def make_server(a):
 
         def send(self, body, ctype, code=200):
             self.send_response(code); self.send_header("content-type", ctype)
+            self.send_header("cache-control", "no-store")
             self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
         def local(self):
@@ -237,17 +243,21 @@ def make_server(a):
             try:
                 if u.path.startswith("/thumb/"):
                     f = THUMBS / name
-                    return self.send(f.read_bytes(), "image/jpeg") if f.exists() else self.send(b"", "text/plain", 404)
+                    uuid = name.removesuffix(".jpg")
+                    if name != f"{uuid}.jpg" or not indexed(con, uuid):
+                        raise LookupError(uuid)
+                    return self.send(f.read_bytes(), "image/jpeg")
                 if u.path.startswith("/frame/"):  # /frame/UUID/SECONDS.jpg: a video's moment
                     parts = u.path.split("/")
-                    f = FRAMES / parts[2] / parts[3] if len(parts) == 4 and VIDEO_FRAME.fullmatch(parts[2] + "/" + parts[3]) else None
-                    return self.send(f.read_bytes(), "image/jpeg") if f and f.exists() else self.send(b"", "text/plain", 404)
+                    if len(parts) != 4 or not VIDEO_FRAME.fullmatch(parts[2] + "/" + parts[3]) or not indexed(con, parts[2]):
+                        raise LookupError(name)
+                    return self.send((FRAMES / parts[2] / parts[3]).read_bytes(), "image/jpeg")
                 if u.path.startswith("/photo/"):
                     return self.send(photo_jpeg(con, name.removesuffix(".jpg")), "image/jpeg")
                 if u.path.startswith("/face/"):  # /face/UUID.jpg?who=Name: around their face, else the thumbnail
                     uuid, f = name.removesuffix(".jpg"), THUMBS / name
-                    if not UUID_ISH.fullmatch(uuid) or not f.exists():
-                        return self.send(b"", "text/plain", 404)
+                    if not UUID_ISH.fullmatch(uuid) or name != f"{uuid}.jpg" or not indexed(con, uuid):
+                        raise LookupError(uuid)
                     return self.send(face(con, uuid, q.get("who", "")) or f.read_bytes(), "image/jpeg")
                 if u.path.startswith("/book/") and STORY_ID.fullmatch(name.removesuffix(".pdf")):  # 📖 (book.py)
                     from .book import SIZES, book, book_name
@@ -255,6 +265,7 @@ def make_server(a):
                     photos_app.fetch_in_subprocess(con, story_uuids(r))  # print wants full size: ~1 s a missing one
                     pdf, _ = book(con, r, q.get("size") if q.get("size") in SIZES else "a4", "bleed" in q)
                     self.send_response(200); self.send_header("content-type", "application/pdf")
+                    self.send_header("cache-control", "no-store")
                     self.send_header("content-disposition", f'attachment; filename="{book_name(r)}"')
                     self.send_header("content-length", str(len(pdf))); self.end_headers()
                     return self.wfile.write(pdf)
@@ -265,6 +276,7 @@ def make_server(a):
                     photos_app.fetch_in_subprocess(con, [m["uuid"] for m in months])
                     pdf, _ = wall_calendar(con, year, months, size=q.get("size") if q.get("size") in SIZES else "a4")
                     self.send_response(200); self.send_header("content-type", "application/pdf")
+                    self.send_header("cache-control", "no-store")
                     self.send_header("content-disposition", f'attachment; filename="calendar-{year}.pdf"')
                     self.send_header("content-length", str(len(pdf))); self.end_headers()
                     return self.wfile.write(pdf)
@@ -277,6 +289,7 @@ def make_server(a):
                     page = render_review(con, r, embed="download" in q).encode()
                     if "download" in q:  # one self-contained file to send to family
                         self.send_response(200); self.send_header("content-type", "text/html; charset=utf-8")
+                        self.send_header("cache-control", "no-store")
                         self.send_header("content-disposition", f'attachment; filename="{export_name(r)}"')
                         self.send_header("content-length", str(len(page))); self.end_headers()
                         return self.wfile.write(page)
@@ -289,6 +302,8 @@ def make_server(a):
                                      "application/json")
             except LookupError as ex:
                 return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 404)
+            except FileNotFoundError:
+                return self.send(b"not found", "text/plain", 404)
             self.send(b"not found", "text/plain", 404)
 
         def do_POST(self):  # the requests that write: signing in, saving an edited story, fetching full-size copies

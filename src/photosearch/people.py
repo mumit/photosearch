@@ -6,6 +6,7 @@ from datetime import datetime
 from . import embed
 from .config import DATA, LARGE
 from .images import open_image
+from .shared import held
 from .store import DATED, photo_info, vectors
 from .search import MIN_INTEREST, interest
 from .places import short_place
@@ -68,13 +69,16 @@ FACE_PX, FACE_ROOM = 320, 2.4  # the crop is FACE_ROOM times the face, so hair a
 def face(con, uuid, name):
     """A square JPEG around name's face in the photo, from its largest copy on this Mac; None if Photos doesn't say
     where their face is (then the whole thumbnail does)."""
-    row = con.execute("select src, faces from photos where uuid=?", (uuid,)).fetchone()
+    query = "select src, faces, revision from photos where uuid=?"
+    row = con.execute(query, (uuid,)).fetchone()
     spot = json.loads(row[1] or "{}").get(name) if row else None
     if not spot:
         return None
-    f = FACES / f"{uuid}-{hashlib.sha1(json.dumps([name, spot]).encode()).hexdigest()[:10]}.jpg"
-    if f.exists():
+    f = FACES / f"{uuid}-{hashlib.sha1(json.dumps([name, spot, row[2]]).encode()).hexdigest()[:10]}.jpg"
+    try:
         return f.read_bytes()
+    except FileNotFoundError:
+        pass
     big = LARGE / f"{uuid}.jpg"
     try:
         im = open_image(big if big.exists() else row[0], 1600)
@@ -86,7 +90,10 @@ def face(con, uuid, name):
     left = min(max(0, x * w - side / 2), w - side); top = min(max(0, y * h - side / 2), h - side)
     out = im.crop((round(left), round(top), round(left + side), round(top + side))).resize((FACE_PX, FACE_PX))
     buf = io.BytesIO(); out.save(buf, "JPEG", quality=85)
-    FACES.mkdir(parents=True, exist_ok=True); f.write_bytes(buf.getvalue())
+    with held("asset-media"):
+        if con.execute(query, (uuid,)).fetchone() != row:
+            raise LookupError(uuid)
+        FACES.mkdir(parents=True, exist_ok=True); f.write_bytes(buf.getvalue())
     return buf.getvalue()
 
 

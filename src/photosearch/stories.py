@@ -8,7 +8,7 @@ import numpy as np
 
 from .config import DATA, WEB
 from .states import Machine
-from .store import DATED, photo_info, vectors
+from .store import DATED, indexed_ids, photo_info, vectors
 from .images import photo_jpeg
 from .search import MIN_INTEREST, interest, search, similar
 from .places import AWAY_KM, find_trip, homes, km, short_place, trips
@@ -198,9 +198,13 @@ def stories(con):
     own = sorted((r for r in made.values() if r.get("kind") == "own"), key=lambda r: r["end"], reverse=True)
     def story(rid, start, end, **x):
         r = made.get(rid, {})
-        first = next((p["uuid"] for c in r.get("chapters", []) for p in c["photos"]), None)
+        uuids = story_uuids(r) if r else []
+        present = indexed_ids(con, uuids)
+        first = next((u for u in uuids if u in present), None)
+        if x["kind"] == "own":
+            x["photos"] = sum(u in present for u in uuids)
         return dict(x, id=rid, start=start, end=end, title=r.get("title", x.get("title")), made_by=r.get("made_by"), agent=r.get("agent"), edited=r.get("edited"),
-                    cover=first or cover(con, start, end))
+                    cover=first if x["kind"] == "own" else first or cover(con, start, end))
     found = {t["id"]: t for t in trips(con)}
     for rid, r in made.items():  # a saved trip that new photos have since merged into another, or moved
         if r.get("kind") == "trip" and rid not in found:
@@ -209,7 +213,7 @@ def stories(con):
     out = [story(t["id"], t["start"], t["end"], kind="trip", title=t["name"], photos=t["photos"])
            for t in sorted(found.values(), key=lambda t: t["start"], reverse=True)]
     years = con.execute(f"select substr(date,1,4) y, count(*) from photos where {DATED} group by y order by y desc")
-    return ([story(r["id"], r["start"], r["end"], kind="own", title=r["title"], photos=len(story_uuids(r))) for r in own] + out +
+    return ([story(r["id"], r["start"], r["end"], kind="own", title=r["title"]) for r in own] + out +
             [story(y, f"{y}-01-01", f"{y}-12-31", kind="year", title=y, photos=n) for y, n in years.fetchall()])
 
 

@@ -165,7 +165,9 @@ redone ones (see [FINDINGS.md](FINDINGS.md)). Videos' sound and frames wait for 
 
 - Indexing is **incremental**: you can stop it (Ctrl-C) and re-run it later, and it continues where it left off.
   Run it again any time to add new photos, or leave `serve` running: it adds them by itself (see below).
-- Newest photos are indexed first. Each run also refreshes people, albums and places, and drops photos you've deleted.
+- Newest photos are indexed first. Each run also refreshes people, albums and places. Photos in Hidden or Recently
+  Deleted are removed from the index and its media cache, so they drop out of search, stories and the agent tools
+  for everyone. Saved choices are kept and appear again when you unhide or restore the photo and it is indexed again.
 - Each run also reads the words in new photos (signs, receipts, documents) with the Mac's own text reader, about 20
   photos a second, so a search can ask for words in quotes. The first run on an older index reads every photo once
   (about 15 minutes for 16,000). `photosearch text` does only that step.
@@ -222,11 +224,13 @@ so far"), searches work on the photos read so far, and the page fills in when it
 page says so (usually Full Disk Access, step 4 above). A first index that stops part way (the model's download failed,
 say, or `serve` was stopped) is carried on, still quick, the next time `serve` runs.
 
-While it runs, it also looks for photos new in Photos (a minute after it starts, then every 15 minutes) and indexes
-them in the background, at low priority, so they're in searches without running `index`; it prints a line when it
-does, and the details go to `data/index.log`. Once nothing is new, photos from a `--quick` index are redone at full
-quality the same way. New videos' sound and frames still wait for a plain `photosearch index`. `serve --no-index`
-turns all this off. It stops when `serve` does, however `serve` stops: nothing runs in the background otherwise.
+While it runs, it checks for additions and removals a minute after it starts, then every 15 minutes. An older
+index gets its first visibility check at startup. If a scan cannot finish, the last successful index stays available
+and the next check tries again. For an older index whose source cannot be determined, run
+`photosearch index --library PATH` with its original library. The details go to `data/index.log`. Once the index is
+current, photos from a `--quick` index are redone at full quality. New and restored videos' sound and frames wait
+for a plain `photosearch index` or `photosearch videos`. `serve --no-index` turns off these checks. The indexing
+process stops when `serve` stops.
 Stop the server with Ctrl-C; it runs only while that terminal window is open.
 
 One search box at the top works everywhere (press **/** or **⌘K** to jump to it). As you type, it suggests the
@@ -248,6 +252,12 @@ and show as chips you can remove. On a phone, the modes move to a dock at the bo
 | **Clutter** | Also under Tidy up: photos that are probably not memories, in four kinds: *IDs and cards*, *Screenshots*, *Receipts and papers* and *Accidental shots* (floors, black frames). Tap ✕ on any that don't belong. **Send** adds a kind to its own album in Photos (*Photosearch · screenshots* and so on) to look through there. IDs are worth moving to Photos' locked Hidden album. Nothing is deleted. Screenshots are the ones Photos marks as screenshots; run `photosearch index` once to read those marks (until then, they're found by their phone-screen shape). The other kinds come from the search model, with cut-offs set by eye on a 17,000-photo library (`clutter.py` says how). |
 | **Photo frame** | `#frame`, or from Home: a slow, endless full-screen slideshow of your best photos with the time and date, for a spare iPad or TV. It keeps the screen awake. **⚙ What to show** picks everything, on this day, one person, or any search (`#frame/?person=…`, `#frame/?q=…`). **▶ Slideshow** on any search, place or open photo plays just those. |
 | **Stories** | Every trip (found automatically from where photos were taken) and every year as a slideshow of its best, most varied moments, with chapters and captions, and stories of any photos an AI agent made for you. **⤓** saves one as a single HTML file (photos included) you can send to family; **📖** makes it a photo book to print (a PDF, or `photosearch book 2025`; see below); **📅** on a year makes a calendar for the next; **✎** edits it. |
+
+Open a photo or video and choose **Around this photo** or **Around this video** to see other items taken before,
+after, or at the same time. The view starts within two hours on either side. Widen it to 24 hours or seven days
+if the moment is sparse. Tap a nearby item to open it, then choose **Back to original** to return to where you
+started. Closing the large view leaves the original search and scroll position in place. This uses capture times
+from the index, so items whose dates are missing or known only to the month or year are left out.
 
 **📖 Photo books.** Any story becomes a PDF to print: landscape A4 (or `--size letter`), 300 dpi, a cover from its
 first photos, then each chapter opening on its title and words, and the rest two to a page with their captions, dates
@@ -508,6 +518,11 @@ matched.
 
 ### Photo quality
 
+`photosearch index` refreshes edited and cropped assets under the same photo ID. It rebuilds the search vector,
+thumbnail, recognized text, and any local video moments, and clears older full-size images and face crops.
+The index watcher picks up Photos database changes while `serve` runs. Run `photosearch videos` to read updated
+video moments after the watcher refreshes their posters. An edited video needs its rendered version on this Mac.
+
 With *Optimize Mac Storage*, Photos keeps only a small preview of most photos on the Mac (here 60% are 256–511 px;
 the rest about 2048 px). That's plenty for the model and for the grid, but blurry full screen. So:
 
@@ -550,7 +565,9 @@ Support/photosearch/` instead, so an upgrade never touches them. `PHOTOSEARCH_DA
 `photosearch status` says which data folder it's using. Each copy on this Mac notes its index in
 `~/Library/Application Support/photosearch/indexes.json`, so if you have a checkout and an installed copy, a first
 `index` in one says where the other's index of the same library already is, instead of spending hours starting
-over (`--here` starts over anyway).
+over (`--here` starts over anyway). Registry writes lock beside that file. Album adds and **Open in Photos** share an
+automation lock in `~/Library/Application Support/photosearch/locks/`, and iCloud photo and video fetches share a
+PhotoKit lock there. Copies with separate data folders wait for the same macOS user resources.
 
 To remove everything, with the package:
 
@@ -718,6 +735,10 @@ judge. Each judge's answers are kept under their name, the results are shown onc
 the report says how often two judges called a photo the same way. An AI agent can judge through MCP (`eval_sheet` and
 `score_eval_sheet`, under its own name; any of Claude's apps judges as `claude`), or Claude from the terminal with
 `--judge claude`.
+
+To measure retrieval of an exact photo or video moment, use `photosearch eval known-items`. It reports target rank
+and success@10, and can summarize timed trials in PhotoSearch and other tools. See the
+[known-item evaluation protocol](docs/known-item-evaluation.md).
 
 ### Measurements
 

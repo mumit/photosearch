@@ -90,6 +90,8 @@ def view_photos(uuids: list[str], size: Literal["sheet", "large"] = "sheet") -> 
         out = [Image(data=images.photo_jpeg(con, u, 1024), format="jpeg") for u in uuids[:4]]
         return out + [json.dumps(tidy([info[u] for u in uuids[:4]]) + ([{"not indexed": missing}] if missing else []))]
     uuids = uuids[:SHEET_MAX]
+    if not uuids:
+        return [json.dumps([{"not indexed": missing}] if missing else [])]
     sheet = images.contact_sheet(con, uuids, cell=CELL)
     key = [dict(n=n + 1, uuid=u, date=info[u]["date"], place=info[u]["place"]) for n, u in enumerate(uuids)]
     return [Image(data=sheet, format="jpeg"), json.dumps(key + ([{"not indexed": missing}] if missing else []))]
@@ -118,7 +120,8 @@ def make_album(name: str, uuids: list[str]) -> str:
     of links in ~/Pictures/Photosearch albums). Only adds; never removes or deletes. Check the photos with view_photos
     first."""
     # in its own process, as the page's adds are: AppleScript from this server's worker threads can hang for minutes
-    return f"added {photos_app.add_to_photos_album(name, uuids)} of {len(uuids)} photos to album '{name}'"
+    indexed = store.indexed_ids(con, uuids)
+    return f"added {photos_app.add_to_photos_album(name, [u for u in uuids if u in indexed])} of {len(uuids)} photos to album '{name}'"
 
 
 class ReviewPhoto(TypedDict):
@@ -280,6 +283,9 @@ def eval_sheet(test: str | None = None, n: int | None = None, judge: str | None 
     sh = evals.sheet(test, n, judge)
     if sh.get("done"):
         return [json.dumps(dict(sh, next="every sheet is judged; the results are in `photosearch eval report`"))]
+    uuids = sh["x"] + sh["y"]
+    if set(uuids) != store.indexed_ids(con, uuids):
+        raise LookupError("this saved sheet includes photos that are no longer indexed")
     image = (evals.EVALS / test / "sheets" / f"{sh['n']:02d}.jpg").read_bytes()  # rows X and Y, each numbered 1..k
     key = dict(test=test, n=sh["n"], of=sh["total"], left=sh["left"], search=sh["q"], already=sh["verdict"])
     return [Image(data=image, format="jpeg"), json.dumps(key)]

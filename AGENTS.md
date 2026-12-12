@@ -54,8 +54,8 @@ A game in the page has its own, `GAME` in play.js.
 
 - **Photos and AppleScript hang when called from a worker thread** (the MCP server, the web server). Run them in a subprocess: `make_album` calls `photosearch add-to-album`, and full-size fetches call `photosearch fetch`. A regression once made `make_album` hang for 120 s.
 - **Tests must not start Photos-touching subprocesses.** The subprocess escapes the tests' fakes and reaches the real library. `serve` starts `photosearch index` for new photos (`watch.py`): the tests replace `watch.start`, and start servers with `make_server`, not `cmd_serve`.
-- **Two scripts driving Photos at once can stall it** until it's force-quit. `add_to_photos_album` (and `album` from the terminal) hold the `photos-app` lock and PhotoKit
-  work holds `photokit` (`shared.held`), across processes; anything new that drives Photos should too. Take a lock
+- **Two scripts driving Photos at once can stall it** until it's force-quit. Album adds and Spotlight hold the
+  `photos-app` lock and PhotoKit work holds `photokit` (`shared.user_held`), across processes and data folders. Take a lock
   before starting a time limit, in the parent, as `fetch_in_subprocess` does: waiting for it isn't the child's time.
 - **`serve`, `photosearch-mcp` and the commands write the same files.** Change a JSON file in `data/` with
   `shared.updating` (read, change, write back, under a lock) or `shared.write_json`, never `write_text`.
@@ -83,6 +83,12 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 
 Update this section when something finishes or starts.
 
+- **Around this photo:** built and tested on synthetic photos and videos. The large view shows the closest photos by capture time and keeps the original search in place.
+
+- **Photos automation locks:** built. Demo and real indexes, checkouts and installed copies share the same macOS user locks.
+
+
+- **Known-item search evaluation:** built and tested on synthetic targets. The [protocol](docs/known-item-evaluation.md) covers matched timed comparisons across tools. A human trial has yet to run.
 - **Launch posts:** Highlight important changes so I can post those to X/LinkedIn.
 - **PyPI package:** done. 0.3.0 is on PyPI (tag `v0.3.0`; 0.1.0 was the first); `uv tool install photosearch`, then `photosearch update`. An installed copy keeps its index in `~/Library/Application Support/photosearch/`. Each release: README → Releasing, with the token in `.env` (`UV_PUBLISH_TOKEN`; don't print it).
 - **Launch video with reshoot:** done. `demo/` records the Oct 15 video again, with ? Why and Then and Now added, and replaces `tools/launch` and `tools/director`. I accepted the final on Oct 28. Posts for it and the short cut of what's new are drafted in my launch folder (`whats-new.md`), not posted yet.
@@ -104,6 +110,10 @@ Update this section when something finishes or starts.
 - **New photos while serving:** done (`watch.py`): `serve` indexes them by itself, and on a fresh install starts the
   first index itself, with progress on the page, and carries on one that stopped part way. Tried end to end on the
   demo library, not yet on a fresh Mac.
+- **Library visibility:** built. The index removes Hidden and Recently Deleted items and their cached media after
+  a successful scan. The watcher checks for removals and indexes restored items. Tested with synthetic libraries.
+- **Edited assets:** built. Indexing detects a new revision, clears the photo's derived media and re-indexes it under
+  the same ID. Tested with synthetic Photos assets, including an interrupted refresh.
 - **Explicit state machines:** done (`states.py`, `photosearch states`). The index job, recreation, story author and
   game are moved only through their machines; the index stage and fetches are checked by name.
 - **Local-only smart search:** built. The browser, `serve --local-only` and `PHOTOSEARCH_LOCAL_ONLY=1` can use keyword rules and skip Jev checks with a key present.

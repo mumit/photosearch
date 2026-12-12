@@ -72,6 +72,7 @@ def offline():
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(embed, "embed_query", fake_embed)
         mp.setattr(embed, "model", lambda audio=False: None)
+        mp.setattr(config, "APP_SUPPORT", WORK / "user")
         mp.setattr(photos, "add_to_photos_album", no_photos_app)
         mp.setattr(photos, "fetch_in_subprocess", lambda con, uuids, wait=True: [])
         mp.delenv("PHOTOSEARCH_LOCAL_ONLY", raising=False)

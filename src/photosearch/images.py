@@ -2,6 +2,7 @@
 import io
 
 from .config import DISPLAY_PX, LARGE, THUMBS
+from .store import indexed_ids
 
 
 def open_image(path, px=1024):
@@ -22,16 +23,23 @@ def photo_jpeg(con, uuid, px=DISPLAY_PX, quality=85):
     if not row:
         raise LookupError(uuid)
     big = LARGE / f"{uuid}.jpg"
-    if big.exists() and px >= DISPLAY_PX:
-        return big.read_bytes()
+    try:
+        if big.exists() and px >= DISPLAY_PX:
+            return big.read_bytes()
+        im = open_image(big if big.exists() else row[0], px)
+    except OSError:
+        # A disconnected source can still use the last successfully indexed preview.
+        im = open_image(THUMBS / f"{uuid}.jpg", px)
     buf = io.BytesIO()
-    open_image(big if big.exists() else row[0], px).save(buf, "JPEG", quality=quality)
+    im.save(buf, "JPEG", quality=quality)
     return buf.getvalue()
 
 
 def contact_sheet(con, uuids, cols=6, cell=200):
     """One JPEG of numbered thumbnails (1..n in the order given), for an AI agent to look at many photos at once."""
     from PIL import Image, ImageDraw, ImageFont
+    if not uuids or set(uuids) != indexed_ids(con, uuids):
+        raise LookupError("the contact sheet needs photos in the index")
     cols = min(cols, len(uuids)) or 1
     sheet = Image.new("RGB", (cols * cell, -(-len(uuids) // cols) * cell), "white")
     draw, font = ImageDraw.Draw(sheet), ImageFont.load_default(size=26)

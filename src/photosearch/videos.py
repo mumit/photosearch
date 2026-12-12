@@ -19,7 +19,8 @@ import numpy as np
 
 from . import embed
 from .config import DATA, DIM, THUMB_PX
-from .shared import held
+from .shared import held, user_held
+from .store import indexed, visible_asset
 
 FRAMES = DATA / "frames"  # FRAMES/<uuid>/<seconds>.jpg, for showing the moment
 FRAME_EVERY = 3  # seconds between frames
@@ -35,7 +36,14 @@ def forget(con, uuid):
     """A video gone from the library: its moments go too."""
     con.execute("delete from clips where uuid=?", (uuid,))
     con.execute("delete from videos_done where uuid=?", (uuid,))
-    shutil.rmtree(FRAMES / uuid, ignore_errors=True)
+    remove_frames(uuid)
+
+
+def remove_frames(uuid):
+    try:
+        shutil.rmtree(FRAMES / uuid)
+    except FileNotFoundError:
+        pass
 
 
 def sound_of(path):
@@ -91,10 +99,8 @@ def embed_video(con, uuid, path):
 
 def local_file(p):
     """The video as shown in Photos (edited if it was), if it's on this Mac."""
-    for f in ([p.path_edited] if p.hasadjustments else []) + [p.path]:
-        if f and Path(f).exists():
-            return f
-    return None
+    f = p.path_edited if p.hasadjustments else p.path
+    return f if f and Path(f).is_file() else None
 
 
 VIDEO_FILES = (".mov", ".mp4", ".m4v", ".3gp", ".3g2", ".avi", ".mpg", ".mts")  # 3gp: 2010 phones
@@ -130,10 +136,12 @@ def cmd_download_videos(a):
     pdb = photos_db()
     for u in a.uuids:
         p = pdb.get_photo(u)
+        if not p or not visible_asset(p):
+            continue
         try:
             d = Path(a.dir) / u; d.mkdir(parents=True, exist_ok=True)
             # the original, even of an edited video: PhotoKit rendering an edit crashed the process every time
-            with held("photokit"):
+            with user_held("photokit"):
                 r = PhotoExporter(p).export(str(d), options=ExportOptions(download_missing=True, use_photokit=True,
                                                                           edited=False, timeout=300))
             f = [x for x in r.exported if Path(x).suffix.lower() in VIDEO_FILES]
@@ -168,11 +176,11 @@ def embed_videos(con, pdb, icloud=False, limit=None):
         con.commit(); n += 1
         print(f"\r{n} read  {(time.time() - t0) / n:.1f} s each   ", end="", flush=True)
 
-    photos = {u: p for u in todo if (p := pdb.get_photo(u))}
+    photos = {u: p for u in todo if (p := pdb.get_photo(u)) and visible_asset(p)}
     here = {u: f for u, p in photos.items() if (f := local_file(p))}
     for u, f in here.items():
         read(u, f, None)
-    away = [u for u in photos if u not in here]
+    away = [u for u, p in photos.items() if u not in here and not p.hasadjustments]
     if icloud and away:
         with tempfile.TemporaryDirectory() as tmp:
             for u, f, err in downloads(away, tmp):
@@ -186,8 +194,9 @@ def embed_videos(con, pdb, icloud=False, limit=None):
 def cmd_videos(a):
     from .index import check_settings
     from .store import db, photos_db
-    con = db(); check_settings(con)
-    embed_videos(con, photos_db(), a.icloud, a.limit)
+    with held("index"):
+        con = db(); check_settings(con)
+        embed_videos(con, photos_db(), a.icloud, a.limit)
 
 
 _clips = (None,)
@@ -196,18 +205,20 @@ def clips(con):
     """Every moment's vector, grouped by video: (uuids, starts, kinds, seconds, vectors, base), reloaded when clips
     change. base is how close each sound is to everyday sounds (SOUND_BASE)."""
     global _clips
-    stamp = con.execute("select count(*), max(rowid) from clips").fetchone()
-    if _clips[0] != stamp:
-        rows = con.execute("select uuid, kind, t, vec from clips order by uuid, kind, t").fetchall()
+    stamp = con.execute("select count(*), max(rowid), (select value from meta where key='visibility') from clips").fetchone()
+    cached = _clips
+    if cached[0] != stamp:
+        rows = con.execute("select uuid, clips.kind, t, clips.vec from clips join photos using(uuid) "
+                           "order by uuid, clips.kind, t").fetchall()
         C = np.stack([np.frombuffer(r[3], np.float32) for r in rows]) if rows else np.zeros((0, DIM), np.float32)
         owner = [r[0] for r in rows]
         starts = [i for i in range(len(rows)) if i == 0 or owner[i] != owner[i - 1]]
         sound = np.array([r[1] == "sound" for r in rows], bool)
         B = np.stack([embed.embed_query(t) for t in SOUND_BASE])
         base = (C @ B.T).mean(1) if rows else np.zeros(0, np.float32)
-        _clips = (stamp, [owner[i] for i in starts], np.array(starts, int), sound,
+        cached = _clips = (stamp, [owner[i] for i in starts], np.array(starts, int), sound,
                   np.array([r[2] for r in rows], float), C, base)
-    return _clips[1:]
+    return cached[1:]
 
 
 def moments(con, q, sounds=True):
@@ -230,5 +241,7 @@ def moments(con, q, sounds=True):
 
 def frame_list(con, uuid):
     """The seconds at which a video has a kept frame, for flipping through it."""
+    if not indexed(con, uuid):
+        return []
     return [int(r[0]) for r in con.execute("select t from clips where uuid=? and kind='frame' order by t", (uuid,))
             if (FRAMES / uuid / f"{int(r[0])}.jpg").exists()]

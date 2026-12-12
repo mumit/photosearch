@@ -85,8 +85,8 @@ def test_index_reads_new_videos_on_this_mac_and_leaves_icloud_ones(con, lib, mon
                     "sine=f=440:d=4", "-shortest", "-c:v", "mpeg4", "-c:a", "aac", str(f)], check=True)
     away = lib["dog0"]
     con.execute("update photos set kind='video' where uuid=?", (away,)); con.commit()
-    here = SimpleNamespace(hasadjustments=False, path=str(f), path_edited=None)
-    cloud = SimpleNamespace(hasadjustments=False, path=None, path_edited=None)
+    here = SimpleNamespace(hasadjustments=False, path=str(f), path_edited=None, hidden=False, intrash=False)
+    cloud = SimpleNamespace(hasadjustments=False, path=None, path_edited=None, hidden=False, intrash=False)
     pdb = SimpleNamespace(get_photo=lambda u: here if u == lib["video"] else cloud)
     monkeypatch.setattr(embed, "model", lambda audio=False: Hears())
     videos.embed_videos(con, pdb)  # no icloud: nothing is downloaded

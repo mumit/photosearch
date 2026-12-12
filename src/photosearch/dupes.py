@@ -89,8 +89,7 @@ def dupe_groups(con, level="same"):
     interesting), unless you chose another."""
     sim, window = DUP_LEVELS[level]
     uuids, M, pos = vectors(con)
-    stamp = (len(uuids), level)
-    if _dupes.get(level, (None,))[0] != stamp:
+    if _dupes.get(level, (None,))[0] is not M:
         rows = sorted(((u, datetime.fromisoformat(d).timestamp()) for u, d in
                        con.execute(f"select uuid, date from photos where kind='photo' and {DATED}") if u in pos), key=lambda r: r[1])
         ids = [u for u, _ in rows]; ts = np.array([t for _, t in rows]); V = M[[pos[u] for u in ids]]
@@ -137,7 +136,7 @@ def dupe_groups(con, level="same"):
             far = ts[g].max() - ts[g].min() > window
             out.append(dict(key="|".join(sorted(us)), uuids=us, kind="copy" if far else "burst", t=float(ts[g].max())))
         out.sort(key=lambda g: -g["t"])
-        _dupes[level] = (stamp, out)
+        _dupes[level] = (M, out)
     return _dupes[level][1]
 
 
