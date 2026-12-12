@@ -546,7 +546,9 @@ Support/photosearch/` instead, so an upgrade never touches them. `PHOTOSEARCH_DA
 `photosearch status` says which data folder it's using. Each copy on this Mac notes its index in
 `~/Library/Application Support/photosearch/indexes.json`, so if you have a checkout and an installed copy, a first
 `index` in one says where the other's index of the same library already is, instead of spending hours starting
-over (`--here` starts over anyway).
+over (`--here` starts over anyway). Registry writes lock beside that file. Album adds and **Open in Photos** share an
+automation lock in `~/Library/Application Support/photosearch/locks/`, and iCloud photo and video fetches share a
+PhotoKit lock there. Copies with separate data folders wait for the same macOS user resources.
 
 To remove everything, with the package:
 
