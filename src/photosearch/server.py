@@ -14,7 +14,7 @@ from .checks import CHECK_N, check
 from .smartbox import parse_query
 from .places import near, world
 from .people import people, person, choose as choose_portrait, face
-from .explore import days, galaxy, game_round, on_this_day, overview, photo_math, rediscover, timeline
+from .explore import around, days, galaxy, game_round, on_this_day, overview, photo_math, rediscover, timeline
 from .stories import STORY_ID, edit_review, export_name, load_review, render_review, stories, story_candidates, story_for_editor, story_uuids
 from .albums import album_preview, album_to_photos, album_view, albums, delete_album, save_album
 from .dupes import DUP_LEVELS, dupes, dupes_choose, dupes_send
@@ -161,6 +161,7 @@ def make_server(a):
            "/api/story_photos": lambda q: story_candidates(con, q.get("id", ""), q.get("q"), q.get("like")),
            "/api/evals": lambda q: evals.runs(), "/api/eval_sheet": api_eval_sheet,
            "/api/eval_results": lambda q: evals.results(q.get("name", ""), q.get("who", "")),
+           "/api/around": lambda q: around(con, q.get("uuid", ""), q.get("window", "2h")),
            "/api/search": api_search, "/api/open": api_open, "/api/info": api_info, "/api/parse": api_parse,
            "/api/galaxy": lambda q: galaxy(con), "/api/overview": lambda q: overview(con),
            "/api/rediscover": lambda q: rediscover(con, min(60, int(q.get("n", 24)))),

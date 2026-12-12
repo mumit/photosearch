@@ -19,6 +19,9 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- Around this photo: from the large view on desktop or phone, browse photos and videos before, after, or at the
+  same capture time. Widen the window and return to the original photo without moving the search results.
+
 - Known-item search evaluation: `photosearch eval known-items` reports exact photo and video-moment rank and
   success@10. Its paired trial report compares time to open and reformulations across tools. The repo tests use
   synthetic targets and observations. See [the protocol](docs/known-item-evaluation.md).

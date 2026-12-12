@@ -253,6 +253,12 @@ and show as chips you can remove. On a phone, the modes move to a dock at the bo
 | **Photo frame** | `#frame`, or from Home: a slow, endless full-screen slideshow of your best photos with the time and date, for a spare iPad or TV. It keeps the screen awake. **⚙ What to show** picks everything, on this day, one person, or any search (`#frame/?person=…`, `#frame/?q=…`). **▶ Slideshow** on any search, place or open photo plays just those. |
 | **Stories** | Every trip (found automatically from where photos were taken) and every year as a slideshow of its best, most varied moments, with chapters and captions, and stories of any photos an AI agent made for you. **⤓** saves one as a single HTML file (photos included) you can send to family; **📖** makes it a photo book to print (a PDF, or `photosearch book 2025`; see below); **📅** on a year makes a calendar for the next; **✎** edits it. |
 
+Open a photo or video and choose **Around this photo** or **Around this video** to see other items taken before,
+after, or at the same time. The view starts within two hours on either side. Widen it to 24 hours or seven days
+if the moment is sparse. Tap a nearby item to open it, then choose **Back to original** to return to where you
+started. Closing the large view leaves the original search and scroll position in place. This uses capture times
+from the index, so items whose dates are missing or known only to the month or year are left out.
+
 **📖 Photo books.** Any story becomes a PDF to print: landscape A4 (or `--size letter`), 300 dpi, a cover from its
 first photos, then each chapter opening on its title and words, and the rest two to a page with their captions, dates
 and places. Photos are fitted, never cropped, except on the cover; videos are left out. Full-size copies are fetched

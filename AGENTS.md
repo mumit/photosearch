@@ -83,6 +83,7 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 
 Update this section when something finishes or starts.
 
+- **Around this photo:** built and tested on synthetic photos and videos. The large view shows the closest photos by capture time and keeps the original search in place.
 - **Known-item search evaluation:** built and tested on synthetic targets. The [protocol](docs/known-item-evaluation.md) covers matched timed comparisons across tools. A human trial has yet to run.
 - **Launch posts:** Highlight important changes so I can post those to X/LinkedIn.
 - **PyPI package:** done. 0.3.0 is on PyPI (tag `v0.3.0`; 0.1.0 was the first); `uv tool install photosearch`, then `photosearch update`. An installed copy keeps its index in `~/Library/Application Support/photosearch/`. Each release: README → Releasing, with the token in `.env` (`UV_PUBLISH_TOKEN`; don't print it).

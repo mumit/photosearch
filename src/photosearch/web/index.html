@@ -269,6 +269,8 @@
       <button id="lbpick" title="love this one: the family's picks show on Home and in the photo frame">♡ Love</button>
       <button id="lbwhy" title="why this photo matches the search" hidden>? Why</button>
       <button id="lbshow" title="play these as a slideshow">▶ Slideshow</button>
+      <button id="lbaround" aria-haspopup="dialog">Around this photo</button>
+      <button id="lbreturn" hidden>Back to original</button>
       <button id="lbday" title="this day in other years">📅 This day</button>
       <button id="lbmath" title="use in Photo Math">∑ Math</button>
       <button id="lbportrait" title="use this photo as their portrait everywhere" hidden>👤 Portrait</button>
@@ -285,6 +287,20 @@
     <div id="lbsims"></div>
   </div>
 </div>
+
+<dialog id="arounddialog" aria-labelledby="aroundtitle">
+  <div class="aroundhead">
+    <div><h2 id="aroundtitle">Around this photo</h2><p id="arounddate"></p></div>
+    <form method="dialog"><button class="pill" autofocus>Back to photo</button></form>
+  </div>
+  <div id="aroundranges" aria-label="Time range" role="group">
+    <button class="pill" data-window="2h" aria-pressed="true">2 hours</button>
+    <button class="pill" data-window="24h" aria-pressed="false">24 hours</button>
+    <button class="pill" data-window="7d" aria-pressed="false">7 days</button>
+  </div>
+  <p id="aroundstatus" class="status" role="status"></p>
+  <div id="aroundresults"></div>
+</dialog>
 
 <script>const SERVER = /*SERVER*/{};</script>
 <script src="/js/core.js"></script>
