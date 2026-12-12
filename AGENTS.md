@@ -106,6 +106,8 @@ Update this section when something finishes or starts.
   demo library, not yet on a fresh Mac.
 - **Library visibility:** built. The index removes Hidden and Recently Deleted items and their cached media after
   a successful scan. The watcher checks for removals and indexes restored items. Tested with synthetic libraries.
+- **Edited assets:** built. Indexing detects a new revision, clears the photo's derived media and re-indexes it under
+  the same ID. Tested with synthetic Photos assets, including an interrupted refresh.
 - **Explicit state machines:** done (`states.py`, `photosearch states`). The index job, recreation, story author and
   game are moved only through their machines; the index stage and fetches are checked by name.
 - **Smart search without a key:** done. Keyword rules read the search box on the Mac when there's no Jev key, close
