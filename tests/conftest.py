@@ -74,6 +74,7 @@ def offline():
         mp.setattr(embed, "model", lambda audio=False: None)
         mp.setattr(photos, "add_to_photos_album", no_photos_app)
         mp.setattr(photos, "fetch_in_subprocess", lambda con, uuids, wait=True: [])
+        mp.delenv("PHOTOSEARCH_LOCAL_ONLY", raising=False)
         mp.setattr(smartbox, "jev_key", lambda: None)
         mp.setattr(text, "read", lambda path: [])  # Apple's Vision: tests say what's written instead
         mp.setattr(watch, "start", lambda log=print: None)  # it would start `photosearch index` on the real library

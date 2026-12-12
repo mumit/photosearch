@@ -1,7 +1,7 @@
 """✨ smart search's second step: Jev checks a search's first photos. Jev reads text, not pixels, so each photo is
 described in words (when it was taken, Photos' labels, what the search model sees, how many named people, how bright
-and colourful it is), all in one call, and its yes/no nudges the order. Never sent: the photo, names, places, or
-words read from the photo (text.py)."""
+and colourful it is), all in one call, and its yes/no nudges the order. The query text has indexed names masked.
+The description omits photo files, tagged names, stored locations and words read from the photo (text.py)."""
 import json, urllib.request
 from datetime import datetime
 
@@ -50,20 +50,23 @@ def describe(con, uuids):
 
 def ask(query, descriptions):
     """[how likely each photo is a good result], in one call."""
+    key = None if smartbox.local_only() else smartbox.jev_key()
+    if not key:
+        raise ValueError("Jev is disabled or has no API key")
     state = "Photos from a family library:\n" + "\n".join(f"Photo {i + 1}: {d}" for i, d in enumerate(descriptions))
     qs = {f"p{i + 1}": {"type": "noul", "instructions": f'Is photo {i + 1} likely a good result for the photo search "{query}"?'}
           for i in range(len(descriptions))}
     req = urllib.request.Request(smartbox.JEV_URL, method="POST", data=json.dumps(dict(model="jev-latest", state=state, questions=qs)).encode(),
-                                 headers={"Authorization": f"Bearer {smartbox.jev_key()}", "Content-Type": "application/json"})
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=4) as r:
         a = json.load(r)["answers"]
     return [float(a[f"p{i + 1}"]["noul"]) for i in range(len(descriptions))]
 
 
-def check(con, query, results):
+def check(con, query, results, local=False):
     """results, with the first CHECK_N photos reordered by score + CHECK_W × Jev's yes. Unchanged if Jev can't answer
     (no key, offline, slow): search works without it. Videos keep their place: it was measured on photos."""
-    if not smartbox.jev_key() or not query.strip():
+    if not smartbox.jev_enabled(local) or not query.strip():
         return results, False
     head = results[:CHECK_N]
     photos = [r for r in head if r.get("kind") == "photo"]

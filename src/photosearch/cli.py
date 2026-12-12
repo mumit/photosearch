@@ -153,6 +153,7 @@ def main():
     p.add_argument("--demo", action="store_true", help="presenter mode, for recording: only a demo's index (PHOTOSEARCH_DATA), "
                    "nothing about this Mac or how phones get in")
     p.add_argument("--no-index", action="store_true", help="don't index new photos from Photos while serving")
+    p.add_argument("--local-only", action="store_true", help="keep smart search on this Mac, even with a TypeSafe key")
     p.set_defaults(fn=cmd_serve)
     p = sub.add_parser("demo-check", help="before showing a demo (PHOTOSEARCH_DATA): nothing in it from your own library")
     p.add_argument("real", help="your own library's data folder, e.g. data"); p.set_defaults(fn=cmd_demo_check)
