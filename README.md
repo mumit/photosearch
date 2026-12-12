@@ -715,6 +715,10 @@ the report says how often two judges called a photo the same way. An AI agent ca
 `score_eval_sheet`, under its own name; any of Claude's apps judges as `claude`), or Claude from the terminal with
 `--judge claude`.
 
+To measure retrieval of an exact photo or video moment, use `photosearch eval known-items`. It reports target rank
+and success@10, and can summarize timed trials in PhotoSearch and other tools. See the
+[known-item evaluation protocol](docs/known-item-evaluation.md).
+
 ### Measurements
 
 Indexing speed on an M3 MacBook (16 GB) with a 17k-item library (16.2k photos, 750 videos, 13.3k originals in iCloud only):
