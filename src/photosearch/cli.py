@@ -23,9 +23,8 @@ Only `videos --icloud` downloads (videos), and `fetch` (full-size photos).
 import argparse, json, sys
 from pathlib import Path
 
-from . import embed, states
+from . import embed, startup, states
 from .config import DATA
-from .shared import held
 from .store import coverage, db, index_library, other_indexes, photos_db, register, visible_photos
 from .index import cmd_index, cmd_thumbs
 from .search import search, similar
@@ -46,8 +45,7 @@ from .update import cmd_update, version
 
 def cmd_album(a):
     uuids = [r["uuid"] for r in search(db(), a.query, a.k, **fkw(a))]
-    with held("photos-app"):  # as add_to_photos_album does: one process at a time drives Photos
-        n = add_now(a.name, uuids)
+    n = add_now(a.name, uuids)
     print(f"added {n} photos to album '{a.name}'")
 
 
@@ -94,6 +92,15 @@ def cmd_status(a):
     c = coverage(con)
     register(con)  # so another copy on this Mac can find this index
     print(f"{c['photos']:,} photos and {c['videos']:,} videos indexed, in {DATA}")
+    model = startup.current()
+    if model["stage"] == "loading":
+        print("- search startup: loading the model")
+    elif model["stage"] == "labels":
+        print("- search startup: preparing labels")
+    elif model["stage"] == "failed":
+        print(f"- search startup: {model['error']} Choose Retry on the web page on this Mac.")
+    elif model["stage"] == "ready":
+        print("- search startup: ready")
     for folder, n in other_indexes(index_library()) if index_library() else []:
         print(f"- another index of this library, of {n:,} items, is in {folder} (PHOTOSEARCH_DATA picks one)")
     for g in c["gaps"]:
@@ -148,13 +155,16 @@ def main():
     p = sub.add_parser("similar"); p.add_argument("uuid"); filters(p); p.set_defaults(fn=cmd_similar)
     p = sub.add_parser("album"); p.add_argument("name"); p.add_argument("query"); filters(p); p.set_defaults(fn=cmd_album)
     p = sub.add_parser("add-to-album", help="add photos (by uuid) to an album in Photos; used by the web page")
-    p.add_argument("name"); p.add_argument("uuids", nargs="+"); p.set_defaults(fn=cmd_add_to_album)
+    p.add_argument("name"); p.add_argument("uuids", nargs="+")
+    p.add_argument("--locked", action="store_true", help=argparse.SUPPRESS)  # its parent holds the Photos lock
+    p.set_defaults(fn=cmd_add_to_album)
     p = sub.add_parser("serve"); p.add_argument("--port", type=int, default=8765)
     p.add_argument("--lan", action="store_true", help="also let phones and tablets on this network in, with a passcode")
     p.add_argument("--new-passcode", action="store_true", help="with --lan: a new passcode, and every device signs in again")
     p.add_argument("--demo", action="store_true", help="presenter mode, for recording: only a demo's index (PHOTOSEARCH_DATA), "
                    "nothing about this Mac or how phones get in")
     p.add_argument("--no-index", action="store_true", help="don't index new photos from Photos while serving")
+    p.add_argument("--local-only", action="store_true", help="keep smart search on this Mac, even with a TypeSafe key")
     p.set_defaults(fn=cmd_serve)
     p = sub.add_parser("demo-check", help="before showing a demo (PHOTOSEARCH_DATA): nothing in it from your own library")
     p.add_argument("real", help="your own library's data folder, e.g. data"); p.set_defaults(fn=cmd_demo_check)
@@ -204,6 +214,10 @@ def main():
     q.add_argument("--first", default="same", choices=["x", "y", "same"], help="whose first photo fits better")
     q.add_argument("--judge", default="me")
     q = ev.add_parser("report", help="the results, unblinded"); q.add_argument("name")
+    q = ev.add_parser("known-items", help="measure searches for exact photos or video moments")
+    q.add_argument("tasks", help="JSON file of target tasks")
+    q.add_argument("--trials", help="optional JSON file of timed trials from any search tool")
+    q.add_argument("--depth", type=int, default=24, help="how many results to rank (at least 10)")
     p.set_defaults(fn=cmd_eval)
     p = sub.add_parser("dates", help="date the photos whose date in Photos is a placeholder (kept here, never in Photos)")
     p.add_argument("do", nargs="?", default="list", choices=["list", "set", "undo"])

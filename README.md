@@ -216,10 +216,13 @@ This doesn't need an AI agent. From the `photosearch` folder, in any terminal:
 uv run photosearch serve
 ```
 
-Open **http://localhost:8765**. It works while `index` is still running, and picks up new photos as they're added.
+Open **http://localhost:8765**. The page opens while the search model loads or downloads (about 1.5 GB on the first
+run), then shows when it is preparing search labels. If startup fails, the page says which step failed and offers
+**Retry** on the Mac running Photosearch. `photosearch status` and the agent's `library_overview` report the same
+startup state. Search works while `index` is still running, and picks up new photos as they're added.
 
 **No index yet?** You can skip `photosearch index` and start with `serve`: with nothing indexed, it starts the first
-index itself, at once, quick (`--quick`) and newest first. The page says how far it has got ("1,200 of 17,000 photos
+index itself once the model is ready, quick (`--quick`) and newest first. The page says how far it has got ("1,200 of 17,000 photos
 so far"), searches work on the photos read so far, and the page fills in when it's done. If it can't read Photos, the
 page says so (usually Full Disk Access, step 4 above). A first index that stops part way (the model's download failed,
 say, or `serve` was stopped) is carried on, still quick, the next time `serve` runs.
@@ -253,6 +256,12 @@ and show as chips you can remove. On a phone, the modes move to a dock at the bo
 | **Photo frame** | `#frame`, or from Home: a slow, endless full-screen slideshow of your best photos with the time and date, for a spare iPad or TV. It keeps the screen awake. **⚙ What to show** picks everything, on this day, one person, or any search (`#frame/?person=…`, `#frame/?q=…`). **▶ Slideshow** on any search, place or open photo plays just those. |
 | **Stories** | Every trip (found automatically from where photos were taken) and every year as a slideshow of its best, most varied moments, with chapters and captions, and stories of any photos an AI agent made for you. **⤓** saves one as a single HTML file (photos included) you can send to family; **📖** makes it a photo book to print (a PDF, or `photosearch book 2025`; see below); **📅** on a year makes a calendar for the next; **✎** edits it. |
 
+Open a photo or video and choose **Around this photo** or **Around this video** to see other items taken before,
+after, or at the same time. The view starts within two hours on either side. Widen it to 24 hours or seven days
+if the moment is sparse. Tap a nearby item to open it, then choose **Back to original** to return to where you
+started. Closing the large view leaves the original search and scroll position in place. This uses capture times
+from the index, so items whose dates are missing or known only to the month or year are left out.
+
 **📖 Photo books.** Any story becomes a PDF to print: landscape A4 (or `--size letter`), 300 dpi, a cover from its
 first photos, then each chapter opening on its title and words, and the rest two to a page with their captions, dates
 and places. Photos are fitted, never cropped, except on the cover; videos are left out. Full-size copies are fetched
@@ -275,11 +284,19 @@ things (on 40 searches, 198 of 200 answers right against the rules' 196; see
 [FINDINGS.md](FINDINGS.md#smart-search-without-jev-keyword-rules-and-laya)). With a key it also checks the first 40
 photos: each is described in words (when it was taken, Photos' labels, what the model sees, how many named people,
 how bright and colourful it is) and Jev says which look right, which nudges their order. That helps most with how a
-photo looks ("black and white", "a storm"), adds about a third of a second, and says "✨ checked" by the results (see
-[FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev)). Jev gets your words, with names replaced by
-"someone", and those descriptions: never a photo, a name, a place or words read from a photo. If Jev can't answer,
-the rules read the box. Untick ✨ in the filters to turn it all off. Put the key in a `.env` file next to `data/` (at
-the top of the checkout, where it's git-ignored).
+photo looks ("black and white", "a storm"), adds about a third of a second, and says "✨ checked by Jev" by the results (see
+[FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev)). TypeSafe receives the query in both steps, with
+indexed names and unambiguous first names replaced by "someone". Other words you type, including place names,
+unrecognized names and quoted text, can still be sent. The result descriptions include the month and time of day,
+Photos labels, model labels, the count of named people, image properties and flags. Photo files, stored location
+fields, stored names and text extracted by OCR are omitted from the descriptions.
+
+The filters show which provider is selected. Tick **Local only** to keep keyword filters on the Mac and skip Jev's
+result check, even with a key. The choice is saved in that browser. Use `photosearch serve --local-only` for every
+browser on that server, or set `PHOTOSEARCH_LOCAL_ONLY=1` in the process environment to disable both Jev stages
+including Jev-specific CLI evaluations. Ordinary CLI and MCP searches already run locally. If Jev can't answer, the
+rules still read the box. Untick ✨ to turn smart search off. Put the optional key in a `.env` file next to `data/`
+(at the top of the checkout, where it's git-ignored) or in the environment.
 
 ```
 TYPESAFE_API_KEY=...
@@ -541,7 +558,7 @@ Settings → iCloud → Download Originals to this Mac** (this needs disk space 
 | `ROADMAP.md` | What to build next, in order |
 | `FINDINGS.md` | What the experiments found, and how each setting was chosen |
 | `data/reviews/` | Saved story picks and captions, one JSON file per year (`2025.json`) or trip (`trip-2024-05-02.json`) |
-| `.env` | Optional `TYPESAFE_API_KEY`, so Jev reads ✨ smart search and checks the first results (git-ignored) |
+| `.env` | Optional `TYPESAFE_API_KEY` for the two smart search stages (git-ignored). Set `PHOTOSEARCH_LOCAL_ONLY=1` in the process environment to disable Jev with a key present. |
 | `data/index.sqlite` | One row per photo: date, place, GPS, people, albums, Apple's labels, and its 768-number vector. Also the dates you gave photos without a real one (table `redated`, with the date Photos has), and a vector for each video's frames and pieces of sound (table `clips`) |
 | `data/thumbs/` | Small JPEG previews for the web page (512 px) |
 | `data/frames/` | A frame every 3 s of each video (512 px), for showing the moment a search found |
@@ -557,7 +574,9 @@ Support/photosearch/` instead, so an upgrade never touches them. `PHOTOSEARCH_DA
 `photosearch status` says which data folder it's using. Each copy on this Mac notes its index in
 `~/Library/Application Support/photosearch/indexes.json`, so if you have a checkout and an installed copy, a first
 `index` in one says where the other's index of the same library already is, instead of spending hours starting
-over (`--here` starts over anyway).
+over (`--here` starts over anyway). Registry writes lock beside that file. Album adds and **Open in Photos** share an
+automation lock in `~/Library/Application Support/photosearch/locks/`, and iCloud photo and video fetches share a
+PhotoKit lock there. Copies with separate data folders wait for the same macOS user resources.
 
 To remove everything, with the package:
 
@@ -725,6 +744,10 @@ judge. Each judge's answers are kept under their name, the results are shown onc
 the report says how often two judges called a photo the same way. An AI agent can judge through MCP (`eval_sheet` and
 `score_eval_sheet`, under its own name; any of Claude's apps judges as `claude`), or Claude from the terminal with
 `--judge claude`.
+
+To measure retrieval of an exact photo or video moment, use `photosearch eval known-items`. It reports target rank
+and success@10, and can summarize timed trials in PhotoSearch and other tools. See the
+[known-item evaluation protocol](docs/known-item-evaluation.md).
 
 ### Measurements
 

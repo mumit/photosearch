@@ -19,7 +19,7 @@ import numpy as np
 
 from . import embed
 from .config import DATA, DIM, THUMB_PX
-from .shared import held
+from .shared import held, user_held
 from .store import indexed, media_root, visible_asset
 
 FRAMES = DATA / "frames"  # FRAMES/<uuid>/<seconds>.jpg, for showing the moment
@@ -141,7 +141,7 @@ def cmd_download_videos(a):
         try:
             d = Path(a.dir) / u; d.mkdir(parents=True, exist_ok=True)
             # the original, even of an edited video: PhotoKit rendering an edit crashed the process every time
-            with held("photokit"):
+            with user_held("photokit"):
                 r = PhotoExporter(p).export(str(d), options=ExportOptions(download_missing=True, use_photokit=True,
                                                                           edited=False, timeout=300))
             f = [x for x in r.exported if Path(x).suffix.lower() in VIDEO_FILES]
