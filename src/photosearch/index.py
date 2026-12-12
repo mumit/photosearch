@@ -8,14 +8,13 @@ from pathlib import Path
 import numpy as np
 
 from . import embed, folders
-from .config import LARGE, MODEL, THUMBS, THUMB_PX
+from .config import DIM, MODEL, THUMB_PX
 from .dates import apply as apply_dates
 from .shared import held
-from .store import db, default_library, index_library, library_stamp, other_indexes, register, scan_library, stamp_key
+from .store import db, default_library, index_library, library_stamp, media_root, other_indexes, register, scan_library, stamp_key
 from .images import open_image
-from .people import FACES
 from .text import read_all as read_text
-from .videos import FRAMES, embed_videos, remove_frames
+from .videos import embed_videos, remove_frames
 
 
 def check_settings(con):
@@ -23,7 +22,7 @@ def check_settings(con):
     have = dict(con.execute("select key, value from meta"))
     for k, v in (("model", MODEL), ("vision_tokens", str(embed.VISION_TOKENS))):
         if k in have and have[k] != v:
-            sys.exit(f"index was built with {k}={have[k]}, not {v}; use that, or delete data/ and re-index")
+            sys.exit(f"index was built with {k}={have[k]}, not {v}; use that, or run `photosearch index --rebuild` with the new settings")
         con.execute("insert or ignore into meta values(?,?)", (k, v))
     con.commit()
 
@@ -150,8 +149,13 @@ def cmd_index(a):
         threading.Thread(target=stop_with, args=(int(pid),), daemon=True).start()
     try:
         with held("index", wait=False):  # two at once would write the same rows
+            from .rebuild import clean_media, rebuild
             with closing(db()) as con:
-                index(con, a)
+                clean_media(con)
+                if getattr(a, "rebuild", False):
+                    rebuild(con, a)
+                else:
+                    index(con, a)
     except BlockingIOError:
         sys.exit("another `photosearch index` is running on this data folder (perhaps `serve`'s); try again when it's done")
 
@@ -163,14 +167,15 @@ def legacy_library(con):
     return str(roots.pop()) if len(roots) == 1 else None
 
 
-def cached_assets():
+def cached_assets(media):
     """UUIDs with media on disk, including leftovers from before the index tracked their visibility."""
     names = {p.name.removesuffix(".part.jpg").removesuffix(".jpg")
-             for d in (THUMBS, LARGE, folders.PREVIEWS) for p in d.glob("*.jpg")}
-    names.update(p.stem for p in LARGE.glob("*.part"))
-    names.update(p.name[:36] for p in FACES.glob("*.jpg") if p.name[36:37] == "-")
-    if FRAMES.exists():
-        names.update(p.name for p in FRAMES.iterdir() if p.is_dir())
+             for name in ("thumbs", "large", "previews") for p in (media / name).glob("*.jpg")}
+    names.update(p.stem for p in (media / "large").glob("*.part"))
+    names.update(p.name[:36] for p in (media / "faces").glob("*.jpg") if p.name[36:37] == "-")
+    frames = media / "frames"
+    if frames.exists():
+        names.update(p.name for p in frames.iterdir() if p.is_dir())
     return {u for u in names if re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", u)}
 
 
@@ -193,7 +198,8 @@ def reconcile(con, pdb, library, stamp, lib, sources, done):
     with held("asset-media"):
         if library_stamp(library) != stamp:
             raise OSError("the library changed during the scan; try again")
-        gone = (cached_assets() | {u for (u,) in con.execute(
+        media = media_root(con)
+        gone = (cached_assets(media) | {u for (u,) in con.execute(
             "select uuid from photos union select uuid from texts union select uuid from skipped "
             "union select uuid from clips union select uuid from videos_done")}) - lib.keys()
         row = con.execute("select value from meta where key='visibility_cleanup'").fetchone()
@@ -214,12 +220,12 @@ def reconcile(con, pdb, library, stamp, lib, sources, done):
             apply_dates(con)  # keep my dates in the same commit, so no reader sees the placeholders
         # The new membership is already in effect if clearing the files fails. The next scan retries cleanup.
         for u in expired_media:
-            for directory, suffix in ((THUMBS, ".jpg"), (THUMBS, ".part.jpg"), (LARGE, ".jpg"), (LARGE, ".part"),
-                                      (folders.PREVIEWS, ".jpg"), (folders.PREVIEWS, ".part.jpg")):
-                (directory / f"{u}{suffix}").unlink(missing_ok=True)
-            for crop in FACES.glob(f"{u}-*.jpg"):
+            for directory, suffix in (("thumbs", ".jpg"), ("thumbs", ".part.jpg"), ("large", ".jpg"), ("large", ".part"),
+                                      ("previews", ".jpg"), ("previews", ".part.jpg")):
+                (media / directory / f"{u}{suffix}").unlink(missing_ok=True)
+            for crop in (media / "faces").glob(f"{u}-*.jpg"):
                 crop.unlink(missing_ok=True)
-            remove_frames(u)
+            remove_frames(con, u)
         with con:
             con.execute("delete from meta where key='visibility_cleanup'")
     print(f"refreshed {len(keep) - len(changed)}, removed {len(done - keep)} hidden or removed from the library, "
@@ -227,7 +233,7 @@ def reconcile(con, pdb, library, stamp, lib, sources, done):
     return keep - changed
 
 
-def index(con, a):
+def index_source(con, a):
     done = {u for (u,) in con.execute("select uuid from photos")}
     have = index_library(con)
     if have and a.library:
@@ -242,7 +248,11 @@ def index(con, a):
         library = legacy_library(con)
         if not library:
             sys.exit("this index does not record its source; run `photosearch index --library PATH` with its original library")
-    library = library or default_library()
+    return library or default_library(), have, done
+
+
+def index(con, a, *, staging=False):
+    library, have, done = index_source(con, a)
     print("opening the library…", flush=True)
     stamp = library_stamp(library)
     pdb, lib = scan_library(library, stamp)
@@ -259,9 +269,14 @@ def index(con, a):
     quick = getattr(a, "quick", False)
     if quick and embed.VISION_TOKENS != 280:
         sys.exit("--quick is for an index at the default 280 vision tokens")
+    media = media_root(con)
+    thumbs, previews = media / "thumbs", media / "previews"
+    for p in lib.values():
+        if isinstance(p, folders.File):
+            p.preview_dir = previews
     sources = {u: asset_source(p) for u, p in lib.items()}
     done = reconcile(con, pdb, library, stamp, lib, sources, done)
-    THUMBS.mkdir(parents=True, exist_ok=True)
+    thumbs.mkdir(parents=True, exist_ok=True)
     todo = [p for u, p in lib.items() if u not in done]
     todo.sort(key=lambda p: p.date, reverse=True)
     redo = [] if quick or getattr(a, "only_new", False) or embed.VISION_TOKENS != 280 else \
@@ -271,7 +286,7 @@ def index(con, a):
         todo = todo[: a.limit]
     print(f"{len(done)} already indexed, {len(todo) - len(redo)} to go" + (f", {len(redo)} quick ones to redo" if redo else "") +
           f" (vision tokens: {QUICK_TOKENS if quick else embed.VISION_TOKENS})")
-    if not done and not quick and len(todo) > 1000:  # a first index: say what it takes, and the quicker way
+    if not staging and not done and not quick and len(todo) > 1000:  # a first index: say what it takes, and the quicker way
         print(f"a first index at full quality takes about {len(todo) / 2.1 / 3600:.1f} h on an M3 Pro; "
               f"`photosearch index --quick` makes them searchable in about a quarter of that (stop this with ^C), "
               f"and a later plain `index` redoes them at full quality, newest first", flush=True)
@@ -286,6 +301,8 @@ def index(con, a):
             return
         vecs = m.encode([{"image": im} for _, im, _ in batch], batch_size=len(batch),
                         normalize_embeddings=True).astype(np.float32)
+        if vecs.shape != (len(batch), DIM) or not np.isfinite(vecs).all():
+            raise ValueError("the model returned invalid photo embeddings")
         if quick:
             vecs = vecs - shift
         with held("asset-media"), con:
@@ -293,7 +310,7 @@ def index(con, a):
                 source, _, observed = sources[p.uuid]
                 revision, _ = updated_revision(None, observed)
                 th = im.copy(); th.thumbnail((THUMB_PX, THUMB_PX))
-                dest = THUMBS / f"{p.uuid}.jpg"
+                dest = thumbs / f"{p.uuid}.jpg"
                 part = dest.with_suffix(".part.jpg")
                 th.save(part, quality=82); part.replace(dest)
                 con.execute(f"insert or replace into photos (uuid, {META_COLS}, src, vec, quick, source_path, revision) "
@@ -316,7 +333,7 @@ def index(con, a):
     for p in todo:
         src = best_local_image(p) if isinstance(p, folders.File) else sources[p.uuid][1]
         if not src and getattr(p, "ismovie", False) and getattr(p, "hasadjustments", False) and sources[p.uuid][0]:
-            src = folders.preview(sources[p.uuid][0], p.uuid, video=True)
+            src = folders.preview(sources[p.uuid][0], p.uuid, video=True, directory=previews)
         if not src:
             skip(p, "no preview on this Mac"); continue
         try:
@@ -329,7 +346,8 @@ def index(con, a):
     if not a.limit:  # the whole library has been through: a first index that stops before this is carried on (watch)
         con.execute("insert or replace into meta values('indexed', ?)", (datetime.now().isoformat(timespec="seconds"),))
     con.commit()
-    register(con)
+    if not staging:
+        register(con)
     print(f"\ndone: {n} embedded, {skipped} skipped (no local preview / unreadable) in {(time.time()-t0)/60:.1f} min")
     if quick and todo:
         embed.set_vision_tokens(m, embed.VISION_TOKENS)
@@ -341,6 +359,7 @@ def index(con, a):
     if not a.limit:
         with con:
             con.execute("insert or replace into meta values('library_scan', ?)", (stamp_key(stamp),))
+    return library, stamp, lib.keys()
 
 
 def cmd_thumbs(a):
@@ -353,8 +372,9 @@ def rebuild_thumbs():
     from PIL import Image
     con, n, t0 = db(), 0, time.time()
     rows = con.execute("select uuid, src from photos").fetchall()
+    media = media_root(con)
     for i, (u, src) in enumerate(rows):
-        th, big = THUMBS / f"{u}.jpg", LARGE / f"{u}.jpg"
+        th, big = media / "thumbs" / f"{u}.jpg", media / "large" / f"{u}.jpg"
         try:
             have = max(Image.open(th).size) if th.exists() else 0
             source = big if big.exists() else src

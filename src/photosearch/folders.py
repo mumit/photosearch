@@ -159,13 +159,13 @@ def video_meta(path):
     return date, where
 
 
-def preview(path, uid, video):
+def preview(path, uid, video, directory=PREVIEWS):
     """A JPEG preview of a file Pillow can't read: ImageIO's for a RAW photo, the first frame of a video (ffmpeg).
     Made once, kept in PREVIEWS; None if it can't be made."""
-    out = PREVIEWS / f"{uid}.jpg"
+    out = directory / f"{uid}.jpg"
     if out.exists():
         return str(out)
-    PREVIEWS.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
     part = out.with_suffix(".part.jpg")
     try:
         if video:
@@ -244,6 +244,7 @@ class File:
     """One photo or video in a folder, with the fields of osxphotos' PhotoInfo the app reads."""
     hidden = intrash = False  # the folder scan already excludes hidden paths
     title, persons, face_info, hasadjustments, path_edited = "", [], [], False, None
+    preview_dir = PREVIEWS
 
     def __init__(self, path, uid, date, where, root, flags=(), labels=None):
         self.path, self.uuid, self.date, self.location = str(path), uid, date, where
@@ -270,7 +271,7 @@ class File:
         """What `index` reads: the file itself if Pillow can, else a preview made from it (best_local_image)."""
         if self.isphoto and Path(self.path).suffix.lower() in PILLOW:
             return [self.path]
-        p = preview(self.path, self.uuid, self.ismovie)
+        p = preview(self.path, self.uuid, self.ismovie, self.preview_dir)
         return [p] if p else []
 
 

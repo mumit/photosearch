@@ -6,8 +6,7 @@ from datetime import date, timedelta
 import numpy as np
 
 from . import embed
-from .config import DATA
-from .store import DATED, photo_info, vec_of, vectors
+from .store import DATED, media_root, photo_info, vec_of, vectors
 from .search import interest, rank
 from .places import short_place, trips
 from .stories import highlights
@@ -24,7 +23,7 @@ def galaxy(con):
     uuids, M, _ = vectors(con)
     if len(uuids) < GALAXY_MIN:
         return dict(uuids=[], x=[], y=[], year=[], regions=[])
-    f = DATA / "galaxy.json"
+    f = media_root(con) / "galaxy.json"
     if f.exists():
         g = json.loads(f.read_text())
         if len(g["uuids"]) >= 0.9 * len(uuids) and set(g["uuids"]) <= set(uuids):

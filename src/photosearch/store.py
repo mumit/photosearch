@@ -1,16 +1,17 @@
 """The index: photos with their vectors and what Photos knows about them, in data/index.sqlite."""
-import contextlib, hashlib, json, sqlite3, threading
+import contextlib, hashlib, json, re, sqlite3, threading
 from pathlib import Path
 
 import numpy as np
 
 from . import config
-from .config import DATA, DB, DIM, LIBRARY, THUMBS
+from .config import DATA, DB, DIM, LIBRARY
 
 
-def db():
-    DATA.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(DB, check_same_thread=False)
+def db(path=None):
+    path = Path(path or DB)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path, check_same_thread=False)
     con.execute("pragma journal_mode=wal")  # lets `serve` read while `index` writes
     con.execute("""create table if not exists photos(
         uuid text primary key, date text, kind text, title text, place text,
@@ -44,6 +45,20 @@ def db():
     # photos in the library that `index` couldn't read (no preview on this Mac, or an unreadable file); tried each run
     con.execute("create table if not exists skipped(uuid text primary key, reason text, at text)")
     return con
+
+
+MEDIA_PREFIX = ".index-media-"
+
+
+def media_root(con):
+    """The media directory published by this index, or the data folder for an older index."""
+    row = con.execute("select value from meta where key='media_generation'").fetchone()
+    if not row:
+        return DATA
+    name = row[0]
+    if not re.fullmatch(re.escape(MEDIA_PREFIX) + r"[0-9a-f]{32}", name):
+        raise ValueError("invalid media generation in index")
+    return DATA / name
 
 
 def photo_columns(con):
@@ -189,7 +204,7 @@ def register(con):
     """Note this index in config.REGISTRY: its data folder, library and size. Every copy on this Mac reads it."""
     from datetime import date
     from .shared import updating
-    lib, n = index_library(), con.execute("select count(*) from photos").fetchone()[0]
+    lib, n = index_library(con), con.execute("select count(*) from photos").fetchone()[0]
     if lib:
         with updating(config.REGISTRY) as known:
             known[str(DATA.resolve())] = dict(library=lib, items=n, at=date.today().isoformat())
@@ -248,23 +263,25 @@ def indexed_ids(con, uuids):
 
 _ar = {}
 
-def aspect(uuid):
+def aspect(uuid, thumbs):
     """Width / height of the thumbnail (it keeps the photo's shape), so the page can lay out rows before images load."""
-    if uuid not in _ar:
+    path = thumbs / f"{uuid}.jpg"
+    if path not in _ar:
         try:
             from PIL import Image
-            w, h = Image.open(THUMBS / f"{uuid}.jpg").size  # reads the header only
-            _ar[uuid] = round(w / h, 3)
+            w, h = Image.open(path).size  # reads the header only
+            _ar[path] = round(w / h, 3)
         except Exception:
             return 1.0
-    return _ar[uuid]
+    return _ar[path]
 
 
 def photo_info(con, uuids):
     rows = con.execute(f"select uuid, date, kind, place, persons, lat, lon, not ({DATED}), "
                        f"(select precision from redated r where r.uuid = photos.uuid) from photos where uuid in ({','.join('?' * len(uuids))})", list(uuids))
+    thumbs = media_root(con) / "thumbs"
     return {r[0]: dict(uuid=r[0], date=r[1][:10], kind=r[2], place=r[3], persons=json.loads(r[4]), lat=r[5], lon=r[6],
-                       ar=aspect(r[0]), **({"undated": True} if r[7] else {}),
+                       ar=aspect(r[0], thumbs), **({"undated": True} if r[7] else {}),
                        **({"approx": r[8]} if r[8] in ("month", "year") else {})) for r in rows}
 
 

@@ -9,8 +9,7 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from . import smartbox
-from .config import THUMBS
-from .store import vectors
+from .store import media_root, vectors
 from .why import vocab
 
 # Judged blind (FINDINGS.md → Checking the first results with Jev): on 16 of the weakest searches the first 10s held
@@ -19,18 +18,19 @@ CHECK_N, CHECK_W = 40, 0.04
 _looks, _asked = {}, {}
 
 
-def looks(uuid):
+def looks(uuid, thumbs):
     """How the thumbnail looks, in words: brightness, colour and detail."""
-    if uuid not in _looks:
-        im = Image.open(THUMBS / f"{uuid}.jpg").convert("RGB"); im.thumbnail((256, 256))
+    path = thumbs / f"{uuid}.jpg"
+    if path not in _looks:
+        im = Image.open(path).convert("RGB"); im.thumbnail((256, 256))
         hsv = np.asarray(im.convert("HSV"), np.float32) / 255
         bright, sat = float(hsv[..., 2].mean()), float(hsv[..., 1].mean())
         edges = float(np.asarray(im.convert("L").filter(ImageFilter.FIND_EDGES), np.float32).std()) / 255
         tone = "very dark" if bright < .15 else "dark" if bright < .3 else "bright" if bright > .7 else "medium brightness"
         colour = "black and white or nearly no colour" if sat < .06 else "muted colours" if sat < .2 else "colourful"
         detail = "blurry or plain, little detail" if edges < .06 else "some detail" if edges < .12 else "sharp, lots of detail"
-        _looks[uuid] = f"{tone} ({bright:.2f}), {colour} ({sat:.2f}), {detail}"
-    return _looks[uuid]
+        _looks[path] = f"{tone} ({bright:.2f}), {colour} ({sat:.2f}), {detail}"
+    return _looks[path]
 
 
 def describe(con, uuids):
@@ -38,13 +38,14 @@ def describe(con, uuids):
     _, M, pos = vectors(con)
     ws, V = vocab(con)
     near = np.argsort(-(M[[pos[u] for u in uuids]] @ V.T), axis=1)[:, :6] if ws else [[] for _ in uuids]  # what it sees (why.py)
+    thumbs = media_root(con) / "thumbs"
     out = []
     for u, idx in zip(uuids, near):
         date, labels, persons, flags = con.execute("select date, labels, persons, flags from photos where uuid=?", (u,)).fetchone()
         d, flags = datetime.fromisoformat(date), json.loads(flags or "[]")
         out.append(f"Taken {d:%B} at {d:%-I:%M %p}. Apple Photos labels: {', '.join(json.loads(labels or '[]')[:12]) or 'none'}. "
                    f"The search model sees: {', '.join(ws[i] for i in idx)}. Named people in it: {len(json.loads(persons or '[]'))}. "
-                   f"Image: {looks(u)}." + (f" Flags: {', '.join(flags)}." if flags else ""))
+                   f"Image: {looks(u, thumbs)}." + (f" Flags: {', '.join(flags)}." if flags else ""))
     return out
 
 
@@ -70,7 +71,7 @@ def check(con, query, results):
     if not photos:
         return results, False
     _, masked = smartbox.mask(con, query)
-    key = (masked, tuple(r["uuid"] for r in photos))
+    key = (masked, tuple(r["uuid"] for r in photos), media_root(con))
     if key not in _asked:
         try:
             _asked[key] = ask(masked, describe(con, list(key[1])))

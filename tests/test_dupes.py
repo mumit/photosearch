@@ -39,7 +39,7 @@ def test_copies_years_apart_are_found(lib, con):
 
 def test_the_guards_matter(lib, con, monkeypatch):
     """Without the pixel check, the receipts and screenshots would be offered for deletion: so the tests above test it."""
-    monkeypatch.setattr(dupes, "same_pixels", lambda a, b: True)
+    monkeypatch.setattr(dupes, "same_pixels", lambda a, b, thumbs: True)
     found = groups(lib, con)
     assert any({"receipt0", "receipt1"} <= g for g in found) and any({"screen0", "screen1"} <= g for g in found)
 

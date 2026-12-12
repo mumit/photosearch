@@ -19,6 +19,8 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- `photosearch index --rebuild` builds and checks a replacement before publishing it, with saved dates, stories, picks and other choices kept in place.
+
 - Edits and crops refresh the search index and cached media under the same photo ID. Names and file moves update source paths, and an interrupted refresh carries on at the next index run.
 
 - Folders of photos, not just Apple Photos: `photosearch index --library FOLDER` indexes every photo and video under a folder, read like Photos (`folders.py`): EXIF dates, time zones and GPS, places named on the Mac from GeoNames (`geonames.py`), labels from Apple's Vision, albums from subfolders, RAW through ImageIO. Albums and Tidy up make folders of links, and the page hides what needs names. Measured against Photos on the demo: the same town for 87% of photos, about as many labels, and search as good, judged blind (FINDINGS.md, Folders of photos).

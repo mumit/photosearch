@@ -4,7 +4,7 @@ import json, os, re, selectors, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
 
-from .config import THUMBS
+from .store import media_root
 
 MIN_CONF = 0.5  # Vision's confidence in a line; below it, most lines are a guess at a texture
 READER = [sys.executable, "-m", "photosearch", "read-text"]
@@ -67,7 +67,8 @@ def read_all(con, limit=None):
     todo = todo[:limit] if limit else todo
     print(f"text: {con.execute('select count(*) from texts').fetchone()[0]} read, {len(todo)} to go", flush=True)
     t0, n, found = time.time(), 0, 0
-    jobs = [(u, src if src and Path(src).exists() else THUMBS / f"{u}.jpg") for u, src in todo]
+    thumbs = media_root(con) / "thumbs"
+    jobs = [(u, src if src and Path(src).exists() else thumbs / f"{u}.jpg") for u, src in todo]
     gone = [u for u, f in jobs if not Path(f).exists()]  # nothing to read: no words
     con.executemany("insert or replace into texts values(?,'',?)", [(u, datetime.now().isoformat()) for u in gone])
     n, jobs = len(gone), [(u, f) for u, f in jobs if Path(f).exists()]
