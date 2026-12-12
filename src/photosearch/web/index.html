@@ -26,8 +26,13 @@
       <label>Season <select id="fseason"><option value="">any</option><option>spring</option><option>summer</option><option>autumn</option><option>winter</option></select></label>
       <label>Kind <select id="fkind"><option value="">photos & videos</option><option value="photo">photos</option><option value="video">videos</option></select></label>
       <label class="w">Without <input id="fexclude" placeholder="e.g. selfies, screenshots"></label>
-      <div class="row"><label id="smartbox" hidden style="flex-direction:row;align-items:center;gap:6px;font-size:13px" title="Let Jev read filters out of your description, and check the first photos (it gets the words and a description of each photo, never the photo)">
-        <input type="checkbox" id="smart" checked> ✨ understand filters in my words</label><span class="sp"></span>
+      <div id="smartbox" class="row" hidden>
+        <label><input type="checkbox" id="smart" checked> ✨ Understand filters in my words</label>
+        <span class="sp"></span>
+        <label id="smartlocal-option" hidden><input type="checkbox" id="smartlocal"> Local only</label>
+      </div>
+      <p id="smartprovider" class="status" hidden></p>
+      <div class="row"><span class="sp"></span>
         <button type="button" class="ghost tiny" id="fclear">Clear</button><button type="button" class="tiny" id="fapply">Apply</button></div>
       <datalist id="people"></datalist><datalist id="places"></datalist>
     </div>
@@ -271,6 +276,8 @@
       <button id="lbpick" title="love this one: the family's picks show on Home and in the photo frame">♡ Love</button>
       <button id="lbwhy" title="why this photo matches the search" hidden>? Why</button>
       <button id="lbshow" title="play these as a slideshow">▶ Slideshow</button>
+      <button id="lbaround" aria-haspopup="dialog">Around this photo</button>
+      <button id="lbreturn" hidden>Back to original</button>
       <button id="lbday" title="this day in other years">📅 This day</button>
       <button id="lbmath" title="use in Photo Math">∑ Math</button>
       <button id="lbportrait" title="use this photo as their portrait everywhere" hidden>👤 Portrait</button>
@@ -287,6 +294,20 @@
     <div id="lbsims"></div>
   </div>
 </div>
+
+<dialog id="arounddialog" aria-labelledby="aroundtitle">
+  <div class="aroundhead">
+    <div><h2 id="aroundtitle">Around this photo</h2><p id="arounddate"></p></div>
+    <form method="dialog"><button class="pill" autofocus>Back to photo</button></form>
+  </div>
+  <div id="aroundranges" aria-label="Time range" role="group">
+    <button class="pill" data-window="2h" aria-pressed="true">2 hours</button>
+    <button class="pill" data-window="24h" aria-pressed="false">24 hours</button>
+    <button class="pill" data-window="7d" aria-pressed="false">7 days</button>
+  </div>
+  <p id="aroundstatus" class="status" role="status"></p>
+  <div id="aroundresults"></div>
+</dialog>
 
 <script>const SERVER = /*SERVER*/{};</script>
 <script src="/js/core.js"></script>

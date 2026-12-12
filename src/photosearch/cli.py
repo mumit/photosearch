@@ -138,7 +138,7 @@ def main():
 
     p = sub.add_parser("index"); p.add_argument("--limit", type=int)
     p.add_argument("--library", help="a Photos library, or a folder of photos (and the folders in it), instead of the system library")
-    p.add_argument("--only-new", action="store_true", help="only photos new to the index, not quick ones to redo "
+    p.add_argument("--only-new", action="store_true", help="refresh new and edited photos and skip quick redos "
                    "(what `serve` runs)")
     p.add_argument("--here", action="store_true", help="start an index in this data folder even if this Mac has another "
                    "of the same library")
@@ -162,6 +162,7 @@ def main():
     p.add_argument("--demo", action="store_true", help="presenter mode, for recording: only a demo's index (PHOTOSEARCH_DATA), "
                    "nothing about this Mac or how phones get in")
     p.add_argument("--no-index", action="store_true", help="don't index new photos from Photos while serving")
+    p.add_argument("--local-only", action="store_true", help="keep smart search on this Mac, even with a TypeSafe key")
     p.set_defaults(fn=cmd_serve)
     p = sub.add_parser("demo-check", help="before showing a demo (PHOTOSEARCH_DATA): nothing in it from your own library")
     p.add_argument("real", help="your own library's data folder, e.g. data"); p.set_defaults(fn=cmd_demo_check)
@@ -211,6 +212,10 @@ def main():
     q.add_argument("--first", default="same", choices=["x", "y", "same"], help="whose first photo fits better")
     q.add_argument("--judge", default="me")
     q = ev.add_parser("report", help="the results, unblinded"); q.add_argument("name")
+    q = ev.add_parser("known-items", help="measure searches for exact photos or video moments")
+    q.add_argument("tasks", help="JSON file of target tasks")
+    q.add_argument("--trials", help="optional JSON file of timed trials from any search tool")
+    q.add_argument("--depth", type=int, default=24, help="how many results to rank (at least 10)")
     p.set_defaults(fn=cmd_eval)
     p = sub.add_parser("dates", help="date the photos whose date in Photos is a placeholder (kept here, never in Photos)")
     p.add_argument("do", nargs="?", default="list", choices=["list", "set", "undo"])

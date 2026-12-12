@@ -1,5 +1,5 @@
 """The index: photos with their vectors and what Photos knows about them, in data/index.sqlite."""
-import contextlib, json, sqlite3, threading
+import contextlib, hashlib, json, sqlite3, threading
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +15,8 @@ def db():
     con.execute("""create table if not exists photos(
         uuid text primary key, date text, kind text, title text, place text,
         persons text, albums text, labels text, src text, vec blob)""")
-    additions = dict(lat="real", lon="real", geo="text", flags="text", faces="text", quick="integer")
+    additions = dict(lat="real", lon="real", geo="text", flags="text", faces="text", quick="integer",
+                     source_path="text", revision="text")
     if additions.keys() - photo_columns(con):
         # Thumbnail requests can arrive together on the first open of an older index.
         with con:
@@ -133,7 +134,8 @@ def library_stamp(library):
         return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
     main = changed(path.stat())  # must exist, even if there is a WAL
     try:
-        wal = changed(path.with_name(path.name + "-wal").stat())
+        wal_stat = path.with_name(path.name + "-wal").stat()
+        wal = changed(wal_stat) if wal_stat.st_size else None  # SQLite can create an empty WAL on first read
     except FileNotFoundError:
         wal = None
     return path, main, wal
@@ -153,6 +155,17 @@ def scan_library(library, stamp=None):
 
 
 _lib = (None, None)  # (last successful scan's stamp, visible UUIDs)
+
+
+def stamp_key(stamp):
+    return hashlib.sha256(repr(stamp).encode()).hexdigest()
+
+
+def library_changed(con):
+    """A successful scan has observed a different source, even if the UUIDs are unchanged."""
+    row = con.execute("select value from meta where key='library_scan'").fetchone()
+    stamp = _lib[0]
+    return stamp is not None and (row is None or row[0] != stamp_key(stamp))
 
 
 def library_uuids():
