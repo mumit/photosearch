@@ -280,3 +280,119 @@ def test_media_cleanup_retries_even_if_the_asset_was_restored(con, lib, source, 
     assert not full.exists()
     assert thumb.exists() == restored
     assert store.indexed(con, photo) == restored
+
+
+def test_an_edit_refreshes_media_and_survives_an_interruption(con, lib, source, monkeypatch):
+    from PIL import Image
+
+    run(only_new=True)
+    u = lib["beach0"]
+    p = source.assets[u]
+    thumb = config.THUMBS / f"{u}.jpg"
+    full = config.LARGE / thumb.name
+    crop = people.FACES / f"{u}-crop.jpg"
+    for f in (full, crop):
+        f.parent.mkdir(exist_ok=True)
+        f.write_bytes(thumb.read_bytes())
+    previous_vec = store.vec_of(con, u).copy()
+    con.execute("update texts set text='original' where uuid=?", (u,))
+    con.execute("insert into picks values(?, 'Sam', '')", (u,))
+    con.execute("insert into redated values(?, '2020-07-02T12:00:00+00:00', '', 'day', '', '')", (u,))
+    con.commit()
+    render = Path(p.path).with_name("edited.jpg")
+    Image.new("RGB", (45, 90), "red").save(render)
+    p.path_edited, p.hasadjustments = str(render), True
+    source.db.write_text("asset cropped and edited")
+    assert watch.job(con) == ("new", 0, watch.COMMAND)
+
+    with monkeypatch.context() as patch:
+        def stopped():
+            raise RuntimeError("interrupted before embedding")
+
+        patch.setattr(index.embed, "model", stopped)
+        with pytest.raises(RuntimeError, match="interrupted before embedding"):
+            run(only_new=True)
+    assert not thumb.exists() and not full.exists() and not crop.exists()
+    assert not store.indexed(con, u) and u not in text.written(con)
+    assert watch.job(con) == ("new", 1, watch.COMMAND)
+    monkeypatch.setattr(text, "read", lambda file: ["current"] if Path(file) == render else [])
+    run(only_new=True)
+    assert watch.job(con) is None
+    assert set(text.written(con)[u]) == {"current"}
+    assert (store.vec_of(con, u) != previous_vec).any()
+    with Image.open(thumb) as im:
+        assert im.size == (45, 90)
+    assert con.execute("select uuid from picks").fetchone() == (u,)
+    assert con.execute("select date, src from photos where uuid=?", (u,)).fetchone() == (
+        "2020-07-02T12:00:00+00:00", str(render))
+
+
+def test_adjustment_metadata_changes_without_a_uuid_or_preview_change(con, lib, source):
+    u = lib["video"]
+    p = source.assets[u]
+    p.hasadjustments = True
+    sidecar = Path(p.path).with_suffix(".plist")
+    sidecar.write_bytes(b"original edit")
+    p.adjustments_path = sidecar
+    run(only_new=True)
+    con.execute("insert into clips select uuid, 'frame', 3, vec from photos where uuid=?", (u,))
+    con.execute("insert into videos_done values(?, 1, 0, null, '')", (u,))
+    con.commit()
+    frame = videos.FRAMES / u / "3.jpg"
+    frame.parent.mkdir(parents=True)
+    frame.write_bytes(b"old frame")
+
+    sidecar.write_bytes(b"a changed crop")
+    run(only_new=True)
+    assert store.indexed(con, u) and not frame.exists()
+    assert not con.execute("select 1 from clips where uuid=?", (u,)).fetchone()
+    assert not con.execute("select 1 from videos_done where uuid=?", (u,)).fetchone()
+
+
+def test_a_source_rename_keeps_the_cached_revision(con, lib, source, monkeypatch):
+    from photosearch import embed
+
+    run(only_new=True)
+    u = lib["beach0"]
+    p = source.assets[u]
+    before = con.execute("select revision, vec from photos where uuid=?", (u,)).fetchone()
+    original = Path(p.path)
+    renamed = original.rename(original.with_name("renamed.jpg"))
+    p.path, p.path_derivatives = str(renamed), [str(renamed)]
+
+    def unexpected_model():
+        pytest.fail("a move should not run the model")
+
+    monkeypatch.setattr(embed, "model", unexpected_model)
+    run(only_new=True)
+    assert con.execute("select src, source_path, revision, vec from photos where uuid=?", (u,)).fetchone() == (
+        str(renamed), str(renamed), *before)
+
+
+def test_empty_wal_does_not_change_library_stamp(source):
+    before = store.library_stamp(source.pdb.library_path)
+    wal = source.db.with_name(source.db.name + "-wal")
+    wal.touch()
+    assert store.library_stamp(source.pdb.library_path) == before
+    wal.write_bytes(b"WAL content")
+    assert store.library_stamp(source.pdb.library_path) != before
+
+
+def test_a_folder_file_edit_wakes_the_watcher(con, tmp_path, monkeypatch):
+    from PIL import Image
+
+    root = tmp_path / "scans"
+    root.mkdir()
+    photo = root / "scan.jpg"
+    Image.new("RGB", (45, 90), "red").save(photo)
+    con.execute("delete from photos"); con.commit()
+    m = Model()
+    m.proc.image_seq_length = 280
+    monkeypatch.setattr(index.embed, "model", lambda: m)
+    run(library=str(root))
+    assert watch.job(con) is None
+
+    folder_mtime = root.stat().st_mtime_ns
+    Image.new("RGB", (90, 45), "blue").save(photo)
+    assert root.stat().st_mtime_ns == folder_mtime
+    assert watch.job(con) == ("new", 1, watch.COMMAND)

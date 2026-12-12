@@ -131,19 +131,19 @@ def test_a_fetch_waits_for_photokit_before_its_time_limit_starts(lib, monkeypatc
     the fetch with --locked so the child doesn't wait on its own parent."""
     import fcntl, subprocess, threading, time
     from photosearch import config
-    from photosearch.shared import held
+    from photosearch.shared import user_held
     monkeypatch.setattr(photos_app, "needs_fetch", lambda con, u: True)
     runs, released = [], []
 
     def run(cmd, timeout=None, **kw):
-        with open(config.DATA / ".photokit.lock", "a") as f:  # someone else can't have it while the fetch runs
+        with open(config.APP_SUPPORT / "locks" / ".photokit.lock", "a") as f:  # someone else can't have it while the fetch runs
             with pytest.raises(BlockingIOError):
                 fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         runs.append((cmd, time.monotonic()))
     monkeypatch.setattr(subprocess, "run", run)
 
     def video_download():
-        with held("photokit"):
+        with user_held("photokit"):
             started.set(); time.sleep(0.3)
             released.append(time.monotonic())
     started = threading.Event()
@@ -152,3 +152,40 @@ def test_a_fetch_waits_for_photokit_before_its_time_limit_starts(lib, monkeypatc
     t.join()
     (cmd, at), = runs
     assert cmd[-1] == "--locked" and lib["cake0"] in cmd and at >= released[0]
+
+
+def test_direct_add_holds_photos_automation_lock(lib, monkeypatch):
+    from photosearch.shared import user_held
+
+    u = lib["dog0"]
+    FakePhotos(monkeypatch, indexed={u}, open_has={u})
+    original = sys.modules["photoscript"].Photo
+
+    def photo(uuid):
+        with pytest.raises(BlockingIOError), user_held("photos-app", wait=False):
+            pytest.fail("Photos automation lock was free during album add")
+        return original(uuid)
+
+    monkeypatch.setattr(sys.modules["photoscript"], "Photo", photo)
+    assert photos_app.add_now("Dogs", [u]) == 1
+
+
+def test_spotlight_holds_photos_automation_lock(lib, monkeypatch):
+    import subprocess
+    from photosearch.shared import user_held
+    from server import Server
+
+    called = []
+
+    def run(command):
+        with pytest.raises(BlockingIOError), user_held("photos-app", wait=False):
+            pytest.fail("Photos automation lock was free during Spotlight")
+        called.append(command)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    srv = Server()
+    try:
+        assert srv.json("/api/open?uuid=" + lib["dog0"]) == {}
+    finally:
+        srv.close()
+    assert len(called) == 1 and called[0][0] == "osascript" and lib["dog0"] in called[0][-1]

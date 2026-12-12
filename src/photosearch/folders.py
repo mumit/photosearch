@@ -81,10 +81,9 @@ def files(root):
 
 
 def stamp(root):
-    """Changes when a file is added to or removed from any folder under root (each folder's time), for
-    store.library_uuids to know when to read the folder again."""
-    return tuple((d, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
-                 for d, st in ((d, os.stat(d)) for d, _ in walk(root)))
+    """Changes when a file is added, removed or edited, even when its folder's mtime is unchanged."""
+    return tuple((str(f), st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                 for f, st in ((f, f.stat()) for f in files(root)))
 
 
 def file_id(path, size):

@@ -510,6 +510,11 @@ matched.
 
 ### Photo quality
 
+`photosearch index` refreshes edited and cropped assets under the same photo ID. It rebuilds the search vector,
+thumbnail, recognized text, and any local video moments, and clears older full-size images and face crops.
+The index watcher picks up Photos database changes while `serve` runs. Run `photosearch videos` to read updated
+video moments after the watcher refreshes their posters. An edited video needs its rendered version on this Mac.
+
 With *Optimize Mac Storage*, Photos keeps only a small preview of most photos on the Mac (here 60% are 256–511 px;
 the rest about 2048 px). That's plenty for the model and for the grid, but blurry full screen. So:
 
@@ -552,7 +557,9 @@ Support/photosearch/` instead, so an upgrade never touches them. `PHOTOSEARCH_DA
 `photosearch status` says which data folder it's using. Each copy on this Mac notes its index in
 `~/Library/Application Support/photosearch/indexes.json`, so if you have a checkout and an installed copy, a first
 `index` in one says where the other's index of the same library already is, instead of spending hours starting
-over (`--here` starts over anyway).
+over (`--here` starts over anyway). Registry writes lock beside that file. Album adds and **Open in Photos** share an
+automation lock in `~/Library/Application Support/photosearch/locks/`, and iCloud photo and video fetches share a
+PhotoKit lock there. Copies with separate data folders wait for the same macOS user resources.
 
 To remove everything, with the package:
 

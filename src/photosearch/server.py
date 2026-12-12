@@ -27,6 +27,7 @@ from .videos import FRAMES, frame_list
 from .why import explain, vocab
 from .photos_app import Fetcher
 from .lan import LOGIN, LanAccess
+from .shared import user_held
 
 VIDEO_FRAME = re.compile(r"[0-9A-F-]{36}/\d{1,6}\.jpg")  # a frame kept by `photosearch videos`
 UUID_ISH = re.compile(r"[0-9A-F-]{36}")
@@ -147,7 +148,8 @@ def make_server(a):
             if p := photos_db().get_photo(uuid):
                 subprocess.run(["open", "-R", p.path])
             return {}
-        subprocess.run(["osascript", "-e", f'tell application "Photos" to spotlight media item id "{uuid}"'])
+        with user_held("photos-app"):
+            subprocess.run(["osascript", "-e", f'tell application "Photos" to spotlight media item id "{uuid}"'])
         return {}
 
     def api_info(q):
