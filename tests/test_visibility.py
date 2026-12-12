@@ -1,0 +1,282 @@
+"""Reconciliation against synthetic libraries, including legacy index data and old media URLs."""
+import json
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from photosearch import config, evals, folders, images, index, lan, people, store, stories, text, videos, watch
+from server import Server
+from test_index import Model, run
+
+
+@pytest.fixture
+def source(con, monkeypatch, tmp_path):
+    from photosearch import mcp_server
+    root = tmp_path / "Test.photoslibrary"
+    db_path = root / "database" / "Photos.sqlite"
+    db_path.parent.mkdir(parents=True)
+    db_path.write_text("synthetic source")
+    originals = root / "originals"
+    originals.mkdir()
+    assets = {}
+    for u, d, kind, names, src in con.execute("select uuid, date, kind, persons, src from photos"):
+        original = originals / f"{u}.jpg"
+        original.write_bytes(Path(src).read_bytes())
+        assets[u] = SimpleNamespace(uuid=u, date=datetime.fromisoformat(d), ismovie=kind == "video",
+                                    isphoto=kind == "photo", hidden=False, intrash=False, title="", place=None,
+                                    persons=json.loads(names), albums=[], labels=[], location=None,
+                                    path_derivatives=[str(original)], path=str(original))
+    # A pre-upgrade index. Stale rows and caches already exist before the first reconciliation.
+    con.execute("insert into meta values('library', ?)", (str(root),))
+    con.execute("delete from meta where key='visibility'")
+    con.commit()
+    pdb = SimpleNamespace(library_path=str(root), photos=lambda intrash=False: list(assets.values()))
+    monkeypatch.setattr(store, "photos_db", lambda lib=None: pdb)
+    monkeypatch.setattr(mcp_server, "con", con)
+    m = Model()
+    m.proc.image_seq_length = 280
+    monkeypatch.setattr(index.embed, "model", lambda audio=False: m)
+    return SimpleNamespace(assets=assets, db=db_path, pdb=pdb, mcp=mcp_server)
+
+
+@pytest.fixture
+def sessions(monkeypatch):
+    monkeypatch.setattr(lan, "lan_ip", lambda: "127.0.0.1")
+    srv = Server(lan=True)
+    # The two clients use loopback in tests. The family client still goes through the real sign-in gate.
+    srv.httpd.RequestHandlerClass.local = lambda self: not self.headers.get("X-Test-Family")
+    guest = {"X-Test-Family": "1"}
+    assert srv.get("/api/stories", headers=guest)[0] == 401
+    code = json.loads(lan.LAN_FILE.read_text())["passcode"]
+    status, headers, _ = srv.post("/login", {"code": code}, headers=guest)
+    assert status == 200
+    family = dict(guest, Cookie=headers["set-cookie"].split(";")[0])
+    try:
+        yield srv, ({}, family)
+    finally:
+        srv.close()
+
+
+def test_legacy_reconciliation_removes_hidden_and_trashed_assets_for_both_clients(con, lib, source, sessions, monkeypatch):
+    srv, clients = sessions
+    photo, video, keep = lib["beach0"], lib["video"], lib["beach1"]
+    rid = "story-summer"
+    story = dict(id=rid, kind="own", start="2025-01-01", end="2025-12-31", title="Summer", made_by="you",
+                 chapters=[dict(title="July", photos=[dict(uuid=u, caption=c) for u, c in
+                                                     ((photo, "First beach"), (keep, "Second beach"))])])
+    stories.save_review(story)
+    con.execute("update photos set faces=? where uuid=?", (json.dumps({"Sam": [.5, .5, .2]}), photo))
+    con.execute("insert into texts values(?, 'KEEP THIS WORD', '')", (photo,))
+    con.execute("insert into clips select uuid, 'frame', 3, vec from photos where uuid=?", (video,))
+    con.execute("insert into videos_done values(?, 1, 0, null, '')", (video,))
+    con.execute("insert into skipped values('OLD-SKIP', 'no preview on this Mac', '')")
+    con.execute("insert into picks values(?, 'Sam', '')", (photo,))
+    con.execute("insert into portrait values('Sam', ?, '')", (photo,))
+    con.execute("insert into recreate values(?, 'Sam', '', 'todo', null, '[]')", (photo,))
+    con.execute("insert into redated values(?, '2020-07-02T12:00:00+00:00', '', 'day', '', '')", (photo,))
+    con.commit()
+    jpeg = (config.THUMBS / f"{photo}.jpg").read_bytes()
+    full = config.LARGE / f"{photo}.jpg"
+    full.parent.mkdir(exist_ok=True)
+    full.write_bytes(jpeg)
+    frame = videos.FRAMES / video / "3.jpg"
+    frame.parent.mkdir(parents=True)
+    frame.write_bytes(jpeg)
+    # A resource fork is not an asset and must not prevent reconciliation.
+    (config.THUMBS / f"._{photo}.jpg").write_bytes(b"resource fork")
+    sheet_dir = evals.EVALS / "cached" / "sheets"
+    sheet_dir.mkdir(parents=True)
+    (sheet_dir / "01.jpg").write_bytes(jpeg)
+    monkeypatch.setattr(evals, "sheet", lambda *a: dict(n=1, total=1, left=1, q="beach", verdict=None, x=[photo], y=[keep]))
+    assert source.mcp.eval_sheet("cached")[0].data == jpeg
+    media = [f"/thumb/{photo}.jpg", f"/photo/{photo}.jpg", f"/face/{photo}.jpg?who=Sam", f"/frame/{video}/3.jpg"]
+    for headers in clients:
+        assert all(srv.get(path, headers=headers)[0] == 200 for path in media)
+    assert list(people.FACES.glob(f"{photo}-*.jpg"))
+    assert photo in {r["uuid"] for r in source.mcp.search_photos("beach", limit=100)}
+    assert photo in text.written(con) and video in videos.clips(con)[0]
+    assert watch.job(con) == ("new", 0, watch.COMMAND)
+
+    source.assets[photo].hidden = True
+    source.assets[video].intrash = True
+    source.db.write_text("hidden and trashed")
+    assert {photo, video}.isdisjoint(store.library_uuids())
+    run(only_new=True)
+    for headers in clients:
+        assert all(srv.get(path, headers=headers)[0] == 404 for path in media)
+        assert srv.get(f"/thumb/{keep}.jpg", headers=headers)[1]["cache-control"] == "no-store"
+        assert {photo, video}.isdisjoint(r["uuid"] for r in srv.json("/api/search?q=beach&k=120", headers=headers))
+        assert photo not in srv.get(f"/review/{rid}", headers=headers)[2].decode()
+        assert srv.json(f"/api/story?id={rid}", headers=headers)["chapters"][0]["photos"][0]["uuid"] == keep
+        row = next(r for r in srv.json("/api/stories", headers=headers) if r["id"] == rid)
+        assert row["cover"] == keep and row["photos"] == 1
+    assert stories.saved_review(rid) == story
+    assert not full.exists() and not frame.exists() and not list(people.FACES.glob(f"{photo}-*.jpg"))
+    for table, u in (("texts", photo), ("clips", video), ("videos_done", video), ("skipped", "OLD-SKIP")):
+        assert not con.execute(f"select 1 from {table} where uuid=?", (u,)).fetchone()
+    for table in ("picks", "portrait", "recreate", "redated"):
+        assert con.execute(f"select 1 from {table} where uuid=?", (photo,)).fetchone()
+    assert photo not in text.written(con) and video not in videos.clips(con)[0]
+    assert {photo, video}.isdisjoint(r["uuid"] for r in source.mcp.search_photos("beach", limit=100))
+    assert json.loads(source.mcp.view_photos([photo, video])[0]) == [{"not indexed": [photo, video]}]
+    with pytest.raises(LookupError, match="no longer indexed"):
+        source.mcp.eval_sheet("cached")
+
+    # File leftovers never grant access through the media routes or the contact sheet.
+    full.write_bytes(jpeg)
+    frame.parent.mkdir(parents=True)
+    frame.write_bytes(jpeg)
+    (config.THUMBS / f"{photo}.jpg").write_bytes(jpeg)
+    for headers in clients:
+        assert all(srv.get(path, headers=headers)[0] == 404 for path in media)
+    with pytest.raises(LookupError):
+        images.contact_sheet(con, [photo])
+
+    source.assets[photo].hidden = source.assets[video].intrash = False
+    source.db.write_text("restored")
+    assert watch.job(con) == ("new", 2, watch.COMMAND)
+    run(only_new=True)
+    assert con.execute("select date from photos where uuid=?", (photo,)).fetchone()[0].startswith("2020-07-02")
+    for headers in clients:
+        assert all(srv.get(path, headers=headers)[0] == 200 for path in media[:3])
+        assert {photo, video} <= {r["uuid"] for r in srv.json("/api/search?q=beach&k=120", headers=headers)}
+        row = next(r for r in srv.json("/api/stories", headers=headers) if r["id"] == rid)
+        assert row["cover"] == photo and row["photos"] == 2
+
+
+def test_a_confirmed_empty_library_is_ready_and_restoration_is_new(con, lib, source, sessions):
+    srv, clients = sessions
+    for a in source.assets.values():
+        a.hidden = True
+    source.db.write_text("all hidden")
+    run(only_new=True)
+    assert watch.job(con) is None
+    for headers in clients:
+        assert srv.json("/api/search?q=beach", headers=headers) == []
+        assert srv.json("/api/stories", headers=headers) == []
+        assert srv.json("/api/indexing", headers=headers)["stage"] == "ready"
+        assert srv.json("/api/indexing", headers=headers)["library"] == 0
+    assert source.mcp.library_overview()["indexed"] == 0
+    source.assets[lib["beach0"]].hidden = False
+    source.db.write_text("one restored")
+    assert watch.job(con) == ("new", 1, watch.COMMAND)
+    run(only_new=True)
+    assert watch.job(con) is None
+    source.assets.clear()  # this time the last visible photo was permanently deleted
+    source.db.write_text("none left")
+    assert watch.job(con) == ("new", 0, watch.COMMAND)
+    run(only_new=True)
+    assert watch.job(con) is None and watch.progress(con)["stage"] == "ready"
+
+
+@pytest.mark.parametrize("failure", ["missing", "partial", "changed"])
+def test_failed_scans_leave_the_last_good_index_and_media(con, lib, source, sessions, monkeypatch, failure):
+    srv, clients = sessions
+    photo = lib["beach0"]
+    run(only_new=True)
+    source.assets[photo].hidden = True
+    source.db.write_text("attempt to hide")
+
+    def fail(intrash=False):
+        yield source.assets[photo]
+        if failure == "partial":
+            raise PermissionError("asset scan interrupted")
+        source.db.write_text("source changed during enumeration")
+
+    with monkeypatch.context() as m:
+        if failure == "missing":
+            source.db.unlink()
+        else:
+            m.setattr(source.pdb, "photos", fail)
+        assert store.library_uuids() is None
+        with pytest.raises(OSError):
+            run(only_new=True)
+        for headers in clients:
+            assert srv.get(f"/thumb/{photo}.jpg", headers=headers)[0] == 200
+            assert photo in {r["uuid"] for r in srv.json("/api/search?q=beach&k=120", headers=headers)}
+        assert photo in {r["uuid"] for r in source.mcp.search_photos("beach", limit=100)}
+    source.db.write_text("source back")
+    assert watch.job(con) == ("new", 0, watch.COMMAND)
+    run(only_new=True)
+    for headers in clients:
+        assert srv.get(f"/thumb/{photo}.jpg", headers=headers)[0] == 404
+
+
+def test_an_unreadable_folder_is_distinct_from_an_empty_one(con, monkeypatch, tmp_path):
+    root = tmp_path / "album"
+    root.mkdir()
+    sub = root / "scans"
+    sub.mkdir()
+    fake = next(iter(config.THUMBS.glob("*.jpg"))).read_bytes()
+    (sub / "photo.jpg").write_bytes(fake)
+    con.execute("delete from photos"); con.commit()
+    m = Model()
+    m.proc.image_seq_length = 280
+    monkeypatch.setattr(index.embed, "model", lambda audio=False: m)
+    run(library=str(root))
+    before = store.library_uuids()
+    assert len(before) == 1
+    real = folders.os.scandir
+
+    def blocked(path):
+        if path == str(sub):
+            raise PermissionError("unreadable subfolder")
+        return real(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(folders.os, "scandir", blocked)
+        assert store.library_uuids() is None
+        with pytest.raises(PermissionError):
+            run()
+        assert set(store.vectors(con)[0]) == before
+    (sub / "photo.jpg").unlink()
+    assert store.library_uuids() == set()
+    run()
+    assert watch.progress(con)["stage"] == "ready" and watch.job(con) is None
+
+
+def test_a_populated_unbound_index_requires_its_real_source(con):
+    before = len(store.vectors(con)[0])
+    with pytest.raises(SystemExit, match="original library"):
+        run()
+    assert len(store.vectors(con)[0]) == before
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_media_cleanup_retries_even_if_the_asset_was_restored(con, lib, source, sessions, monkeypatch, restored):
+    srv, clients = sessions
+    photo = lib["beach0"]
+    thumb = config.THUMBS / f"{photo}.jpg"
+    full = config.LARGE / f"{photo}.jpg"
+    full.parent.mkdir(exist_ok=True)
+    full.write_bytes(thumb.read_bytes())
+    source.assets[photo].hidden = True
+    source.db.write_text("hidden")
+    real = Path.unlink
+
+    def cant_unlink(path, **kw):
+        if path == thumb:
+            raise PermissionError("cache unavailable")
+        return real(path, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", cant_unlink)
+        with pytest.raises(PermissionError, match="cache unavailable"):
+            run(only_new=True)
+    assert thumb.exists() and full.exists()
+    assert not store.indexed(con, photo)
+    assert watch.needs_reconciliation(con) and watch.job(con) == ("new", 0, watch.COMMAND)
+    for headers in clients:
+        assert srv.get(f"/thumb/{photo}.jpg", headers=headers)[0] == 404
+        assert srv.get(f"/photo/{photo}.jpg", headers=headers)[0] == 404
+
+    if restored:
+        source.assets[photo].hidden = False
+        source.db.write_text("visible again")
+    run(only_new=True)
+    assert not watch.needs_reconciliation(con)
+    assert not full.exists()
+    assert thumb.exists() == restored
+    assert store.indexed(con, photo) == restored

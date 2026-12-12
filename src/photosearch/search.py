@@ -73,7 +73,7 @@ def rank(con, qvec, k, sounds=False, words=False, **filters):
                         at[u] = dict(at=t, heard=heard, frame=frame)
     top = np.argsort(-scores)[:k]
     info = photo_info(con, [uuids[i] for i in top])
-    return [dict(info[uuids[i]], score=float(scores[i]), **at.get(uuids[i], {})) for i in top]
+    return [dict(info[uuids[i]], score=float(scores[i]), **at.get(uuids[i], {})) for i in top if uuids[i] in info]
 
 
 EXCLUDE_W = 0.5  # how hard `exclude` pushes away; tested on "group photos at a party" minus "a selfie"
@@ -82,6 +82,8 @@ def search(con, query, k=24, exclude=None, **f):
     """exclude: what the photos should NOT show ("a selfie", or a list). The model is weak at negation inside the
     query ("no selfies"), so each is subtracted from the query vector instead, as in photo_math.
     Words in "quotes" must be written in the photo (text.py), and the rest of the search ranks those photos."""
+    if not con.execute("select 1 from photos limit 1").fetchone():
+        return []
     phrases, query = text.quoted(query)
     if phrases:
         f["only"] = text.written_in(con, phrases)
@@ -111,6 +113,8 @@ def interest(con):
     """How game-worthy each photo looks: closer to INTERESTING than to BORING."""
     global _interest
     uuids, M, _ = vectors(con)
+    if not uuids:
+        return np.zeros(0, np.float32)
     if _interest[0] is not M:
         good = np.stack([embed.embed_query(t) for t in INTERESTING]); bad = np.stack([embed.embed_query(t) for t in BORING])
         _interest = (M, (M @ good.T).max(1) - (M @ bad.T).max(1))
@@ -124,7 +128,7 @@ def best_of(con, k=48, **f):
     score = interest(con)
     top = sorted(keep, key=lambda u: -score[pos[u]])[:k]
     info = photo_info(con, top)
-    return [dict(info[u], score=float(score[pos[u]])) for u in top]
+    return [dict(info[u], score=float(score[pos[u]])) for u in top if u in info]
 
 
 # Highlights never include photos that look more boring than interesting (interest below 0: ~10% of the library,

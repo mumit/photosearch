@@ -100,8 +100,10 @@ def cmd_read_text(a):
 
 
 def cmd_text(a):
+    from .shared import held
     from .store import db
-    read_all(db(), a.limit)
+    with held("index"):
+        read_all(db(), a.limit)
 
 
 def words(s):
@@ -119,10 +121,12 @@ _texts = (None, {})
 def written(con):
     """{uuid: the set of words written in it}, reloaded when more photos are read."""
     global _texts
-    stamp = con.execute("select count(*), max(rowid) from texts").fetchone()
-    if _texts[0] != stamp:
-        _texts = (stamp, {u: set(words(t)) for u, t in con.execute("select uuid, text from texts where text != ''")})
-    return _texts[1]
+    stamp = con.execute("select count(*), max(rowid), (select value from meta where key='visibility') from texts").fetchone()
+    cached = _texts
+    if cached[0] != stamp:
+        cached = _texts = (stamp, {u: set(words(t)) for u, t in con.execute(
+            "select uuid, text from texts join photos using(uuid) where text != ''")})
+    return cached[1]
 
 
 def quoted(query):

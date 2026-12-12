@@ -26,7 +26,7 @@ from pathlib import Path
 from . import embed, states
 from .config import DATA
 from .shared import held
-from .store import coverage, db, index_library, other_indexes, photos_db, register
+from .store import coverage, db, index_library, other_indexes, photos_db, register, visible_photos
 from .index import cmd_index, cmd_thumbs
 from .search import search, similar
 from .places import trips
@@ -105,7 +105,7 @@ def cmd_status(a):
 
 def cmd_library(a):
     lib = photos_db(a.library)
-    print(lib.library_path, len(lib.photos()))
+    print(lib.library_path, len(visible_photos(lib)))
 
 
 def cmd_today(a):

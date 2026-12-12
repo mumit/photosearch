@@ -1,5 +1,5 @@
 """The index: photos with their vectors and what Photos knows about them, in data/index.sqlite."""
-import json, sqlite3, threading
+import contextlib, json, sqlite3, threading
 from pathlib import Path
 
 import numpy as np
@@ -15,18 +15,13 @@ def db():
     con.execute("""create table if not exists photos(
         uuid text primary key, date text, kind text, title text, place text,
         persons text, albums text, labels text, src text, vec blob)""")
-    cols = {r[1] for r in con.execute("pragma table_info(photos)")}
-    for c in ("lat", "lon"):
-        if c not in cols:
-            con.execute(f"alter table photos add column {c} real")
-    if "geo" not in cols:
-        con.execute("alter table photos add column geo text")
-    if "flags" not in cols:  # e.g. ["screenshot"]; null until the next `photosearch index`
-        con.execute("alter table photos add column flags text")
-    if "faces" not in cols:  # {name: [x, y, size]}: where each named person's face is (index.faces); null until `index` runs
-        con.execute("alter table photos add column faces text")
-    if "quick" not in cols:  # 1 while a photo still has its quick first vector (`index --quick`), until `index` redoes it
-        con.execute("alter table photos add column quick integer")
+    additions = dict(lat="real", lon="real", geo="text", flags="text", faces="text", quick="integer")
+    if additions.keys() - photo_columns(con):
+        # Thumbnail requests can arrive together on the first open of an older index.
+        with con:
+            con.execute("begin immediate")
+            for c in additions.keys() - photo_columns(con):
+                con.execute(f"alter table photos add column {c} {additions[c]}")
     con.execute("create table if not exists meta(key text primary key, value text)")
     # dates I gave photos whose date in Photos is a placeholder (dates.py), with the date Photos has
     con.execute("""create table if not exists redated(uuid text primary key, date text, photos_date text,
@@ -50,6 +45,10 @@ def db():
     return con
 
 
+def photo_columns(con):
+    return {r[1] for r in con.execute("pragma table_info(photos)")}
+
+
 def coverage(con):
     """How much of the library search can find so far, and what each gap needs: what an agent or `photosearch status`
     can tell the user. Only the gaps are listed under "gaps", each with the command that fills it."""
@@ -61,7 +60,8 @@ def coverage(con):
         if n := len(lib - have - tried):
             gaps.append(dict(gap="new in Photos since the last index", n=n, fix="`photosearch index`"))
         if n := len(have - lib):
-            gaps.append(dict(gap="deleted from Photos, still found by search", n=n, fix="`photosearch index` removes them"))
+            gaps.append(dict(gap="hidden or removed from the library, still found by search", n=n,
+                             fix="`photosearch index` removes them"))
     if n := one("select count(*) from skipped"):
         why = dict(con.execute("select reason, count(*) from skipped group by reason order by 2 desc").fetchall())
         gaps.append(dict(gap="not indexed", n=n, why=why, fix="`photosearch index` tries them again; one only in "
@@ -99,32 +99,76 @@ def vectors(con):
     """All vectors, held in memory and reloaded only when the index changes (e.g. while `index` runs, or redoes quick
     first vectors in place)."""
     global _vecs
-    stamp = con.execute("select count(*), max(rowid), count(quick) from photos").fetchone()
-    if _vecs[0] != stamp:
+    stamp = con.execute("select count(*), max(rowid), count(quick), "
+                        "(select value from meta where key='visibility') from photos").fetchone()
+    cached = _vecs
+    if cached[0] != stamp:
         uuids, M = load_matrix(con)
-        _vecs = (stamp, uuids, M, {u: i for i, u in enumerate(uuids)})
-    return _vecs[1:]
+        cached = _vecs = (stamp, uuids, M, {u: i for i, u in enumerate(uuids)})
+    return cached[1:]
 
 
-_lib = (None, None)  # (when Photos' database last changed, the uuids in it)
+def visible_asset(photo):
+    """The ordinary library excludes both Hidden and Recently Deleted."""
+    return not (photo.hidden or photo.intrash)
+
+
+def visible_photos(pdb, **filters):
+    return [photo for photo in pdb.photos(intrash=False, **filters) if visible_asset(photo)]
+
+
+def library_stamp(library):
+    """Identify a readable library and the version of its membership on disk."""
+    from . import folders
+    path = Path(library).resolve()
+    if folders.is_folder(path):
+        return path, folders.stamp(path)
+    if path.is_dir():
+        path = path / "database" / "Photos.sqlite"
+        if not path.exists():
+            path = path.with_name("photos.db")
+    elif path.name.lower() == "photos.db" and path.with_name("Photos.sqlite").exists():
+        path = path.with_name("Photos.sqlite")
+    def changed(st):
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    main = changed(path.stat())  # must exist, even if there is a WAL
+    try:
+        wal = changed(path.with_name(path.name + "-wal").stat())
+    except FileNotFoundError:
+        wal = None
+    return path, main, wal
+
+
+def scan_library(library, stamp=None):
+    """Read a complete membership snapshot before the caller makes changes to the index."""
+    stamp = library_stamp(library) if stamp is None else stamp
+    pdb = photos_db(library)
+    photos = visible_photos(pdb)
+    by_id = {p.uuid: p for p in photos}
+    if len(by_id) != len(photos) or any(not u for u in by_id):
+        raise OSError("the library scan returned invalid photo IDs; try again")
+    if library_stamp(library) != stamp:
+        raise OSError("the library changed during the scan; try again")
+    return pdb, by_id
+
+
+_lib = (None, None)  # (last successful scan's stamp, visible UUIDs)
 
 
 def library_uuids():
-    """The uuids of the photos and videos in this index's library (not in the trash), or None if it can't be read
-    (no index yet, or no access to Photos). Reading the library takes ~2 s, so it's remembered until Photos'
-    database changes."""
+    """Visible UUIDs, including an empty set after a complete empty scan. None means the source is unavailable."""
     global _lib
-    from . import folders
     lib = index_library()
     if not lib:
         return None
     try:
-        stamp = folders.stamp(lib) if folders.is_folder(lib) else \
-            tuple(f.stat().st_mtime_ns for f in sorted((Path(lib) / "database").glob("Photos.sqlite*")) if not f.name.endswith("-shm"))
+        stamp = library_stamp(lib)
         if _lib[0] != stamp:
-            _lib = (stamp, {p.uuid for p in photos_db(lib).photos(intrash=False)} or None)  # never empty: a bad read
+            _, photos = scan_library(lib, stamp)
+            _lib = stamp, frozenset(photos)
         return _lib[1]
     except Exception:
+        _lib = (None, None)
         return None
 
 
@@ -133,7 +177,7 @@ def register(con):
     from datetime import date
     from .shared import updating
     lib, n = index_library(), con.execute("select count(*) from photos").fetchone()[0]
-    if lib and n:
+    if lib:
         with updating(config.REGISTRY) as known:
             known[str(DATA.resolve())] = dict(library=lib, items=n, at=date.today().isoformat())
 
@@ -149,9 +193,12 @@ def other_indexes(library):
                    and (Path(d) / "index.sqlite").exists()), key=lambda x: -x[1])
 
 
-def index_library():
+def index_library(con=None):
     """The Photos library this index was built from (recorded by `photosearch index`), or None for an older index."""
-    row = db().execute("select value from meta where key='library'").fetchone()
+    if con is None:
+        with contextlib.closing(db()) as con:
+            return index_library(con)
+    row = con.execute("select value from meta where key='library'").fetchone()
     return row[0] if row else None
 
 
@@ -171,6 +218,19 @@ def photos_db(library=None):
     except FileNotFoundError:  # newer Photos doesn't record the last library where osxphotos looks
         from osxphotos.utils import get_system_library_path
         return osxphotos.PhotosDB(dbfile=get_system_library_path() or str(LIBRARY))
+
+
+def default_library():
+    from osxphotos.utils import get_last_library_path, get_system_library_path
+    return get_last_library_path() or get_system_library_path() or str(LIBRARY)
+
+
+def indexed(con, uuid):
+    return con.execute("select 1 from photos where uuid=?", (uuid,)).fetchone() is not None
+
+
+def indexed_ids(con, uuids):
+    return {u for (u,) in con.execute(f"select uuid from photos where uuid in ({','.join('?' * len(uuids))})", list(uuids))}
 
 
 _ar = {}

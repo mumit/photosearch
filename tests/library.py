@@ -87,6 +87,7 @@ class Library:
         con.execute("""create table photos(uuid text primary key, date text, kind text, title text, place text,
             persons text, albums text, labels text, src text, vec blob, lat real, lon real, geo text)""")
         con.execute("create table meta(key text primary key, value text)")
+        con.execute("insert into meta values('visibility', 'fixture')")
         for p in self.photos:
             f = thumbs / f"{p['uuid']}.jpg"
             p["image"].save(f, quality=90)
