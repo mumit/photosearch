@@ -42,7 +42,8 @@ with user_held("photos-app", wait=False), user_held("photokit", wait=False):
 """)
 
 
-def test_registry_lock_is_beside_the_shared_json(tmp_path):
+def test_registry_lock_is_beside_the_shared_json(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "REGISTRY", tmp_path / "indexes.json")
     with updating(config.REGISTRY) as known:
         known["one"] = {"items": 73}
         worker(tmp_path, """
@@ -57,4 +58,3 @@ with updating(config.REGISTRY) as known:
     known["two"] = {"items": 42}
 """)
     assert json.loads(config.REGISTRY.read_text()) == {"one": {"items": 73}, "two": {"items": 42}}
-    config.REGISTRY.unlink()
