@@ -19,6 +19,8 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- The page opens during model startup and label preparation. Startup progress and failures are visible on the page, in `status`, and through MCP. Retry from the Mac's page.
+
 - Photos automation and PhotoKit operations share per-user locks across indexes. Registry updates lock beside the shared registry file.
 
 - Folders of photos, not just Apple Photos: `photosearch index --library FOLDER` indexes every photo and video under a folder, read like Photos (`folders.py`): EXIF dates, time zones and GPS, places named on the Mac from GeoNames (`geonames.py`), labels from Apple's Vision, albums from subfolders, RAW through ImageIO. Albums and Tidy up make folders of links, and the page hides what needs names. Measured against Photos on the demo: the same town for 87% of photos, about as many labels, and search as good, judged blind (FINDINGS.md, Folders of photos).

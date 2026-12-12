@@ -1,5 +1,5 @@
 """Runs `photosearch serve` in this process, so it sees the made-up library and the fake model, and talks to it over HTTP."""
-import http.client, json, socket, threading
+import http.client, json, socket, threading, time
 from argparse import Namespace
 
 from photosearch import server
@@ -11,10 +11,22 @@ def free_port():
 
 
 class Server:
-    def __init__(self, monkeypatch=None, lan=False, host="127.0.0.1", demo=False):
+    def __init__(self, monkeypatch=None, lan=False, host="127.0.0.1", demo=False, *, wait=True, **kwargs):
         self.port, self.host = free_port(), host
-        self.httpd = server.make_server(Namespace(port=self.port, lan=lan, new_passcode=False, demo=demo))
+        self.httpd = server.make_server(Namespace(port=self.port, lan=lan, new_passcode=False, demo=demo), **kwargs)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        if wait:
+            self.wait_for_startup("ready")
+
+    def wait_for_startup(self, stage):
+        until = time.monotonic() + 5
+        while True:
+            state = self.json("/api/startup")
+            if state["stage"] == stage:
+                return state
+            if time.monotonic() >= until:
+                raise AssertionError(f"expected {stage}, got {state}")
+            time.sleep(.01)
 
     def request(self, method, path, body=None, host=None, headers=None, via=None, timeout=20):
         """(status, headers, body). via: the address to connect to (default this Mac's loopback)."""
