@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import embed, evals, folders, photos_app, smartbox, watch
+from . import embed, evals, folders, photos_app, smartbox, startup, watch
 from .config import DATA, LIBRARY, ROOT, THUMBS, WEB
 from .store import ThreadCon, index_library, indexed, photo_info, photos_db
 from .images import photo_jpeg
@@ -92,13 +92,15 @@ class Checked(list):
 
 
 def cmd_serve(a):
-    httpd = make_server(a)
-    if not a.demo and not getattr(a, "no_index", False):  # new photos join searches by themselves (watch.py)
-        watch.start(lambda m: print(f"new photos: {m}", flush=True))
-    httpd.serve_forever()
+    def start_index():
+        if not a.demo and not getattr(a, "no_index", False):
+            watch.start(lambda m: print(f"new photos: {m}", flush=True))
+
+    with make_server(a, on_ready=start_index, publish=True) as httpd:
+        httpd.serve_forever()
 
 
-def make_server(a):
+def make_server(a, *, on_ready=None, publish=False):
     """The web server for `serve`'s arguments, listening but not yet answering (serve_forever does)."""
     from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
     from urllib.parse import urlparse, parse_qs
@@ -106,8 +108,7 @@ def make_server(a):
     con = ThreadCon()
     lan = LanAccess(a.port, a.new_passcode) if a.lan else None
     allowed = {f"localhost:{a.port}", f"127.0.0.1:{a.port}"} | (lan.hosts if lan else set())
-    embed.model()  # warm up before first request
-    vocab(con)  # Photos' labels for the Why? panel: read by the model once (~30 s), then kept in the index
+    warmup = startup.Warmup(lambda: embed.model(), lambda: vocab(con), on_ready, publish)
     fetcher = Fetcher(con)
 
     split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()]
@@ -196,6 +197,15 @@ def make_server(a):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *x): pass
 
+        def handle_one_request(self):
+            token = startup.REQUEST.set(warmup)
+            try:
+                super().handle_one_request()
+            except startup.Unavailable as ex:
+                self.send(json.dumps(dict(error=str(ex), startup=warmup.status())).encode(), "application/json", 503)
+            finally:
+                startup.REQUEST.reset(token)
+
         def send(self, body, ctype, code=200):
             self.send_response(code); self.send_header("content-type", ctype)
             self.send_header("cache-control", "no-store")
@@ -234,9 +244,11 @@ def make_server(a):
             if u.path == "/":
                 # re-read, so edits show on reload; tell the page whether it's on this Mac, and (only then) how phones get in
                 server = dict(local=self.local(), lan=lan and self.local() and dict(url=lan.url, code=lan.st["passcode"]),
-                              demo=bool(demo), folder=folders.in_use())
+                              demo=bool(demo), folder=folders.in_use(), startup=warmup.status())
                 page = (WEB / "index.html").read_text().replace("/*SERVER*/{}", json.dumps(server).replace("</", "<\\/"), 1)
                 return self.send(page.encode(), "text/html; charset=utf-8")
+            if u.path == "/api/startup":
+                return self.send(json.dumps(dict(results=warmup.status())).encode(), "application/json")
             if u.path in STATIC:
                 return self.send((WEB / u.path.lstrip("/")).read_bytes(), STATIC[u.path])
             name = Path(u.path).name
@@ -335,6 +347,11 @@ def make_server(a):
                 self.send_header("content-length", "2"); self.end_headers(); return self.wfile.write(b"{}")
             if not self.gate(page=False):
                 return
+            if path == "/api/startup":
+                if not self.local():
+                    return self.send(json.dumps(dict(error="Search can only be restarted on the Mac.")).encode(),
+                                     "application/json", 403)
+                return self.send(json.dumps(dict(results=warmup.start(retry=True))).encode(), "application/json")
             writes = {"/api/album": lambda b: save_album(con, b), "/api/album_preview": lambda b: album_preview(con, b), "/api/album_delete": lambda b: delete_album(str(b.get("id", ""))),
                       "/api/album_photos": lambda b: album_to_photos(con, str(b.get("id", ""))),
                       "/api/dupes": lambda b: dupes_choose(con, b),
@@ -386,4 +403,8 @@ def make_server(a):
         # connections, the rest were reset: a photo or a whole script would go missing.
         request_queue_size = 128
         daemon_threads = True
+
+        def serve_forever(self, poll_interval=0.5):
+            warmup.start()
+            super().serve_forever(poll_interval)
     return Server(("0.0.0.0" if lan else "127.0.0.1", a.port), H)

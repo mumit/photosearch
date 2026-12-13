@@ -51,6 +51,7 @@ new ResizeObserver(([e]) => document.documentElement.style.setProperty("--hh", e
 /* ---------- routing: #mode or #mode/argument, so back and forward work everywhere ---------- */
 const views = {}, leave = {};
 let tab = null;
+let modelStage = SERVER.startup.stage;
 function route() {
   const h = location.hash.slice(1) || "home", k = h.indexOf("/");
   const next = k < 0 ? h : h.slice(0, k), arg = k < 0 ? "" : h.slice(k + 1);
@@ -65,7 +66,7 @@ function route() {
   if (tab !== "frame") { frameOff(); lastHash = "#" + h; }
   $("omni").classList.toggle("bare", tab === "galaxy" || tab === "time");
   if (tab !== "search" && FIELDS.some(k => F[k])) { for (const k of FIELDS) F[k] = ""; AUTO = new Set(); renderChips(); }  // chips describe the results on show
-  views[tab](arg);
+  if (modelStage === "ready") views[tab](arg);
 }
 // modes cross-fade where the browser can (the header stays put); the photo views need no help
 addEventListener("hashchange", () => document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -420,7 +421,7 @@ async function indexing() {
   const of = r.library ? ` of ${r.library.toLocaleString()}` : "", n = r.photos.toLocaleString();
   if (st === "starting")
     [$("ixhead").textContent, $("ixsub").textContent] = ["Getting ready to index your library.",
-      "The first time, the search model downloads (about 1.5 GB). Then photos appear here as they're read, newest first."];
+      "Photos appear here as they're read, newest first."];
   else if (st === "first")
     [$("ixhead").textContent, $("ixsub").textContent] = [`Indexing your library: ${n}${of} photos so far, newest first.`,
       "Search works on those already, and the rest join as they're read. Later, they're redone at full quality, in the background."];
@@ -442,4 +443,39 @@ async function indexing() {
   IX.stage = st;
   if (st !== "ready") IX.timer = setTimeout(indexing, 5000);
 }
-indexing();
+
+let startupTimer;
+function showStartup(s) {
+  const wasReady = modelStage === "ready";
+  modelStage = s.stage;
+  $("startup").hidden = modelStage === "ready";
+  $("startretry").hidden = modelStage !== "failed" || !SERVER.local;
+  $("starthead").textContent = {
+    loading: "Loading the search model.",
+    labels: "Preparing search labels.",
+    failed: "Search couldn't start.",
+  }[modelStage] || "Getting search ready.";
+  $("startdetail").textContent = s.error ? s.error + (SERVER.local ? "" : " Retry on the Mac running Photosearch.")
+    : modelStage === "loading" ? "The first run downloads about 1.5 GB." : "";
+  if (modelStage === "ready" && !wasReady) {
+    const draft = $("q").value;
+    route();
+    if (document.activeElement === $("q") && draft) $("q").value = draft;
+    indexing();
+  }
+}
+async function pollStartup() {
+  try { showStartup((await api("/api/startup")).results); } catch {}
+  if (modelStage !== "ready") startupTimer = setTimeout(pollStartup, 2000);
+}
+$("startretry").onclick = async () => {
+  clearTimeout(startupTimer);
+  $("startretry").disabled = true;
+  try { showStartup(await post("/api/startup", {})); }
+  catch (e) { $("startdetail").textContent = e.message; }
+  finally { $("startretry").disabled = false; }
+  if (modelStage !== "ready") startupTimer = setTimeout(pollStartup, 1000);
+};
+showStartup(SERVER.startup);
+if (modelStage === "ready") indexing();
+else startupTimer = setTimeout(pollStartup, 1000);

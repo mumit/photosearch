@@ -29,6 +29,7 @@ import library  # noqa: E402
 
 REAL_FETCH = photos.fetch_in_subprocess  # replaced for every test below; the lock test checks the real one
 REAL_READINGS = text.readings  # likewise: the reader test gives it a stand-in for Vision
+REAL_MODEL, REAL_EMBED_QUERY = embed.model, embed.embed_query
 TEMPLATE = WORK / "template"
 NAMED = library.build(TEMPLATE)
 

@@ -216,10 +216,13 @@ This doesn't need an AI agent. From the `photosearch` folder, in any terminal:
 uv run photosearch serve
 ```
 
-Open **http://localhost:8765**. It works while `index` is still running, and picks up new photos as they're added.
+Open **http://localhost:8765**. The page opens while the search model loads or downloads (about 1.5 GB on the first
+run), then shows when it is preparing search labels. If startup fails, the page says which step failed and offers
+**Retry** on the Mac running Photosearch. `photosearch status` and the agent's `library_overview` report the same
+startup state. Search works while `index` is still running, and picks up new photos as they're added.
 
 **No index yet?** You can skip `photosearch index` and start with `serve`: with nothing indexed, it starts the first
-index itself, at once, quick (`--quick`) and newest first. The page says how far it has got ("1,200 of 17,000 photos
+index itself once the model is ready, quick (`--quick`) and newest first. The page says how far it has got ("1,200 of 17,000 photos
 so far"), searches work on the photos read so far, and the page fills in when it's done. If it can't read Photos, the
 page says so (usually Full Disk Access, step 4 above). A first index that stops part way (the model's download failed,
 say, or `serve` was stopped) is carried on, still quick, the next time `serve` runs.

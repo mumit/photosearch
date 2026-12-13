@@ -23,7 +23,7 @@ Only `videos --icloud` downloads (videos), and `fetch` (full-size photos).
 import argparse, json, sys
 from pathlib import Path
 
-from . import embed, states
+from . import embed, startup, states
 from .config import DATA
 from .store import coverage, db, index_library, other_indexes, photos_db, register, visible_photos
 from .index import cmd_index, cmd_thumbs
@@ -92,6 +92,15 @@ def cmd_status(a):
     c = coverage(con)
     register(con)  # so another copy on this Mac can find this index
     print(f"{c['photos']:,} photos and {c['videos']:,} videos indexed, in {DATA}")
+    model = startup.current()
+    if model["stage"] == "loading":
+        print("- search startup: loading the model")
+    elif model["stage"] == "labels":
+        print("- search startup: preparing labels")
+    elif model["stage"] == "failed":
+        print(f"- search startup: {model['error']} Choose Retry on the web page on this Mac.")
+    elif model["stage"] == "ready":
+        print("- search startup: ready")
     for folder, n in other_indexes(index_library()) if index_library() else []:
         print(f"- another index of this library, of {n:,} items, is in {folder} (PHOTOSEARCH_DATA picks one)")
     for g in c["gaps"]:

@@ -19,6 +19,8 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- The page opens during model startup and label preparation. Startup progress and failures are visible on the page, in `status`, and through MCP. Retry from the Mac's page.
+
 - Around this photo: from the large view on desktop or phone, browse photos and videos before, after, or at the
   same capture time. Widen the window and return to the original photo without moving the search results.
 

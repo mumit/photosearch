@@ -26,7 +26,9 @@ button.ghost:hover:not(:disabled) { border-color:var(--mut); }
 .ibtn:hover { background:var(--bg2); }
 .tiny { padding:4px 10px; font-size:13px; }
 .status { color:var(--mut); font-size:13px; min-height:1.2em; }
-#indexing { padding:12px clamp(16px, 3vw, 32px); background:var(--bg2); border-bottom:1px solid var(--line); font-size:14px; }
+#startup, #indexing { padding:12px clamp(16px, 3vw, 32px); background:var(--bg2); border-bottom:1px solid var(--line); font-size:14px; }
+#startup span { color:var(--mut); }
+#startretry { margin-top:8px; }
 #indexing .ixtext { max-width:1100px; }
 #indexing #ixsub { color:var(--mut); }
 #indexing code { font-size:13px; }
