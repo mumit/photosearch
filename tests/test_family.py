@@ -102,6 +102,33 @@ def test_story_edit_removal_and_index_removal_revoke_old_urls(lib, con, guest_se
         assert srv.get("/api/share", **signed)[0] == 404
 
 
+def test_guest_thumb_follows_published_media_generation(lib, con, guest_server):
+    uuid = lib["beach0"]
+    save_story(uuid)
+    name = f"{uuid}.jpg"
+    legacy = THUMBS / name
+    old_bytes = legacy.read_bytes()
+    new_bytes = (THUMBS / f"{lib['dog0']}.jpg").read_bytes()
+    assert new_bytes != old_bytes
+    generation = THUMBS.parent / (".index-media-" + "a" * 32)
+    new_thumb = generation / "thumbs" / name
+    new_thumb.parent.mkdir(parents=True)
+    new_thumb.write_bytes(new_bytes)
+
+    with guest_server(share_story="story-shared") as srv:
+        signed = guest(login(srv)[1])
+        path = f"/thumb/{name}"
+        status, _, data = srv.get(path, **signed)
+        assert (status, data) == (200, old_bytes)
+        con.execute("insert into meta values('media_generation', ?)", (generation.name,))
+        con.commit()
+        status, _, data = srv.get(path, **signed)
+        assert (status, data) == (200, new_bytes)
+        assert legacy.read_bytes() == old_bytes
+        new_thumb.unlink()
+        assert srv.get(path, **signed)[0] == 404
+
+
 def test_smart_album_uses_current_membership(lib, con, guest_server):
     before, after = lib["beach0"], lib["dog0"]
     body = dict(name="Family favourites", filters=dict(person="Sam"))
