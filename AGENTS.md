@@ -88,8 +88,7 @@ Update this section when something finishes or starts.
 - **Duplicate review:** built. Corrected dates and replaced thumbnails invalidate cached groups. See the
   [synthetic scan benchmark](FINDINGS.md#cold-duplicate-scans) for timings and peak memory at 17k and 100k photos.
 - **Safe rebuilds:** built. Use `store.media_root(con)` for derived media so readers follow the active index
-  after a rebuild. Keep saved choices in the data folder. Failed OCR keeps the current index searchable during
-  rebuilds. Broken media symlinks allow incremental indexing and defer removal reconciliation until a complete scan.
+  after a rebuild. Keep saved choices in the data folder.
 - **Scoped family sharing:** built and tested on synthetic collections. `serve --lan` can limit guests to one Apple Photos album, smart album, or saved story while the Mac keeps its normal views.
 
 - **Local video indexing while serving:** built. The page, CLI and MCP report coverage and missing ffmpeg. Tested with synthetic videos.
@@ -118,6 +117,8 @@ Update this section when something finishes or starts.
 - **Photo book:** built (📖 on a story, `photosearch book`, `book.py`). Not printed yet: worth one real print before trusting the layout and the 150 dpi cut-off.
 - **Gifts an agent makes:** built. Stories of any photos (`story-…`), `make_book` and `make_calendar` for agents, and
   calendars (`photosearch calendar`, 📅 on a year). Not tried with an agent on my library or printed yet.
+- **Index recovery:** built. A failed OCR request leaves the item eligible for retry. A rebuild must preserve prior
+  OCR coverage. Broken media links allow incremental indexing but defer removals until a complete scan.
 - **Folder identity:** built. Whole-file hashes distinguish near-identical files. The first scan of an older
   folder index reads each file once and keeps legacy IDs when the source can be identified.
 - **Folders of photos:** done (`folders.py`, `geonames.py`): `index --library FOLDER` indexes a folder not in Photos,
