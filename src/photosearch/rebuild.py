@@ -120,13 +120,16 @@ def verified_stamp(stage, library, stamp, visible, media):
     _, assets = scan_library(library, final)
     if assets.keys() != visible:
         raise ValueError(CHANGED)
-    for u, revision, *recorded in stage.execute(f"select uuid, revision, {META_COLS} from photos"):
+    for u, revision, source, src, *recorded in stage.execute(
+            f"select uuid, revision, source_path, src, {META_COLS} from photos"):
         p = assets[u]
         if isinstance(p, folders.File):
             p.preview_dir = media / "previews"
-        _, _, current = asset_source(p)
+        observed_source, preview, current = asset_source(p)
         _, changed = updated_revision(revision, current)
-        if changed or meta(p) != tuple(recorded):
+        # Photos can rename a derivative without changing its inode. Generated previews live in this stage.
+        moved_preview = (not isinstance(p, folders.File) and not Path(src).is_relative_to(media) and src != preview)
+        if changed or source != observed_source or moved_preview or meta(p) != tuple(recorded):
             raise ValueError(CHANGED)
     with stage:
         stage.execute("update meta set value=? where key='library_scan'", (stamp_key(final),))

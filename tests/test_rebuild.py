@@ -131,18 +131,29 @@ def test_missing_previous_assets_refuse_to_publish(con, lib, local_source, monke
     assert con.execute("select value from meta where key='vision_tokens'").fetchone() == ("280",)
 
 
-@pytest.mark.parametrize("changed", [False, True])
-def test_rebuild_rechecks_source_database_changes(con, lib, local_source, monkeypatch, changed):
+@pytest.mark.parametrize("change", ["unrelated", "hidden", "renamed", "preview renamed"])
+def test_rebuild_rechecks_source_database_changes(con, lib, local_source, monkeypatch, change):
     real_validate = rebuild.validate
 
     def validate(live, stage, visible, media):
         real_validate(live, stage, visible, media)
         local_source.db.write_text("new database contents")
-        if changed:
-            local_source.assets[lib["beach0"]].hidden = True
+        asset = local_source.assets[lib["beach0"]]
+        if change == "hidden":
+            asset.hidden = True
+        elif change == "renamed":
+            renamed = Path(asset.path).with_name("renamed.jpg")
+            Path(asset.path).rename(renamed)
+            asset.path = str(renamed)
+            asset.path_derivatives = [str(renamed)]
+        elif change == "preview renamed":
+            # A derivative can change names while the original does not.
+            renamed = Path(asset.path).with_name("preview.jpg")
+            renamed.hardlink_to(asset.path)
+            asset.path_derivatives = [str(renamed)]
 
     monkeypatch.setattr(rebuild, "validate", validate)
-    if changed:
+    if change != "unrelated":
         with pytest.raises(LookupError, match="library changed during the rebuild"):
             run()
         assert store.media_root(con) == config.DATA
