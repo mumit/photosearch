@@ -183,8 +183,7 @@ redone ones (see [FINDINGS.md](FINDINGS.md)). Videos' sound and frames wait for 
 uv run photosearch index --vision-tokens 70
 ```
 
-Use one setting for the whole index (it's recorded, and `index` refuses to mix). To switch, delete the `data/` folder
-and re-index.
+Use one setting for the whole index. To switch, run `photosearch index --rebuild --vision-tokens N` with the new value.
 
 ### Videos: what's heard in them, and later moments
 
