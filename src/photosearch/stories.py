@@ -3,6 +3,7 @@ of any photos from any days ("story-grandma-at-80") is made by an agent or by yo
 import json, re, unicodedata
 from collections import Counter
 from datetime import date, datetime, timedelta
+from uuid import uuid4
 
 import numpy as np
 
@@ -12,7 +13,7 @@ from .store import DATED, indexed_ids, photo_info, vectors
 from .images import photo_jpeg
 from .search import MIN_INTEREST, interest, search, similar
 from .places import AWAY_KM, find_trip, homes, km, short_place, trips
-from .shared import write_json
+from .shared import held, write_json
 
 REVIEWS = DATA / "reviews"
 MONTHS = "January February March April May June July August September October November December".split()
@@ -169,15 +170,35 @@ def auto_review(con, rid, n=30):
     return dict(fields, title=title, intro=intro, made_by="auto", chapters=chapters)
 
 
-def save_review(review):
-    write_json(REVIEWS / f"{review['id']}.json", review, indent=1, ensure_ascii=False)
+def save_review(review, *, replace=False):
+    rid = review["id"]
+    with held(rid, directory=REVIEWS):
+        old = saved_review(rid)
+        identity = (old or {}).get("collection_id") if not replace and review.get("made_by") != "auto" else None
+        write_json(REVIEWS / f"{rid}.json", dict(review, collection_id=identity or uuid4().hex),
+                   indent=1, ensure_ascii=False)
+
+
+def share_review(rid):
+    """Give a legacy reviewed story a creation ID when the owner selects it for sharing."""
+    with held(rid, directory=REVIEWS):
+        review = saved_review(rid)
+        if review is None:
+            raise LookupError("save a reviewed story before sharing it")
+        if not review.get("collection_id"):
+            review["collection_id"] = uuid4().hex
+            write_json(REVIEWS / f"{rid}.json", review, indent=1, ensure_ascii=False)
+        return review
 
 
 def saved_review(rid):
     """The review saved for a story, or None. Automatic ones don't count: they're made afresh each time, so they follow
     the library (new photos, deleted ones, places Photos has named since). Yours and agents' are kept as made."""
     f = REVIEWS / f"{rid}.json"
-    r = json.loads(f.read_text()) if f.exists() else None
+    try:
+        r = json.loads(f.read_text())
+    except FileNotFoundError:
+        return None
     return r if r and r.get("made_by") != "auto" else None
 
 

@@ -76,7 +76,7 @@ def cmd_trips(a):
 def cmd_review(a):
     con = db()
     if a.auto:
-        save_review(auto_review(con, a.story))
+        save_review(auto_review(con, a.story), replace=True)
     r = load_review(con, a.story, make=True)
     print(f"{r['title']}: {sum(len(c['photos']) for c in r['chapters'])} photos in {len(r['chapters'])} chapters "
           f"(made by {r['made_by']})")
