@@ -19,8 +19,11 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
-- Tidy up refreshes duplicate groups when a date or a thumbnail changes. The cold scan uses about half the time
-  and memory at 100,000 synthetic photos (FINDINGS.md, Cold duplicate scans).
+- Tidy up refreshes duplicate groups when a date or thumbnail changes. On 100,000 synthetic photo vectors,
+  the [cold scan](FINDINGS.md#cold-duplicate-scans) took 49% less time and used 57% less peak memory.
+
+- After a successful scan, Hidden and Recently Deleted items leave the index and media cache for the owner and
+  signed-in guests. Restoring an item brings back its saved choices after indexing.
 
 - Scoped family sharing: share one Apple Photos album, Photosearch smart album, or saved story on home Wi-Fi.
   Guests browse, search, and love photos in that collection. Changing the scope signs guests out.
@@ -43,7 +46,8 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 - Known-item search evaluation: `photosearch eval known-items` reports exact photo and video-moment rank and
   success@10. Its paired trial report compares time to open and reformulations across tools. The repo tests use
-  synthetic targets and observations. See [the protocol](docs/known-item-evaluation.md).
+  synthetic targets and observations. The [demo pilot](FINDINGS.md#known-item-search-pilot) found all eight
+  targets in the top ten. [Timed comparisons](docs/known-item-evaluation.md) with people searching from memory remain open.
 
 - Folders of photos, not just Apple Photos: `photosearch index --library FOLDER` indexes every photo and video under a folder, read like Photos (`folders.py`): EXIF dates, time zones and GPS, places named on the Mac from GeoNames (`geonames.py`), labels from Apple's Vision, albums from subfolders, RAW through ImageIO. Albums and Tidy up make folders of links, and the page hides what needs names. Measured against Photos on the demo: the same town for 87% of photos, about as many labels, and search as good, judged blind (FINDINGS.md, Folders of photos).
 
