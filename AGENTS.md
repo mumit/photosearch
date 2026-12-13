@@ -67,6 +67,7 @@ A game in the page has its own, `GAME` in play.js.
   `photosearch read-text` processes and stops one that takes over 30 s on a photo, so a hang costs one photo.
 - **PhotoKit downloads stay in the Photos library.** `fetch` and `videos --icloud` leave each original on disk in Photos until it frees space, so a big run uses many GB.
 - **Vectors from different settings don't mix.** The index records its model and vision tokens and refuses others.
+  Use `index --rebuild` to switch settings while keeping the old index live and preserving authored data.
 - **The page's scripts share one global scope.** A name declared in two of them (`go` in core.js and play.js, once)
   stops the second script entirely; a fast test (`test_the_pages_scripts_dont_declare_a_name_twice`) catches it.
 - **Headless Chrome won't go below a 500 px window.** For phone layouts, use `Emulation.setDeviceMetricsOverride` and check that `innerWidth` equals the target width.

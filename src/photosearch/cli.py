@@ -1,6 +1,6 @@
 """photosearch: semantic search over an Apple Photos library with EmbeddingGemma 2.
 
-  photosearch index [--quick] [--limit N] [--library PATH]   embed photos, and new videos on this Mac (incremental)
+  photosearch index [--rebuild] [--quick] [--limit N] [--library PATH]   embed photos, and new videos on this Mac (incremental)
   photosearch search "kids on a slide" [-k 24] [--person NAME] [--after 2020-01-01] [--before ...]
   photosearch similar UUID [-k 24]                      photos that look like this one
   photosearch serve [--port 8765] [--lan]               the web page: search, map, galaxy, time machine, games, albums
@@ -137,6 +137,8 @@ def main():
         p.add_argument("--kind", choices=["photo", "video"])
 
     p = sub.add_parser("index"); p.add_argument("--limit", type=int)
+    p.add_argument("--rebuild", action="store_true", help="build and verify a fresh index before replacing the current "
+                   "one, keeping saved choices, stories and dates")
     p.add_argument("--library", help="a Photos library, or a folder of photos (and the folders in it), instead of the system library")
     p.add_argument("--only-new", action="store_true", help="refresh new and edited photos and skip quick redos "
                    "(what `serve` runs)")

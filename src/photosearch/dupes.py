@@ -6,8 +6,8 @@ from datetime import datetime
 import numpy as np
 
 from . import photos_app
-from .config import DATA, THUMBS
-from .store import DATED, aspect, photo_info, vectors
+from .config import DATA
+from .store import DATED, aspect, media_root, photo_info, vectors
 from .search import interest
 from .shared import updating, write_json
 
@@ -29,53 +29,56 @@ COPY_SIM = 0.985
 HASH_MAX, DOC_LIKE, PIXEL_MAX, CHANGED_MAX = 24, 0.03, 1.0, 0.0005
 _dupes, _sharp, _hash, _px = {}, {}, {}, {}
 
-def tiny(u):
-    if u not in _px:
+def tiny(u, thumbs):
+    key = thumbs / f"{u}.jpg"
+    if key not in _px:
         from PIL import Image
         try:
-            _px[u] = np.asarray(Image.open(THUMBS / f"{u}.jpg").convert("L").resize((96, 128), Image.LANCZOS), np.float32)
+            _px[key] = np.asarray(Image.open(key).convert("L").resize((96, 128), Image.LANCZOS), np.float32)
         except Exception:
-            _px[u] = np.full((128, 96), -999, np.float32)
-    return _px[u]
+            _px[key] = np.full((128, 96), -999, np.float32)
+    return _px[key]
 
 
-def same_pixels(a, b):
-    if float(np.abs(tiny(a) - tiny(b)).mean()) > PIXEL_MAX:
+def same_pixels(a, b, thumbs):
+    if float(np.abs(tiny(a, thumbs) - tiny(b, thumbs)).mean()) > PIXEL_MAX:
         return False
     from PIL import Image
-    A = Image.open(THUMBS / f"{a}.jpg").convert("L")
-    B = Image.open(THUMBS / f"{b}.jpg").convert("L").resize(A.size, Image.LANCZOS)
+    A = Image.open(thumbs / f"{a}.jpg").convert("L")
+    B = Image.open(thumbs / f"{b}.jpg").convert("L").resize(A.size, Image.LANCZOS)
     return float((np.abs(np.asarray(A, np.float32) - np.asarray(B, np.float32)) > 48).mean()) < CHANGED_MAX
 
-def dhash(u):
-    if u not in _hash:
+def dhash(u, thumbs):
+    key = thumbs / f"{u}.jpg"
+    if key not in _hash:
         from PIL import Image
         try:
-            a = np.asarray(Image.open(THUMBS / f"{u}.jpg").convert("L").resize((17, 16), Image.LANCZOS), np.int16)
-            _hash[u] = (a[:, 1:] > a[:, :-1]).flatten()
+            a = np.asarray(Image.open(key).convert("L").resize((17, 16), Image.LANCZOS), np.int16)
+            _hash[key] = (a[:, 1:] > a[:, :-1]).flatten()
         except Exception:
-            _hash[u] = np.zeros(256, bool)
-    return _hash[u]
+            _hash[key] = np.zeros(256, bool)
+    return _hash[key]
 
-def sharpness(uuids):
+def sharpness(uuids, media):
     """Detail in the thumbnail (variance of its Laplacian, at a common 256 px): the sharper of two near-identical
     shots has more. Cached in data/sharpness.json."""
-    f = DATA / "sharpness.json"
-    if not _sharp and f.exists():
-        _sharp.update(json.loads(f.read_text()))
-    todo = [u for u in uuids if u not in _sharp]
+    f = media / "sharpness.json"
+    if f not in _sharp:
+        _sharp[f] = json.loads(f.read_text()) if f.exists() else {}
+    scores = _sharp[f]
+    todo = [u for u in uuids if u not in scores]
     if todo:
         from PIL import Image
         for u in todo:
             try:
-                im = Image.open(THUMBS / f"{u}.jpg").convert("L"); im.thumbnail((256, 256))
+                im = Image.open(media / "thumbs" / f"{u}.jpg").convert("L"); im.thumbnail((256, 256))
                 g = np.asarray(im, np.float32)
                 lap = g[1:-1, 1:-1] * 4 - g[:-2, 1:-1] - g[2:, 1:-1] - g[1:-1, :-2] - g[1:-1, 2:]
-                _sharp[u] = round(float(lap.var()), 1)
+                scores[u] = round(float(lap.var()), 1)
             except Exception:
-                _sharp[u] = 0.0
-        write_json(f, _sharp)
-    return {u: _sharp[u] for u in uuids}
+                scores[u] = 0.0
+        write_json(f, scores)
+    return {u: scores[u] for u in uuids}
 
 
 def cleanup_state():
@@ -111,16 +114,17 @@ def dupe_groups(con, level="same"):
         for i in range(len(ids)):
             comps[root(i)].append(i)
         score = interest(con)
-        doc = lambda i: score[pos[ids[i]]] < DOC_LIKE or not 0.6 <= aspect(ids[i]) <= 1.9
+        thumbs = media_root(con) / "thumbs"
+        doc = lambda i: score[pos[ids[i]]] < DOC_LIKE or not 0.6 <= aspect(ids[i], thumbs) <= 1.9
         def alike(i, seed):  # no chains drifting across a whole afternoon: everyone must resemble the first
             if float(V[i] @ V[seed]) < sim - 0.015:
                 return False
             if i == seed:
                 return True
             if doc(i) or doc(seed):
-                return same_pixels(ids[i], ids[seed])
+                return same_pixels(ids[i], ids[seed], thumbs)
             if abs(ts[i] - ts[seed]) > window:
-                return int((dhash(ids[i]) != dhash(ids[seed])).sum()) <= HASH_MAX
+                return int((dhash(ids[i], thumbs) != dhash(ids[seed], thumbs)).sum()) <= HASH_MAX
             return True
         groups = []
         for c in comps.values():
@@ -145,7 +149,7 @@ def dupe_keeper(con, g, st):
     if st["keep"].get(g["key"]) in g["uuids"]:
         return st["keep"][g["key"]], "your pick"
     score = interest(con); _, _, pos = vectors(con)
-    sh = sharpness(g["uuids"]); top = max(sh.values()) or 1
+    sh = sharpness(g["uuids"], media_root(con)); top = max(sh.values()) or 1
     return max(g["uuids"], key=lambda u: sh[u] / top + 2 * score[pos[u]]), "the sharpest"
 
 

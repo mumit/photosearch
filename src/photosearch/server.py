@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 
 from . import embed, evals, folders, photos_app, smartbox, startup, watch
-from .config import DATA, LIBRARY, ROOT, THUMBS, WEB
-from .store import ThreadCon, index_library, indexed, photo_info, photos_db
+from .config import DATA, LIBRARY, ROOT, WEB
+from .store import ThreadCon, index_library, indexed, media_root, photo_info, photos_db
 from .images import photo_jpeg
 from .search import SEASONS, best_of, search, similar
 from .checks import CHECK_N, check
@@ -23,7 +23,7 @@ from .dates import next_group, set_date, undo as undo_dates
 from .thennow import then_and_now
 from .picks import loved_by, pick, picks
 from .recreate import ideas as recreate_ideas, post as recreate_post, recreations
-from .videos import FRAMES, frame_list
+from .videos import frame_list
 from .why import explain, vocab
 from .photos_app import Fetcher
 from .lan import LOGIN, LanAccess
@@ -254,7 +254,7 @@ def make_server(a, *, on_ready=None, publish=False):
             name = Path(u.path).name
             try:
                 if u.path.startswith("/thumb/"):
-                    f = THUMBS / name
+                    f = media_root(con) / "thumbs" / name
                     uuid = name.removesuffix(".jpg")
                     if name != f"{uuid}.jpg" or not indexed(con, uuid):
                         raise LookupError(uuid)
@@ -263,11 +263,11 @@ def make_server(a, *, on_ready=None, publish=False):
                     parts = u.path.split("/")
                     if len(parts) != 4 or not VIDEO_FRAME.fullmatch(parts[2] + "/" + parts[3]) or not indexed(con, parts[2]):
                         raise LookupError(name)
-                    return self.send((FRAMES / parts[2] / parts[3]).read_bytes(), "image/jpeg")
+                    return self.send((media_root(con) / "frames" / parts[2] / parts[3]).read_bytes(), "image/jpeg")
                 if u.path.startswith("/photo/"):
                     return self.send(photo_jpeg(con, name.removesuffix(".jpg")), "image/jpeg")
                 if u.path.startswith("/face/"):  # /face/UUID.jpg?who=Name: around their face, else the thumbnail
-                    uuid, f = name.removesuffix(".jpg"), THUMBS / name
+                    uuid, f = name.removesuffix(".jpg"), media_root(con) / "thumbs" / name
                     if not UUID_ISH.fullmatch(uuid) or name != f"{uuid}.jpg" or not indexed(con, uuid):
                         raise LookupError(uuid)
                     return self.send(face(con, uuid, q.get("who", "")) or f.read_bytes(), "image/jpeg")

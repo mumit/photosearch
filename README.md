@@ -183,8 +183,7 @@ redone ones (see [FINDINGS.md](FINDINGS.md)). Videos' sound and frames wait for 
 uv run photosearch index --vision-tokens 70
 ```
 
-Use one setting for the whole index (it's recorded, and `index` refuses to mix). To switch, delete the `data/` folder
-and re-index.
+Use one setting for the whole index. To switch, run `photosearch index --rebuild --vision-tokens N` with the new value.
 
 ### Videos: what's heard in them, and later moments
 
@@ -521,6 +520,12 @@ matched.
 
 ### Photo quality
 
+To rebuild the index or change its vision-token settings, run `photosearch index --rebuild`, with
+`--vision-tokens N` if needed. The app keeps serving from the current index while it builds and checks the
+replacement. Saved dates, stories, picks, and album and cleanup choices stay in the data folder. The rebuild
+needs space for the replacement alongside the current index and access to the media already indexed. If it
+stops before publishing, search keeps using the current index and you can run the command again.
+
 `photosearch index` refreshes edited and cropped assets under the same photo ID. It rebuilds the search vector,
 thumbnail, recognized text, and any local video moments, and clears older full-size images and face crops.
 The index watcher picks up Photos database changes while `serve` runs. Run `photosearch videos` to read updated
@@ -607,7 +612,7 @@ package cache, but it affects all uv projects on the Mac.
 | Opened photos stay blurry | The full-size fetch failed: offline, iCloud slow, or Photos access not allowed for your terminal (**System Settings → Privacy & Security → Photos**). Try `uv run photosearch fetch <uuid>` to see the error. |
 | Clicking a photo doesn't open Photos | Allow it in **System Settings → Privacy & Security → Automation**. |
 | `Could not get path to photo library database` | osxphotos couldn't work out the system library. It falls back to `~/Pictures/Photos Library.photoslibrary`; for another location pass `--library`. |
-| `index was built with vision_tokens=…` | The index remembers its settings so vectors don't get mixed. Use the same `--vision-tokens`, or delete `data/` and re-index. |
+| `index was built with vision_tokens=…` | The index remembers its settings so vectors don't get mixed. Use the same `--vision-tokens`, or run `photosearch index --rebuild --vision-tokens N` with the new value. |
 
 Don't switch the model to float16: it produces broken vectors (NaNs). The code uses bfloat16 on the GPU, which is safe.
 

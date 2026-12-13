@@ -1,8 +1,8 @@
 """Reading photos from disk and writing JPEGs."""
 import io
 
-from .config import DISPLAY_PX, LARGE, THUMBS
-from .store import indexed_ids
+from .config import DISPLAY_PX
+from .store import indexed_ids, media_root
 
 
 def open_image(path, px=1024):
@@ -22,14 +22,15 @@ def photo_jpeg(con, uuid, px=DISPLAY_PX, quality=85):
     row = con.execute("select src from photos where uuid=?", (uuid,)).fetchone()
     if not row:
         raise LookupError(uuid)
-    big = LARGE / f"{uuid}.jpg"
+    media = media_root(con)
+    big = media / "large" / f"{uuid}.jpg"
     try:
         if big.exists() and px >= DISPLAY_PX:
             return big.read_bytes()
         im = open_image(big if big.exists() else row[0], px)
     except OSError:
         # A disconnected source can still use the last successfully indexed preview.
-        im = open_image(THUMBS / f"{uuid}.jpg", px)
+        im = open_image(media / "thumbs" / f"{uuid}.jpg", px)
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=quality)
     return buf.getvalue()
@@ -43,8 +44,9 @@ def contact_sheet(con, uuids, cols=6, cell=200):
     cols = min(cols, len(uuids)) or 1
     sheet = Image.new("RGB", (cols * cell, -(-len(uuids) // cols) * cell), "white")
     draw, font = ImageDraw.Draw(sheet), ImageFont.load_default(size=26)
+    thumbs = media_root(con) / "thumbs"
     for n, u in enumerate(uuids):
-        im = Image.open(THUMBS / f"{u}.jpg")
+        im = Image.open(thumbs / f"{u}.jpg")
         im.thumbnail((cell - 4, cell - 4))
         x, y = n % cols * cell, n // cols * cell
         sheet.paste(im, (x + (cell - im.width) // 2, y + (cell - im.height) // 2))

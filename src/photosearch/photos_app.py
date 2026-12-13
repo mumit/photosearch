@@ -5,10 +5,10 @@ import re, sys, threading
 from contextlib import nullcontext
 from pathlib import Path
 
-from .config import DISPLAY_PX, LARGE, SHARP_PX, THUMBS, THUMB_PX
+from .config import DISPLAY_PX, SHARP_PX, THUMB_PX
 from . import folders
 from .states import Machine
-from .store import db, indexed, photos_db, visible_asset, visible_photos
+from .store import db, indexed, media_root, photos_db, visible_asset, visible_photos
 from .images import open_image
 from .shared import held, user_held
 from .stories import STORY_ID, load_review, story_uuids
@@ -81,7 +81,7 @@ def needs_fetch(con, uuid):
     from PIL import Image
     import pillow_heif
     pillow_heif.register_heif_opener()
-    if (LARGE / f"{uuid}.jpg").exists() or folders.in_use():  # a folder's photo is its own full size
+    if (media_root(con) / "large" / f"{uuid}.jpg").exists() or folders.in_use():  # a folder's photo is its own full size
         return False
     row = con.execute("select src, kind from photos where uuid=?", (uuid,)).fetchone()
     if not row or row[1] != "photo":
@@ -106,6 +106,7 @@ def fetch_large(con, uuids, log=None, locked=False):
         with _fetch_lock, nullcontext() if locked else user_held("photokit"):
             if not needs_fetch(con, u):
                 continue
+            media = media_root(con)
             revision = con.execute(query, (u,)).fetchone()
             if pdb is None or pdb.get_photo(u) is None:  # opened once per fetch; again if the photo is newer
                 pdb = photos_db()
@@ -126,13 +127,14 @@ def fetch_large(con, uuids, log=None, locked=False):
                     continue
             with held("asset-media"):
                 # A scan may have removed or rebuilt this photo during the download.
-                if revision is None or con.execute(query, (u,)).fetchone() != revision:
+                if revision is None or con.execute(query, (u,)).fetchone() != revision or media_root(con) != media:
                     continue
-                LARGE.mkdir(parents=True, exist_ok=True)
-                tmp_jpg = LARGE / f"{u}.part"
+                large = media / "large"
+                large.mkdir(parents=True, exist_ok=True)
+                tmp_jpg = large / f"{u}.part"
                 im.save(tmp_jpg, "JPEG", quality=88)
-                tmp_jpg.rename(LARGE / f"{u}.jpg")  # atomic: a reader never sees half a file
-                im.thumbnail((THUMB_PX, THUMB_PX)); im.save(THUMBS / f"{u}.jpg", quality=82)
+                tmp_jpg.rename(large / f"{u}.jpg")  # atomic: a reader never sees half a file
+                im.thumbnail((THUMB_PX, THUMB_PX)); im.save(media / "thumbs" / f"{u}.jpg", quality=82)
             n += 1
             if log:
                 log(f"  fetched {n}: {u}")
@@ -192,7 +194,7 @@ class Fetcher:
 
     def status(self, u):
         """Where u is in the fetch machine (FETCH)."""
-        if (LARGE / f"{u}.jpg").exists() or not needs_fetch(self.con, u):
+        if not needs_fetch(self.con, u):
             return "sharp"
         return FETCH.check("fetching" if u in self.pending else "failed" if u in self.failed else "not asked")
 

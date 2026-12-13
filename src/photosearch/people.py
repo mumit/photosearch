@@ -4,10 +4,10 @@ from collections import Counter, defaultdict
 from datetime import datetime
 
 from . import embed
-from .config import DATA, LARGE
+from .config import DATA
 from .images import open_image
 from .shared import held
-from .store import DATED, photo_info, vectors
+from .store import DATED, media_root, photo_info, vectors
 from .search import MIN_INTEREST, interest
 from .places import short_place
 
@@ -74,12 +74,13 @@ def face(con, uuid, name):
     spot = json.loads(row[1] or "{}").get(name) if row else None
     if not spot:
         return None
-    f = FACES / f"{uuid}-{hashlib.sha1(json.dumps([name, spot, row[2]]).encode()).hexdigest()[:10]}.jpg"
+    media = media_root(con)
+    f = media / "faces" / f"{uuid}-{hashlib.sha1(json.dumps([name, spot, row[2]]).encode()).hexdigest()[:10]}.jpg"
     try:
         return f.read_bytes()
     except FileNotFoundError:
         pass
-    big = LARGE / f"{uuid}.jpg"
+    big = media / "large" / f"{uuid}.jpg"
     try:
         im = open_image(big if big.exists() else row[0], 1600)
     except OSError:  # the preview is gone from the Photos library
@@ -91,9 +92,9 @@ def face(con, uuid, name):
     out = im.crop((round(left), round(top), round(left + side), round(top + side))).resize((FACE_PX, FACE_PX))
     buf = io.BytesIO(); out.save(buf, "JPEG", quality=85)
     with held("asset-media"):
-        if con.execute(query, (uuid,)).fetchone() != row:
+        if con.execute(query, (uuid,)).fetchone() != row or media_root(con) != media:
             raise LookupError(uuid)
-        FACES.mkdir(parents=True, exist_ok=True); f.write_bytes(buf.getvalue())
+        f.parent.mkdir(parents=True, exist_ok=True); f.write_bytes(buf.getvalue())
     return buf.getvalue()
 
 
