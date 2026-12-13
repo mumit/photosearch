@@ -19,20 +19,36 @@ def lan_ip():
         s.close()
 
 
+def album_grant(aid, identity):
+    """The persisted mode and selection for this creation of a smart album, if available."""
+    try:
+        st = json.loads(LAN_FILE.read_text())
+        scope = st.get("scope") or []
+        if scope[:3] == ["album", aid, identity] and len(scope) == 4:
+            return scope[-1], st.get("members") or []
+    except (OSError, ValueError):
+        pass
+    return None, []
+
+
 class LanAccess:
     """`serve --lan`: phones and tablets on the home network may use the page after typing the family passcode once;
     each device then keeps a cookie that `serve --lan --new-passcode` revokes. Wrong guesses lock that device out,
     for longer each time."""
-    def __init__(self, port, new=False, scope=None):
+    def __init__(self, port, new=False, scope=None, *, fixed=False, refresh=False):
         scope = list(scope) if scope else None
         with updating(LAN_FILE) as st:
-            if new or not st.get("passcode") or st.get("scope") != scope:
+            changed = st.get("scope") != scope or not st.get("passcode")
+            members = None if changed or refresh else st.get("members")
+            if new or changed or refresh:
                 previous = st.get("passcode")
                 code = previous
                 while code == previous:
                     code = f"{secrets.choice(WORDS)}-{secrets.choice(WORDS)}-{10 + secrets.randbelow(90)}"
                 st.clear()
                 st.update(passcode=code, sessions=[], scope=scope)
+                if fixed:
+                    st["members"] = members
             if "generation" not in st:
                 st["generation"] = secrets.token_urlsafe(24)
         self.st, self.port, self.ip, self.fails, self.lock = st, port, lan_ip(), {}, threading.Lock()
@@ -42,6 +58,18 @@ class LanAccess:
     @property
     def url(self):
         return f"http://{self.ip}:{self.port}"
+
+    def fixed_selection(self, capture):
+        """Establish a fixed share during model startup. A restart reuses a finished selection."""
+        if self.st.get("members") is not None:
+            return self.st["members"]
+        members = capture()
+        with updating(LAN_FILE) as st:
+            if st.get("generation") != self.st["generation"]:
+                raise LookupError("sharing has changed")
+            if st.get("members") is None:
+                st["members"] = members
+            return st["members"]
 
     def signed_in(self, cookies):
         token = next((c.split("=", 1)[1] for c in (cookies or "").split("; ") if c.startswith("ps_session=")), "")

@@ -1,75 +1,90 @@
 """Smart albums: a saved search that keeps itself up to date, and learns from what you take out."""
 import json, re
+from bisect import bisect_right
 from datetime import date, datetime
 from uuid import uuid4
 
 import numpy as np
 
-from . import embed, photos_app
+from . import photos_app
 from .config import DATA, DIM
 from .store import indexed_ids, photo_info, vectors
-from .search import EXCLUDE_W, SEASONS, filtered, interest
+from .search import Query, best_candidates, rank_candidates, ranked_photos, search_filters
 from .shared import held, write_json
 from .stories import slug
 
 ALBUMS = DATA / "albums"
 FILTER_KEYS = ("person", "place", "after", "before", "season", "kind")
 
-def album_filters(a):
-    f = a.get("filters") or {}
-    return dict(person=[x.strip() for x in (f.get("person") or "").split(",") if x.strip()], place=f.get("place") or None,
-                after=f.get("after") or None, before=f.get("before") or None, kind=f.get("kind") or None,
-                months=SEASONS.get(f.get("season") or ""))
-
-
-def album_vector(con, a):
+def album_vector(con, a, query=None):
     """What the album looks for: its words (minus what it should leave out), nudged towards the photos pinned into it
     and away from the ones taken out, so every removal teaches it. None for an album of filters only."""
+    query = query if query is not None else Query.parse(a.get("q", ""), a.get("exclude"))
     _, M, pos = vectors(con)
     pinned = [M[pos[u]] for u in a.get("pinned", []) if u in pos]
     removed = [M[pos[u]] for u in a.get("removed", []) if u in pos]
-    if not a.get("q") and not pinned:
+    if not (query.terms or query.phrases or pinned):
         return None
     v = np.zeros(DIM, np.float32)
-    if a.get("q"):
-        v = embed.embed_query(a["q"])
-        for x in a.get("exclude") or []:
-            v = v - EXCLUDE_W * embed.embed_query(x)
-        v = v / np.linalg.norm(v)
+    if query.terms or query.phrases:
+        v = query.vector()
     if pinned:
         v = v + 0.5 * np.mean(pinned, 0)
     if removed:
         v = v - 0.3 * np.mean(removed, 0)
-    return (v / np.linalg.norm(v)).astype(np.float32)
+    if not (pinned or removed):
+        return v
+    norm = np.linalg.norm(v)
+    return (v / norm).astype(np.float32) if norm else v
+
+
+def has_cutoff(a, query):
+    return bool(query.terms or (a.get("pinned") and not query.phrases))
+
+
+def album_candidates(con, a, query):
+    filters = query.filters(con, **search_filters(a.get("filters") or {}))
+    if filters.get("only") == set():
+        return []
+    v = album_vector(con, a, query)
+    if v is None:
+        ranked = [] if has_cutoff(a, query) else best_candidates(con, **filters)
+    else:
+        words = bool(query.terms or query.phrases)
+        ranked = rank_candidates(con, v, sounds=words, words=words, **filters)
+    out = set(a.get("removed", []))
+    return [p for p in ranked if p.uuid not in out]
 
 
 def album_rank(con, a, k=400):
     """The candidates, best first, with scores: (uuid, score). Taken-out photos never appear."""
-    keep, M = filtered(con, **album_filters(a))
-    out = set(a.get("removed", []))
-    v = album_vector(con, a)
-    if v is None:  # filters only (a person, a place): all of them, most interesting first
-        _, _, pos = vectors(con)
-        score = interest(con)
-        return [(u, float(score[pos[u]])) for u in sorted(keep, key=lambda u: -score[pos[u]]) if u not in out][:k]
-    s = M @ v
-    return [(keep[i], float(s[i])) for i in np.argsort(-s) if keep[i] not in out][:k]
+    query = Query.parse(a.get("q", ""), a.get("exclude"))
+    return [(p.uuid, p.score) for p in album_candidates(con, a, query)[:k]]
+
+
+def visible_pins(con, a):
+    pins = dict.fromkeys(a.get("pinned", []))
+    visible = indexed_ids(con, list(pins)) - set(a.get("removed", []))
+    return [u for u in pins if u in visible]
+
+
+def selections(ranked, pins, scored, threshold):
+    if scored:
+        ranked = [p for p in ranked if threshold is not None and p.score >= threshold]
+    have = {p.uuid for p in ranked}
+    return [p.uuid for p in ranked] + [u for u in pins if u not in have]
+
+
+def album_selection(con, a):
+    query = Query.parse(a.get("q", ""), a.get("exclude"))
+    scored, threshold = has_cutoff(a, query), a.get("threshold")
+    ranked = [] if scored and threshold is None else album_candidates(con, a, query)
+    return selections(ranked, visible_pins(con, a), scored, threshold), ranked
 
 
 def album_members(con, a):
-    """Everything that scores at least the album's threshold, plus what's pinned: new photos that match join by
-    themselves. An album of filters only holds every photo that passes them."""
-    threshold = a.get("threshold")
-    if a.get("q") or a.get("pinned"):
-        # A semantic album saved without candidates has no calibrated cutoff.
-        ids = ([u for u, score in album_rank(con, a, k=100000) if score >= threshold]
-               if threshold is not None and album_vector(con, a) is not None else [])
-    else:
-        ids = [u for u, _ in album_rank(con, a, k=100000)]
-    have, out = set(ids), set(a.get("removed", []))
-    pinned = a.get("pinned", [])
-    visible = indexed_ids(con, pinned)
-    return ids + [u for u in pinned if u in visible and u not in have and u not in out]
+    """The visible pins and all matches above the cutoff, if the search needs one."""
+    return album_selection(con, a)[0]
 
 
 def load_album(aid):
@@ -113,20 +128,42 @@ def albums(con):
 
 def album_view(con, aid):
     a = album_with_identity(aid)
-    ids = album_members(con, a)
+    ids, ranked = album_selection(con, a)
     info = photo_info(con, ids)
-    return dict(album=a, photos=[info[u] for u in ids if u in info])
+    moments = {p.uuid: p.moment for p in ranked if p.moment}
+    return dict(album=a, photos=[dict(info[u], **moments.get(u, {})) for u in ids if u in info])
+
+
+def criteria(body):
+    q = str(body.get("q") or "").strip()[:300]
+    query = Query.parse(q, body.get("exclude"))
+    f = {k: str((body.get("filters") or {}).get(k) or "").strip()[:100] for k in FILTER_KEYS}
+    clean = lambda xs: [str(u)[:64] for u in (xs or []) if re.fullmatch(r"[0-9A-Fa-f-]{8,64}", str(u))][:2000]
+    return (dict(q=q, exclude=list(query.exclude), filters={k: v for k, v in f.items() if v},
+                 pinned=clean(body.get("pinned")), removed=clean(body.get("removed"))), query)
+
+
+def recommended_size(ranked):
+    return min(150, max(10, sum(p.score >= ranked[0].score - 0.07 for p in ranked))) if ranked else 0
 
 
 def album_preview(con, a, k=400):
     """For the album page: the ranked candidates with scores, so a slider can choose where the album ends."""
-    ranked = album_rank(con, a, k)
-    info = photo_info(con, [u for u, _ in ranked])
-    pinned = set(a.get("pinned", []))
-    extra = [u for u in pinned if u not in {u for u, _ in ranked}]
-    info.update(photo_info(con, extra))
-    return dict(ranked=[dict(info[u], score=sc, pinned=u in pinned) for u, sc in ranked if u in info],
-                pinned=[info[u] for u in extra if u in info], scored=album_vector(con, a) is not None)
+    threshold = a.get("threshold")
+    a, query = criteria(a)
+    scored = has_cutoff(a, query)
+    ranked = album_candidates(con, a, query)
+    pins = visible_pins(con, a)
+    pinned = set(pins)
+    shown = ranked_photos(con, ranked[:k])
+    extra = photo_info(con, [u for u in pins if u not in {p["uuid"] for p in shown}])
+    other_scores = [-p.score for p in ranked if p.uuid not in pinned]
+    for p in shown:
+        p["pinned"] = p["uuid"] in pinned
+        p["members"] = len(pins) + bisect_right(other_scores, -p["score"])
+    return dict(ranked=shown, pinned=[extra[u] for u in pins if u in extra], scored=scored,
+                n=len(selections(ranked, pins, scored, threshold)), total=len(ranked),
+                suggested=min(recommended_size(ranked), len(ranked)), pinned_total=len(pins))
 
 
 def save_album(con, body):
@@ -136,28 +173,26 @@ def save_album(con, body):
     name = str(body.get("name") or "").strip()[:80]
     if not name:
         raise ValueError("an album needs a name")
-    q = str(body.get("q") or "").strip()[:300]
-    f = {k: str((body.get("filters") or {}).get(k) or "").strip()[:100] for k in FILTER_KEYS}
-    if not q and not any(f.values()):
+    selection, query = criteria(body)
+    if not selection["q"] and not selection["filters"]:
         raise ValueError("an album needs words or a filter to look for")
-    clean = lambda xs: [str(u)[:64] for u in (xs or []) if re.fullmatch(r"[0-9A-Fa-f-]{8,64}", str(u))][:2000]
     new = not body.get("id")
     # an update only of an album that exists (the id names its file); a new one's id is picked when it's written
     old = {} if new else load_album(str(body["id"]))
     require_album_identity(old, body.get("collection_id"))
     aid = (slug(name)[:50].strip("-") or "album") if new else old["id"]
-    a = dict(old, id=aid, name=name, q=q, exclude=[x.strip() for x in str(body.get("exclude") or "").split(",") if x.strip()][:5],
-             filters={k: v for k, v in f.items() if v}, pinned=clean(body.get("pinned")), removed=clean(body.get("removed")),
-             created=old.get("created", date.today().isoformat()))
-    # Where the album ends: the page sends how many to keep (n), and the threshold is that photo's score under the
-    # album's current vector. Teaching moves every score, so a threshold kept from before would be meaningless.
-    a["threshold"] = None
-    if album_vector(con, a) is not None:
-        ranked = album_rank(con, a, k=2000)
-        n = body.get("n")
-        if not isinstance(n, int) or n < 1:  # no choice made: the photos close to the best match
-            n = min(150, max(10, sum(sc >= ranked[0][1] - 0.07 for _, sc in ranked))) if ranked else 0
-        a["threshold"] = ranked[min(n, len(ranked)) - 1][1] if ranked else None
+    a = dict(old, **selection, id=aid, name=name, created=old.get("created", date.today().isoformat()))
+    scored = has_cutoff(a, query)
+    ranked = album_candidates(con, a, query)
+    n = body.get("n")
+    chosen = isinstance(n, int) and not isinstance(n, bool) and n > 0
+    old_selection, old_query = criteria(old)
+    pending = has_cutoff(old, old_query) and old.get("threshold") is None
+    if not scored or (pending and body.get("confirm_matches") is not True):
+        a["threshold"] = None
+    elif chosen or selection != old_selection or new or pending:
+        n = n if chosen else recommended_size(ranked)
+        a["threshold"] = ranked[min(n, len(ranked)) - 1].score if ranked else None
     with held("albums"):
         if new:  # don't overwrite one with the same name, even one made a moment ago
             base, k = aid, 2
@@ -172,7 +207,8 @@ def save_album(con, body):
             if synced := current.get("photos_album"):
                 a["photos_album"] = synced  # a copy into Photos may have finished since `old` was read
         write_json(ALBUMS / f"{aid}.json", a, indent=1, ensure_ascii=False)
-    return dict(id=aid, collection_id=a["collection_id"], n=len(album_members(con, a)))
+    members = selections(ranked, visible_pins(con, a), scored, a.get("threshold"))
+    return dict(id=aid, collection_id=a["collection_id"], n=len(members), threshold=a.get("threshold"))
 
 
 def delete_album(aid, collection_id=None):

@@ -28,6 +28,9 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 - Scoped family sharing: share one Apple Photos album, Photosearch smart album, or saved story on home Wi-Fi.
   Guests browse, search, and love photos in that collection. A share survives ordinary edits. Sharing a replacement
   collection requires a fresh passcode, even when it has the same name.
+  Smart album shares keep a fixed selection by default. The Mac can preview the exact selection and see what would
+  change before enabling live matches. Smart album criteria use the search evaluator for quoted text, exclusions
+  and video moments.
 
 - While serving, local videos get searchable sound and later frames in low-priority batches. Completed batches survive a restart, status reports coverage and missing ffmpeg, and iCloud downloads still need an explicit command.
 

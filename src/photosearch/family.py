@@ -1,11 +1,11 @@
 """Membership and browsing for one collection shared with LAN guests."""
-import json
 import re
 from threading import Lock
 
-from . import albums, folders, stories
+from . import albums, folders, startup, stories
+from .lan import album_grant
 from .search import search
-from .store import db, index_library, indexed, library_stamp, photo_info, photos_db, visible_asset
+from .store import db, index_library, indexed, indexed_ids, library_stamp, photo_info, photos_db, visible_asset
 
 UUID = re.compile(r"[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}", re.I | re.ASCII)
 PAGE_SIZE = 48
@@ -17,8 +17,30 @@ def photos_albums(library):
     return photos_db(library).album_info
 
 
+def fixed_members(con, album, ids):
+    visible = indexed_ids(con, ids) - set(album.get("removed", []))
+    return [u for u in ids if u in visible]
+
+
+def album_share_preview(con, aid, view, offset):
+    album = albums.album_with_identity(aid)
+    mode, snapshot = album_grant(aid, album["collection_id"])
+    matches = albums.album_members(con, album)
+    current = fixed_members(con, album, snapshot) if mode == "fixed" else matches if mode == "live" else []
+    current_ids, match_ids = set(current), set(matches)
+    added = [u for u in matches if u not in current_ids]
+    removed = [u for u in current if u not in match_ids]
+    lists = dict(candidate=matches, current=current, added=added, removed=removed)
+    if view not in lists or offset < 0:
+        raise ValueError("invalid share preview")
+    ids = lists[view][offset:offset + PAGE_SIZE]
+    info = photo_info(con, ids)
+    return dict(mode=mode, totals={name: len(items) for name, items in lists.items()},
+                items=[info[u] for u in ids if u in info], more=offset + PAGE_SIZE < len(lists[view]))
+
+
 class FamilyShare:
-    def __init__(self, kind, collection_id):
+    def __init__(self, kind, collection_id, *, fixed_album=False):
         if kind == "album" and not re.fullmatch(r"[a-z0-9-]{1,60}", collection_id):
             raise LookupError("use a saved Photosearch album ID")
         if kind == "story" and not stories.STORY_ID.fullmatch(collection_id):
@@ -29,6 +51,8 @@ class FamilyShare:
         self.con, self.lock = db(), Lock()
         self.library = index_library(self.con)
         self.identity = None
+        self.fixed_album = fixed_album
+        self.fixed = None
         self.revision = self.cached = None
 
     def close(self):
@@ -45,7 +69,6 @@ class FamilyShare:
                 review = stories.share_review(self.id)
                 self.identity = review["collection_id"]
                 return self.collection()[0]
-            # Reading a smart album's definition doesn't need the model. Rank it on guest requests.
             album = albums.album_with_identity(self.id)
             self.identity = album["collection_id"]
             title = album["name"]
@@ -86,7 +109,9 @@ class FamilyShare:
     def load(self):
         if self.kind == "album":
             album = self.saved_collection()
-            return album["name"], dict.fromkeys(albums.album_members(self.con, album), "")
+            ids = (fixed_members(self.con, album, self.fixed) if self.fixed_album
+                   else albums.album_members(self.con, album))
+            return album["name"], dict.fromkeys(ids, "")
         if self.kind == "story":
             review = self.saved_collection()
             return review["title"], {p["uuid"]: p.get("caption", "") for c in review["chapters"] for p in c["photos"]}
@@ -95,7 +120,18 @@ class FamilyShare:
             raise LookupError("Apple Photos album not found in this index's library")
         return album.title, dict.fromkeys((p.uuid for p in album.photos if visible_asset(p)), "")
 
+    def capture(self):
+        """Take the grant's initial snapshot of the current album."""
+        with self.lock, self.con:
+            self.con.execute("begin")
+            ids = albums.album_members(self.con, self.saved_collection())
+            self.saved_collection()  # a new collection cannot inherit an in-flight grant
+            return ids
+
     def collection(self):
+        if self.fixed_album and self.fixed is None:
+            startup.require()
+            raise startup.Unavailable("The shared selection is unavailable. Ask the owner to check Photosearch.")
         with self.lock:
             try:
                 revision = self.source_revision()
@@ -117,9 +153,7 @@ class FamilyShare:
     def browse(self, con, query, offset):
         title, collection = self.collection()
         # Even a saved story can still name an asset removed from the index while it was open.
-        rows = con.execute("select uuid from photos where uuid in (select value from json_each(?))",
-                           (json.dumps(list(collection)),))
-        visible = {uuid for (uuid,) in rows}
+        visible = indexed_ids(con, collection)
         if query and visible:
             hits = search(con, query, k=min(offset + PAGE_SIZE + 1, len(visible)), only=visible)
             hits = [item for item in hits if item["uuid"] in visible][offset:]
