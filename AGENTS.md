@@ -30,7 +30,7 @@ Read this before working on photosearch. [README.md](README.md) covers what the 
 ## Commands
 
 ```bash
-uv run pytest                 # fast tests (about 300)
+uv run pytest                 # fast synthetic tests
 uv run pytest -m browser      # headless-Chrome tours of the page (slow)
 uv run photosearch serve      # the web app on localhost:8765
 PHOTOSEARCH_DATA=data-demo uv run photosearch serve --demo --port 8766   # presenter mode on the demo index
@@ -85,8 +85,10 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 
 Update this section when something finishes or starts.
 
-- **Duplicate review:** built. Corrected dates and replaced thumbnails invalidate cached groups. See FINDINGS.md
-  for the synthetic scan benchmark and the separate known-item evaluation pilot.
+- **Duplicate review:** built. Corrected dates and replaced thumbnails invalidate cached groups. See the
+  [synthetic scan benchmark](FINDINGS.md#cold-duplicate-scans) for timings and peak memory at 17k and 100k photos.
+- **Safe rebuilds:** built. Use `store.media_root(con)` for derived media so readers follow the active index
+  after a rebuild. Keep saved choices in the data folder.
 - **Scoped family sharing:** built and tested on synthetic collections. `serve --lan` can limit guests to one Apple Photos album, smart album, or saved story while the Mac keeps its normal views.
 
 - **Local video indexing while serving:** built. The page, CLI and MCP report coverage and missing ffmpeg. Tested with synthetic videos.
@@ -97,7 +99,8 @@ Update this section when something finishes or starts.
 - **Photos automation locks:** built. Demo and real indexes, checkouts and installed copies share the same macOS user locks.
 
 
-- **Known-item search evaluation:** built and tested on synthetic targets. The [protocol](docs/known-item-evaluation.md) covers matched timed comparisons across tools. A human trial has yet to run.
+- **Known-item search evaluation:** built. The [demo pilot](FINDINGS.md#known-item-search-pilot) used thumbnail-informed
+  queries. A human trial using the [paired comparison protocol](docs/known-item-evaluation.md) has yet to run.
 - **Launch posts:** Highlight important changes so I can post those to X/LinkedIn.
 - **PyPI package:** done. 0.3.0 is on PyPI (tag `v0.3.0`; 0.1.0 was the first); `uv tool install photosearch`, then `photosearch update`. An installed copy keeps its index in `~/Library/Application Support/photosearch/`. Each release: README → Releasing, with the token in `.env` (`UV_PUBLISH_TOKEN`; don't print it).
 - **Launch video with reshoot:** done. `demo/` records the Oct 15 video again, with ? Why and Then and Now added, and replaces `tools/launch` and `tools/director`. I accepted the final on Oct 28. Posts for it and the short cut of what's new are drafted in my launch folder (`whats-new.md`), not posted yet.

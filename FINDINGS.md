@@ -546,10 +546,10 @@ SQLite fixture. It used 768-dimensional float32 vectors drawn from a standard no
 implementations found zero groups. Time includes loading the vectors and grouping. Peak RSS covers the Python
 process. These fixtures measure the vector scan without thumbnail decoding.
 
-| Photos | Previous time (`93c95c8`) | Tiled time | Previous peak RSS | Tiled peak RSS |
-|---:|---:|---:|---:|---:|
-| 17,000 | 1.22 s | 0.82 s | 546 MiB | 242 MiB |
-| 100,000 | 36.57 s | 18.49 s | 2,559 MiB | 1,096 MiB |
+| Photos | Previous time (`93c95c8`) | Tiled time (`e770361`) | Time saved | Previous peak RSS | Tiled peak RSS | Memory saved |
+|---:|---:|---:|---:|---:|---:|---:|
+| 17,000 | 1.22 s | 0.82 s | 33% | 546 MiB | 242 MiB | 56% |
+| 100,000 | 36.57 s | 18.49 s | 49% | 2,559 MiB | 1,096 MiB | 57% |
 
 The scan compares 2,048 × 2,048 tiles, visiting each pair of blocks once and using the upper triangle inside
 each diagonal block. The number of comparisons still grows quadratically with the library size. A float32 score
@@ -557,3 +557,21 @@ tile takes at most 16 MiB. The scan reuses the vector matrix if its order
 already matches the photo dates. Cutoffs, the chronological burst window, and image checks use the same values
 as before. Synthetic regression cases compare the pairs against a dense upper triangle and cover date edits,
 thumbnail replacements, missing thumbnails, and existing duplicate choices.
+
+## Test server startup on macOS
+
+On the family-sharing branch, GitHub Actions spent **91% less time running pytest** after we skipped a reverse
+DNS lookup when starting synthetic HTTP servers. Both runs used the macOS 15 runner and the same test selection.
+
+| Fast suite | Pytest time | Passed | Skipped |
+|---|---:|---:|---:|
+| [Before, `39627ac`](https://github.com/mumit/photosearch/actions/runs/49043732547/attempts/1) | 1,178.19 s | 441 | 3 |
+| [After, `431f7b8`](https://github.com/mumit/photosearch/actions/runs/49079960584) | 111.61 s | 441 | 3 |
+
+The first job reached its 20-minute limit just after pytest printed the results. These times exclude runner
+setup and the three local Chrome tours. Network conditions vary, so the saving depends on the runner.
+
+Python's HTTP server looks up a host name during binding to populate `server_name`, which Photosearch doesn't
+use. The offline test fixture supplies that name locally. The tests still open real sockets and exercise sign-in
+and guest permissions. With reverse DNS forced to fail, all 444 fast tests on that branch passed locally.
+Production startup and the CI timeout are unchanged.

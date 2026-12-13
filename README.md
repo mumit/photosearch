@@ -3,13 +3,15 @@
 [![tests](https://github.com/mumit/photosearch/actions/workflows/tests.yml/badge.svg)](https://github.com/mumit/photosearch/actions/workflows/tests.yml)
 
 Search your Apple Photos library by describing what's in a picture ("kids on a red slide at sunset"),
-or find photos that look like one you pick. Everything runs on your Mac using Google's open
-[EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) model. No photos leave the machine.
+or find photos that look like one you pick. Photosearch builds and searches the index on your Mac using Google's
+[EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) model. Use `photosearch serve --local-only`
+to keep smart search on the Mac even when a Jev key is configured.
 
 ![A search, ? Why, the Galaxy growing and lit up by a search, Photo Math, the map and Then and Now](docs/photosearch.gif)
 
 - **Search** by description, in most languages, or by a sound in a video ("people singing Happy Birthday").
-- **Explore:** look-alikes, a map, a galaxy of the whole library, On this day, stories of every trip and year.
+- **Explore:** open a photo to see what happened just before or after it, browse a map or the Galaxy, or revisit a trip.
+- **[Share with family](#on-your-phone-and-ipad)** over Wi-Fi. Choose one album or saved story for guests to browse, search and love.
 - **Play:** guessing games, Photo Math, Then and Now, and old photos worth taking again.
 - **Tidy up:** near-duplicates, screenshots, receipts and IDs, sent to albums in Photos for you to look through.
 - **Ask an AI agent:** it's an MCP server, so Claude Code or another agent can search, look at each photo and make
@@ -168,9 +170,10 @@ redone ones (see [FINDINGS.md](FINDINGS.md)). For sound and later frames, use `p
 
 - Indexing is **incremental**: you can stop it (Ctrl-C) and re-run it later, and it continues where it left off.
   Run it again any time to add new photos, or leave `serve` running: it adds them by itself (see below).
-- Newest photos are indexed first. Each run also refreshes people, albums and places. Photos in Hidden or Recently
-  Deleted are removed from the index and its media cache, so they drop out of search, stories and the agent tools
-  for everyone. Saved choices are kept and appear again when you unhide or restore the photo and it is indexed again.
+- Newest photos are indexed first. Each run also refreshes people, albums and places. After a successful scan,
+  Hidden and Recently Deleted items disappear from search, stories, agent tools and cached media for everyone,
+  even if the library is now empty. If the library is unavailable, the last successful index stays accessible.
+  Saved choices reappear when a restored or unhidden photo is indexed again.
 - Each run also reads the words in new photos (signs, receipts, documents) with the Mac's own text reader, about 20
   photos a second, so a search can ask for words in quotes. The first run on an older index reads every photo once
   (about 15 minutes for 16,000). `photosearch text` does only that step.
@@ -255,7 +258,7 @@ and show as chips you can remove. On a phone, the modes move to a dock at the bo
 | **Time Machine** | Pick something that happens every year ("birthday cake", "christmas tree") and flip through the best match from each year, or follow one person (👤): their best photo each year, or just their birthdays. ▶ or space plays them in turn, slowly dissolving or as a quick **Flipbook**. |
 | **Play** | *Guess the Year*, *Guess the Place* and *Which Came First?* (two photos: tap the older one). Play alone (10 rounds, best scores kept) or add players to pass the phone around: everyone gets 5 turns and the end shows who won. **Photo Math** lives here too: start from a photo or words, then add and take away ideas, *this photo + snow − summer*. **Date Detective** asks when photos without a real date were taken, and your answer becomes their date (see [Date the undated photos](#date-the-undated-photos)). **Then and Now** shows two photos at least 4 years apart, side by side: *Same spot* (GPS within 150 m) or *Same person* (named in Photos, so it reaches back before GPS). **Judge a Test** lets you judge an experiment's blind sheets (see [Experiments](#experiments-photosearch-eval)). **Recreate This** suggests old photos worth taking again, and shows the new one beside the old (see [Recreate an old photo](#recreate-an-old-photo)). |
 | **Albums** | Smart albums: **＋ Album** on any search (words, a person, a place, dates) saves it as an album that keeps itself up to date: new photos that match as well as the ones in it join by themselves. A slider sets how strict it is. ✕ takes a photo out *and teaches the album* to find fewer like it; ☆ keeps one in for good (both nudge what the album looks for). **Copy to Photos** (on the Mac) makes or updates an album of the same name in the Photos app, adding only what's new. Kept in `data/albums/`. |
-| **Tidy up** | Under Albums: near-duplicates, as groups of bursts and copies of the same picture. Each group has a suggested keeper (the sharpest, judged from the detail in its thumbnail); tap another to keep that instead, or **Not duplicates** to stop suggesting the group. **Send the extras** adds every non-keeper to an album in Photos called *Photosearch · maybe delete*, so you can look through it and delete there. Nothing is ever deleted by Photosearch. *Near-identical* is the default; *Also similar shots* includes shots of the same moment that differ a little more. Receipts, ID cards and screenshots only count when they're practically the same pixels, so two different receipts are never paired. |
+| **Tidy up** | Under Albums: near-duplicates, as groups of bursts and copies of the same picture. Each group has a suggested keeper (the sharpest, judged from the detail in its thumbnail); tap another to keep that instead, or **Not duplicates** to stop suggesting the group. **Send the extras** adds every non-keeper to an album in Photos called *Photosearch · maybe delete*, so you can look through it and delete there. Nothing is ever deleted by Photosearch. *Near-identical* is the default; *Also similar shots* includes shots of the same moment that differ a little more. Receipts, ID cards and screenshots get an extra pixel comparison. Review the suggestions before deleting anything in Photos. Correcting a date or replacing a thumbnail refreshes the affected suggestions. |
 | **Clutter** | Also under Tidy up: photos that are probably not memories, in four kinds: *IDs and cards*, *Screenshots*, *Receipts and papers* and *Accidental shots* (floors, black frames). Tap ✕ on any that don't belong. **Send** adds a kind to its own album in Photos (*Photosearch · screenshots* and so on) to look through there. IDs are worth moving to Photos' locked Hidden album. Nothing is deleted. Screenshots are the ones Photos marks as screenshots; run `photosearch index` once to read those marks (until then, they're found by their phone-screen shape). The other kinds come from the search model, with cut-offs set by eye on a 17,000-photo library (`clutter.py` says how). |
 | **Photo frame** | `#frame`, or from Home: a slow, endless full-screen slideshow of your best photos with the time and date, for a spare iPad or TV. It keeps the screen awake. **⚙ What to show** picks everything, on this day, one person, or any search (`#frame/?person=…`, `#frame/?q=…`). **▶ Slideshow** on any search, place or open photo plays just those. |
 | **Stories** | Every trip (found automatically from where photos were taken) and every year as a slideshow of its best, most varied moments, with chapters and captions, and stories of any photos an AI agent made for you. **⤓** saves one as a single HTML file (photos included) you can send to family; **📖** makes it a photo book to print (a PDF, or `photosearch book 2025`; see below); **📅** on a year makes a calendar for the next; **✎** edits it. |
@@ -546,8 +549,8 @@ stops before publishing, search keeps using the current index and you can run th
 
 `photosearch index` refreshes edited and cropped assets under the same photo ID. It rebuilds the search vector,
 thumbnail, recognized text, and any local video moments, and clears older full-size images and face crops.
-The index watcher picks up Photos database changes while `serve` runs. Run `photosearch videos` to read updated
-video moments after the watcher refreshes their posters. An edited video needs its rendered version on this Mac.
+While `serve` runs, the watcher refreshes changed posters and reads local video moments in background batches.
+Run `photosearch videos` to process them immediately. An edited video needs its rendered version on this Mac.
 
 With *Optimize Mac Storage*, Photos keeps only a small preview of most photos on the Mac (here 60% are 256–511 px;
 the rest about 2048 px). That's plenty for the model and for the grid, but blurry full screen. So:
@@ -581,9 +584,14 @@ Settings → iCloud → Download Originals to this Mac** (this needs disk space 
 | `data/frames/` | A frame every 3 s of each video (512 px), for showing the moment a search found |
 | `data/large/` | Full-size copies (up to 2560 px) of photos shown big whose local preview was small, fetched from iCloud. Safe to delete; they come back when needed |
 | `data/albums/` | Smart albums, one JSON file each: the words and filters, the threshold, what's been pinned or taken out |
-| `data/cleanup.json`, `data/sharpness.json` | Tidy-up choices (keepers you picked, groups that aren't duplicates, what went to *maybe delete*, photos that aren't clutter, what went to each clutter album), and a cache of how sharp each thumbnail is |
+| `data/cleanup.json` | Tidy-up choices, including keepers, dismissed groups and what went to each cleanup album |
+| `data/sharpness.json` | Cached thumbnail sharpness scores for suggested keepers |
 | `data/lan.json` | With `serve --lan`: the selected collection, passcode and signed-in devices (readable only by you) |
 | `data/galaxy.json` | The Galaxy map layout (rebuilt automatically when the index grows by 10%) |
+
+After `index --rebuild`, look for `thumbs/`, `frames/`, `large/` and `sharpness.json` inside
+`data/.index-media-<id>/`. The index switches to the new media directory when validation succeeds.
+Saved choices stay in `data/`.
 
 `data/` holds previews of your photos, so treat it as private. It's in `.gitignore` and never committed. In a
 checkout, `data/` and `.env` are at its top. Installed as a package, they're in `~/Library/Application
@@ -698,8 +706,8 @@ on every request, so an edit shows on reload.
 ### Tests
 
 ```bash
-uv run pytest                 # about 30 s
-uv run pytest -m browser      # also tours every view in headless Chrome, desktop and phone size (about 5 min)
+uv run pytest                 # fast suite
+uv run pytest -m browser      # headless Chrome tours of desktop, phone and scoped family sharing
 ```
 
 They run on a made-up library built fresh for each run (`tests/library.py`): 73 photos with vectors from a fake search
@@ -708,7 +716,8 @@ receipts, different screenshots, look-alikes years apart, a chain of shots that 
 the model, iCloud or Photos: the libraries that would (osxphotos, torch, sentence-transformers) can't even be imported
 during tests, and a stand-in records what would have been added to which album. So the tests pass on a fresh clone,
 before indexing, without Photos access or the model; the first run takes ~30 s longer while UMAP compiles itself. The phone tests connect
-through this Mac's Wi-Fi address, so the server sees a device other than itself; they're skipped when offline.
+through this Mac's Wi-Fi address when they need a second device's perspective. Those cases skip when offline.
+The [CI timing comparison](FINDINGS.md#test-server-startup-on-macos) covers the full fast suite on the family-sharing branch.
 
 ### Releasing
 
@@ -776,6 +785,15 @@ Indexing speed on an M3 MacBook (16 GB) with a 17k-item library (16.2k photos, 7
 | PyTorch MPS bf16, 70 vision tokens | ~9 | ~30 min (estimated from 2,000 photos) |
 | MLX (`mlx-community/embeddinggemma-2-bf16` via mlx-vlm) | ~1.3 | no gain, dropped |
 | CPU fp32 | ~0.3 | — |
+
+**Tidy up.** On an M3 Pro, scanning 100,000 synthetic photo vectors for duplicates took **18.49 s**, down from
+36.57 s (49% less time). Peak process memory fell from 2,559 to 1,096 MiB (57% less). The fixture had no
+matching pairs, so real groups that need thumbnail checks can take longer. See the
+[17,000 and 100,000 photo benchmarks](FINDINGS.md#cold-duplicate-scans).
+
+**Finding a specific photo.** In a [small demo pilot](FINDINGS.md#known-item-search-pilot), six of eight targets
+ranked first and all eight ranked in the top ten. The reviewer saw each thumbnail before writing the query.
+Finding a photo from memory still needs a timed trial.
 
 Everything else measured, and how each setting was chosen (vision tokens, the quick index, compressed vectors, other
 languages, sound, Why, Then and Now, the search box), is in [FINDINGS.md](FINDINGS.md).
