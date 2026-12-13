@@ -1,21 +1,23 @@
 """The index: photos with their vectors and what Photos knows about them, in data/index.sqlite."""
-import contextlib, json, sqlite3, threading
+import contextlib, hashlib, json, re, sqlite3, threading
 from pathlib import Path
 
 import numpy as np
 
 from . import config
-from .config import DATA, DB, DIM, LIBRARY, THUMBS
+from .config import DATA, DB, DIM, LIBRARY
 
 
-def db():
-    DATA.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(DB, check_same_thread=False)
+def db(path=None):
+    path = Path(path or DB)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(path, check_same_thread=False)
     con.execute("pragma journal_mode=wal")  # lets `serve` read while `index` writes
     con.execute("""create table if not exists photos(
         uuid text primary key, date text, kind text, title text, place text,
         persons text, albums text, labels text, src text, vec blob)""")
-    additions = dict(lat="real", lon="real", geo="text", flags="text", faces="text", quick="integer")
+    additions = dict(lat="real", lon="real", geo="text", flags="text", faces="text", quick="integer",
+                     source_path="text", revision="text")
     if additions.keys() - photo_columns(con):
         # Thumbnail requests can arrive together on the first open of an older index.
         with con:
@@ -45,15 +47,39 @@ def db():
     return con
 
 
+MEDIA_PREFIX = ".index-media-"
+
+
+def media_root(con):
+    """The media directory published by this index, or the data folder for an older index."""
+    row = con.execute("select value from meta where key='media_generation'").fetchone()
+    if not row:
+        return DATA
+    name = row[0]
+    if not re.fullmatch(re.escape(MEDIA_PREFIX) + r"[0-9a-f]{32}", name):
+        raise ValueError("invalid media generation in index")
+    return DATA / name
+
+
 def photo_columns(con):
     return {r[1] for r in con.execute("pragma table_info(photos)")}
+
+
+def video_counts(con):
+    total, read, failed = con.execute("""
+        select count(*), count(case when d.uuid is not null and d.error is null then 1 end), count(d.error)
+        from photos p left join videos_done d using (uuid)
+        where p.kind='video'
+    """).fetchone()
+    return dict(total=total, read=read, pending=total-read, failed=failed)
 
 
 def coverage(con):
     """How much of the library search can find so far, and what each gap needs: what an agent or `photosearch status`
     can tell the user. Only the gaps are listed under "gaps", each with the command that fills it."""
     one = lambda sql: con.execute(sql).fetchone()[0]
-    photos, videos = (one(f"select count(*) from photos where kind='{k}'") for k in ("photo", "video"))
+    photos = one("select count(*) from photos where kind='photo'")
+    video = video_counts(con)
     gaps, lib = [], library_uuids()
     if lib is not None:  # what's in Photos that `index` hasn't seen yet, and what's left of photos deleted there
         have, tried = ({u for (u,) in con.execute(f"select uuid from {t}")} for t in ("photos", "skipped"))
@@ -68,15 +94,17 @@ def coverage(con):
                          "iCloud needs Photos to download it (turn off Optimize Mac Storage, or open the photo in Photos)"))
     if n := one("select count(*) from photos where quick"):
         gaps.append(dict(gap="quick first vectors, slightly less exact", n=n, fix="`photosearch index` redoes them"))
-    read, failed = (one(f"select count(*) from videos_done join photos using(uuid) where error is {x} null") for x in ("", "not"))
-    if videos - read:
-        gaps.append(dict(gap="videos not searchable by sound or later frames yet", n=videos - read, failed=failed,
-                         fix="`photosearch videos --icloud`; ones on the Mac are read by `photosearch index`"))
+    if video["pending"]:
+        from .videos import ffmpeg_available
+        fix = "install ffmpeg (`brew install ffmpeg`), then " if not ffmpeg_available() else ""
+        fix += "run `photosearch videos` for videos on this Mac or `photosearch videos --icloud` for the rest"
+        gaps.append(dict(gap="videos not searchable by sound or later frames yet", n=video["pending"],
+                         failed=video["failed"], fix=fix))
     if n := one("select count(*) from photos where kind='photo' and uuid not in (select uuid from texts)"):
         gaps.append(dict(gap='words in photos not read yet (searches in "quotes")', n=n, fix="`photosearch text`"))
     if n := one("select count(*) from photos where faces is null"):
         gaps.append(dict(gap="face positions not read (portraits crop around faces)", n=n, fix="`photosearch index`"))
-    return dict(photos=photos, videos=videos, gaps=gaps)
+    return dict(photos=photos, videos=video["total"], gaps=gaps)
 
 
 # Timestamps shared by 50+ photos aren't real dates: scans, or a camera whose clock was reset (here 1,042 photos
@@ -133,7 +161,8 @@ def library_stamp(library):
         return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
     main = changed(path.stat())  # must exist, even if there is a WAL
     try:
-        wal = changed(path.with_name(path.name + "-wal").stat())
+        wal_stat = path.with_name(path.name + "-wal").stat()
+        wal = changed(wal_stat) if wal_stat.st_size else None  # SQLite can create an empty WAL on first read
     except FileNotFoundError:
         wal = None
     return path, main, wal
@@ -153,6 +182,17 @@ def scan_library(library, stamp=None):
 
 
 _lib = (None, None)  # (last successful scan's stamp, visible UUIDs)
+
+
+def stamp_key(stamp):
+    return hashlib.sha256(repr(stamp).encode()).hexdigest()
+
+
+def library_changed(con):
+    """A successful scan has observed a different source, even if the UUIDs are unchanged."""
+    row = con.execute("select value from meta where key='library_scan'").fetchone()
+    stamp = _lib[0]
+    return stamp is not None and (row is None or row[0] != stamp_key(stamp))
 
 
 def library_uuids():
@@ -176,7 +216,7 @@ def register(con):
     """Note this index in config.REGISTRY: its data folder, library and size. Every copy on this Mac reads it."""
     from datetime import date
     from .shared import updating
-    lib, n = index_library(), con.execute("select count(*) from photos").fetchone()[0]
+    lib, n = index_library(con), con.execute("select count(*) from photos").fetchone()[0]
     if lib:
         with updating(config.REGISTRY) as known:
             known[str(DATA.resolve())] = dict(library=lib, items=n, at=date.today().isoformat())
@@ -235,23 +275,25 @@ def indexed_ids(con, uuids):
 
 _ar = {}
 
-def aspect(uuid):
+def aspect(uuid, thumbs):
     """Width / height of the thumbnail (it keeps the photo's shape), so the page can lay out rows before images load."""
-    if uuid not in _ar:
+    path = thumbs / f"{uuid}.jpg"
+    if path not in _ar:
         try:
             from PIL import Image
-            w, h = Image.open(THUMBS / f"{uuid}.jpg").size  # reads the header only
-            _ar[uuid] = round(w / h, 3)
+            w, h = Image.open(path).size  # reads the header only
+            _ar[path] = round(w / h, 3)
         except Exception:
             return 1.0
-    return _ar[uuid]
+    return _ar[path]
 
 
 def photo_info(con, uuids):
     rows = con.execute(f"select uuid, date, kind, place, persons, lat, lon, not ({DATED}), "
                        f"(select precision from redated r where r.uuid = photos.uuid) from photos where uuid in ({','.join('?' * len(uuids))})", list(uuids))
+    thumbs = media_root(con) / "thumbs"
     return {r[0]: dict(uuid=r[0], date=r[1][:10], kind=r[2], place=r[3], persons=json.loads(r[4]), lat=r[5], lon=r[6],
-                       ar=aspect(r[0]), **({"undated": True} if r[7] else {}),
+                       ar=aspect(r[0], thumbs), **({"undated": True} if r[7] else {}),
                        **({"approx": r[8]} if r[8] in ("month", "year") else {})) for r in rows}
 
 

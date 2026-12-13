@@ -14,7 +14,7 @@ from typing import Literal, TypedDict
 from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.types import ToolAnnotations
 
-from . import config, evals, explore, images, photos_app, search, store, stories, watch
+from . import config, evals, explore, images, photos_app, search, startup, store, stories, watch
 
 mcp = MCPServer("photosearch", instructions="""\
 Search the user's Apple Photos library by what's in the pictures.
@@ -103,15 +103,17 @@ def library_overview() -> dict:
     Use the exact names from here in search filters. "coverage" lists what search can't find yet (photos new
     since the last index or not indexed, videos not read, words not read), with the command that fixes each: mention it when a search comes up short.
     "indexing" says how far indexing has got: a stage of "starting", "first" or "partial" means the first index is
-    still being built, newest photos first, so tell the user results cover only the photos indexed so far."""
+    still being built, newest photos first, so tell the user results cover only the photos indexed so far.
+    "startup" is the web server's search-model readiness. If it failed, the user can choose Retry on the Mac's page.
+    "indexing.video" tracks how many indexed videos have sound and later frames ready, and if ffmpeg is missing."""
     rows = con.execute("select kind, substr(date,1,10), persons, place from photos").fetchall()
     people = Counter(p for r in rows for p in json.loads(r[2]))
     places = Counter(r[3] for r in rows if r[3])
     dates = sorted(r[1] for r in rows)
     return dict(indexed=len(rows), kinds=Counter(r[0] for r in rows), first=dates[0] if dates else None,
                 last=dates[-1] if dates else None, people=dict(people.most_common()), places=dict(places.most_common(40)),
-                coverage=store.coverage(con)["gaps"], data_folder=str(config.DATA),
-                indexing={k: v for k, v in watch.progress(con).items() if k in ("stage", "job", "photos", "library", "error")})
+                coverage=store.coverage(con)["gaps"], data_folder=str(config.DATA), startup=startup.current(),
+                indexing={k: v for k, v in watch.progress(con).items() if k in ("stage", "job", "photos", "library", "error", "video")})
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))

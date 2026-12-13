@@ -21,9 +21,8 @@ from collections import Counter
 import numpy as np
 
 from . import embed
-from .config import LARGE
 from .images import open_image
-from .store import vectors
+from .store import media_root, vectors
 
 BASE = ["a photo", "a picture of something", "people", "a room", "outdoors", "an object", "a scene", "a background"]
 IMAGE_TOKEN = 258880
@@ -36,12 +35,12 @@ FOCUS = 0.77  # below this, the match is the whole scene: 0.64-0.74 for a trampo
 def tokens(im):
     """(T, W, H): the photo's square vectors in rows, top left first, on a W x H grid."""
     import torch
-    m = embed.model(); tr = m[0]
-    f = tr.tokenize([im])
-    ids, pos = f["input_ids"][0].numpy(), f["image_position_ids"][0].numpy()
-    W, H = int(pos[:, 0].max() + 1) // 3, int(pos[:, 1].max() + 1) // 3
-    f = {k: (v.to(m.device) if hasattr(v, "to") else v) for k, v in f.items()}
-    with embed._model_lock, torch.no_grad():
+    with embed.encoding() as m, torch.no_grad():
+        tr = m[0]
+        f = tr.tokenize([im])
+        ids, pos = f["input_ids"][0].numpy(), f["image_position_ids"][0].numpy()
+        W, H = int(pos[:, 0].max() + 1) // 3, int(pos[:, 1].max() + 1) // 3
+        f = {k: (v.to(m.device) if hasattr(v, "to") else v) for k, v in f.items()}
         T = tr(f)["token_embeddings"][0].float().cpu().numpy()
     T = T[ids == IMAGE_TOKEN]
     if len(T) != W * H:
@@ -97,7 +96,7 @@ def source(con, uuid):
         raise LookupError(uuid)
     if row[1] != "photo":
         raise LookupError("only photos can be explained")
-    big = LARGE / f"{uuid}.jpg"
+    big = media_root(con) / "large" / f"{uuid}.jpg"
     return open_image(big if big.exists() else row[0])
 
 

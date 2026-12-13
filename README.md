@@ -147,7 +147,10 @@ PHOTOSEARCH_DATA=~/photosearch-scans uv run photosearch index --library ~/Pictur
 Dates and time zones come from each file's EXIF (a video's from its own tags), places from its GPS, named on the
 Mac from GeoNames' list of towns (downloaded once, 11 MB; [CC BY](https://www.geonames.org)), albums from the
 folder a photo is in, and what's in it from Apple's Vision. RAW files are read through Apple's ImageIO. Moving or
-renaming a file keeps it in the index. People's names aren't in a folder, so the people features stay empty (and
+renaming a file keeps its ID, and byte-for-byte copies count once. After upgrading an older folder index,
+the first scan reads each entire file once. If two different files shared an old ID, Photosearch keeps that ID
+only when it can identify which file was indexed. Saved choices for an ambiguous ID stay in the data folder.
+People's names aren't in a folder, so the people features stay empty (and
 Recreate This is hidden). Where the page would send photos to an album in Photos (Copy to Photos, Tidy up, an agent's
 `make_album`), it makes a folder of links in `~/Pictures/Photosearch albums` instead, and **Open in Photos** shows the
 file in Finder. Nothing in the photo folder is changed.
@@ -161,7 +164,7 @@ uv run photosearch index --quick
 
 The next plain `photosearch index` redoes those photos at full quality, newest first, and you can stop and restart it
 like any other run. Search keeps working throughout: photos still waiting are adjusted so they don't crowd out the
-redone ones (see [FINDINGS.md](FINDINGS.md)). Videos' sound and frames wait for the plain run.
+redone ones (see [FINDINGS.md](FINDINGS.md)). For sound and later frames, use `photosearch videos` or leave `serve` running.
 
 - Indexing is **incremental**: you can stop it (Ctrl-C) and re-run it later, and it continues where it left off.
   Run it again any time to add new photos, or leave `serve` running: it adds them by itself (see below).
@@ -183,8 +186,7 @@ redone ones (see [FINDINGS.md](FINDINGS.md)). Videos' sound and frames wait for 
 uv run photosearch index --vision-tokens 70
 ```
 
-Use one setting for the whole index (it's recorded, and `index` refuses to mix). To switch, delete the `data/` folder
-and re-index.
+Use one setting for the whole index. To switch, run `photosearch index --rebuild --vision-tokens N` with the new value.
 
 ### Videos: what's heard in them, and later moments
 
@@ -193,8 +195,10 @@ every 3 seconds. Then "people singing Happy Birthday" or "a crowd cheering" find
 can find something that happens halfway through. A video found this way shows that moment and says when, such as
 **🔊 heard at 0:10** or **▶ at 0:42**. Hover over a video to flip through its frames.
 
-`index` reads new videos that are already on this Mac. With "Optimize Mac Storage", most videos live only in iCloud,
-and those wait for `--icloud`:
+`index` reads new videos that are already on this Mac. While `serve` is running, it reads local videos in small
+batches in a low-priority process after the photo index is current. Completed videos stay searchable if you stop
+`serve`. The page, `photosearch status` and MCP report coverage. With "Optimize Mac Storage", videos whose source
+is available only in iCloud need an explicit command:
 
 ```bash
 uv run photosearch videos --icloud    # download the videos only in iCloud, and read them
@@ -216,10 +220,13 @@ This doesn't need an AI agent. From the `photosearch` folder, in any terminal:
 uv run photosearch serve
 ```
 
-Open **http://localhost:8765**. It works while `index` is still running, and picks up new photos as they're added.
+Open **http://localhost:8765**. The page opens while the search model loads or downloads (about 1.5 GB on the first
+run), then shows when it is preparing search labels. If startup fails, the page says which step failed and offers
+**Retry** on the Mac running Photosearch. `photosearch status` and the agent's `library_overview` report the same
+startup state. Search works while `index` is still running, and picks up new photos as they're added.
 
 **No index yet?** You can skip `photosearch index` and start with `serve`: with nothing indexed, it starts the first
-index itself, at once, quick (`--quick`) and newest first. The page says how far it has got ("1,200 of 17,000 photos
+index itself once the model is ready, quick (`--quick`) and newest first. The page says how far it has got ("1,200 of 17,000 photos
 so far"), searches work on the photos read so far, and the page fills in when it's done. If it can't read Photos, the
 page says so (usually Full Disk Access, step 4 above). A first index that stops part way (the model's download failed,
 say, or `serve` was stopped) is carried on, still quick, the next time `serve` runs.
@@ -228,9 +235,9 @@ While it runs, it checks for additions and removals a minute after it starts, th
 index gets its first visibility check at startup. If a scan cannot finish, the last successful index stays available
 and the next check tries again. For an older index whose source cannot be determined, run
 `photosearch index --library PATH` with its original library. The details go to `data/index.log`. Once the index is
-current, photos from a `--quick` index are redone at full quality. New and restored videos' sound and frames wait
-for a plain `photosearch index` or `photosearch videos`. `serve --no-index` turns off these checks. The indexing
-process stops when `serve` stops.
+current, photos from a `--quick` index are redone at full quality. Local videos' sound and frames are read in
+the background as well, with logs in `data/videos.log`. `serve --no-index` turns off both kinds of indexing.
+Indexing processes stop when `serve` stops.
 Stop the server with Ctrl-C; it runs only while that terminal window is open.
 
 One search box at the top works everywhere (press **/** or **⌘K** to jump to it). As you type, it suggests the
@@ -281,11 +288,19 @@ things (on 40 searches, 198 of 200 answers right against the rules' 196; see
 [FINDINGS.md](FINDINGS.md#smart-search-without-jev-keyword-rules-and-laya)). With a key it also checks the first 40
 photos: each is described in words (when it was taken, Photos' labels, what the model sees, how many named people,
 how bright and colourful it is) and Jev says which look right, which nudges their order. That helps most with how a
-photo looks ("black and white", "a storm"), adds about a third of a second, and says "✨ checked" by the results (see
-[FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev)). Jev gets your words, with names replaced by
-"someone", and those descriptions: never a photo, a name, a place or words read from a photo. If Jev can't answer,
-the rules read the box. Untick ✨ in the filters to turn it all off. Put the key in a `.env` file next to `data/` (at
-the top of the checkout, where it's git-ignored).
+photo looks ("black and white", "a storm"), adds about a third of a second, and says "✨ checked by Jev" by the results (see
+[FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev)). TypeSafe receives the query in both steps, with
+indexed names and unambiguous first names replaced by "someone". Other words you type, including place names,
+unrecognized names and quoted text, can still be sent. The result descriptions include the month and time of day,
+Photos labels, model labels, the count of named people, image properties and flags. Photo files, stored location
+fields, stored names and text extracted by OCR are omitted from the descriptions.
+
+The filters show which provider is selected. Tick **Local only** to keep keyword filters on the Mac and skip Jev's
+result check, even with a key. The choice is saved in that browser. Use `photosearch serve --local-only` for every
+browser on that server, or set `PHOTOSEARCH_LOCAL_ONLY=1` in the process environment to disable both Jev stages
+including Jev-specific CLI evaluations. Ordinary CLI and MCP searches already run locally. If Jev can't answer, the
+rules still read the box. Untick ✨ to turn smart search off. Put the optional key in a `.env` file next to `data/`
+(at the top of the checkout, where it's git-ignored) or in the environment.
 
 ```
 TYPESAFE_API_KEY=...
@@ -523,6 +538,17 @@ matched.
 
 ### Photo quality
 
+To rebuild the index or change its vision-token settings, run `photosearch index --rebuild`, with
+`--vision-tokens N` if needed. The app keeps serving from the current index while it builds and checks the
+replacement. Saved dates, stories, picks, and album and cleanup choices stay in the data folder. The rebuild
+needs space for the replacement alongside the current index and access to the media already indexed. If it
+stops before publishing, search keeps using the current index and you can run the command again.
+
+`photosearch index` refreshes edited and cropped assets under the same photo ID. It rebuilds the search vector,
+thumbnail, recognized text, and any local video moments, and clears older full-size images and face crops.
+The index watcher picks up Photos database changes while `serve` runs. Run `photosearch videos` to read updated
+video moments after the watcher refreshes their posters. An edited video needs its rendered version on this Mac.
+
 With *Optimize Mac Storage*, Photos keeps only a small preview of most photos on the Mac (here 60% are 256–511 px;
 the rest about 2048 px). That's plenty for the model and for the grid, but blurry full screen. So:
 
@@ -549,7 +575,7 @@ Settings → iCloud → Download Originals to this Mac** (this needs disk space 
 | `ROADMAP.md` | What to build next, in order |
 | `FINDINGS.md` | What the experiments found, and how each setting was chosen |
 | `data/reviews/` | Saved story picks and captions, one JSON file per year (`2025.json`) or trip (`trip-2024-05-02.json`) |
-| `.env` | Optional `TYPESAFE_API_KEY`, so Jev reads ✨ smart search and checks the first results (git-ignored) |
+| `.env` | Optional `TYPESAFE_API_KEY` for the two smart search stages (git-ignored). Set `PHOTOSEARCH_LOCAL_ONLY=1` in the process environment to disable Jev with a key present. |
 | `data/index.sqlite` | One row per photo: date, place, GPS, people, albums, Apple's labels, and its 768-number vector. Also the dates you gave photos without a real one (table `redated`, with the date Photos has), and a vector for each video's frames and pieces of sound (table `clips`) |
 | `data/thumbs/` | Small JPEG previews for the web page (512 px) |
 | `data/frames/` | A frame every 3 s of each video (512 px), for showing the moment a search found |
@@ -565,7 +591,9 @@ Support/photosearch/` instead, so an upgrade never touches them. `PHOTOSEARCH_DA
 `photosearch status` says which data folder it's using. Each copy on this Mac notes its index in
 `~/Library/Application Support/photosearch/indexes.json`, so if you have a checkout and an installed copy, a first
 `index` in one says where the other's index of the same library already is, instead of spending hours starting
-over (`--here` starts over anyway).
+over (`--here` starts over anyway). Registry writes lock beside that file. Album adds and **Open in Photos** share an
+automation lock in `~/Library/Application Support/photosearch/locks/`, and iCloud photo and video fetches share a
+PhotoKit lock there. Copies with separate data folders wait for the same macOS user resources.
 
 To remove everything, with the package:
 
@@ -602,7 +630,7 @@ package cache, but it affects all uv projects on the Mac.
 | Opened photos stay blurry | The full-size fetch failed: offline, iCloud slow, or Photos access not allowed for your terminal (**System Settings → Privacy & Security → Photos**). Try `uv run photosearch fetch <uuid>` to see the error. |
 | Clicking a photo doesn't open Photos | Allow it in **System Settings → Privacy & Security → Automation**. |
 | `Could not get path to photo library database` | osxphotos couldn't work out the system library. It falls back to `~/Pictures/Photos Library.photoslibrary`; for another location pass `--library`. |
-| `index was built with vision_tokens=…` | The index remembers its settings so vectors don't get mixed. Use the same `--vision-tokens`, or delete `data/` and re-index. |
+| `index was built with vision_tokens=…` | The index remembers its settings so vectors don't get mixed. Use the same `--vision-tokens`, or run `photosearch index --rebuild --vision-tokens N` with the new value. |
 
 Don't switch the model to float16: it produces broken vectors (NaNs). The code uses bfloat16 on the GPU, which is safe.
 

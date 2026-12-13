@@ -5,9 +5,9 @@ from pathlib import Path
 
 import numpy as np
 
-from . import embed, evals, folders, photos_app, smartbox, watch
-from .config import DATA, LIBRARY, ROOT, THUMBS, WEB
-from .store import ThreadCon, index_library, indexed, photo_info, photos_db
+from . import embed, evals, folders, photos_app, smartbox, startup, watch
+from .config import DATA, LIBRARY, ROOT, WEB
+from .store import ThreadCon, index_library, indexed, media_root, photo_info, photos_db
 from .images import photo_jpeg
 from .search import SEASONS, best_of, search, similar
 from .checks import CHECK_N, check
@@ -23,11 +23,12 @@ from .dates import next_group, set_date, undo as undo_dates
 from .thennow import then_and_now
 from .picks import loved_by, pick, picks
 from .recreate import ideas as recreate_ideas, post as recreate_post, recreations
-from .videos import FRAMES, frame_list
+from .videos import frame_list
 from .why import explain, vocab
 from .photos_app import Fetcher
 from .lan import LOGIN, LanAccess
 from .family import FamilyShare
+from .shared import user_held
 
 VIDEO_FRAME = re.compile(r"[0-9A-F-]{36}/\d{1,6}\.jpg")  # a frame kept by `photosearch videos`
 UUID_ISH = re.compile(r"[0-9A-F-]{36}")
@@ -92,13 +93,15 @@ class Checked(list):
 
 
 def cmd_serve(a):
-    httpd = make_server(a)
-    if not a.demo and not getattr(a, "no_index", False):  # new photos join searches by themselves (watch.py)
-        watch.start(lambda m: print(f"new photos: {m}", flush=True))
-    httpd.serve_forever()
+    def start_index():
+        if not a.demo and not getattr(a, "no_index", False):
+            watch.start(lambda m: print(f"new photos: {m}", flush=True))
+
+    with make_server(a, on_ready=start_index, publish=True) as httpd:
+        httpd.serve_forever()
 
 
-def make_server(a):
+def make_server(a, *, on_ready=None, publish=False):
     """The web server for `serve`'s arguments, listening but not yet answering (serve_forever does)."""
     from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
     from urllib.parse import urlparse, parse_qs
@@ -109,11 +112,13 @@ def make_server(a):
         raise LookupError("select one collection to share with --lan")
     scope = scopes[0] if scopes else None
     con = ThreadCon()
-    embed.model()  # warm up before first request
-    vocab(con)  # Photos' labels for the Why? panel: read by the model once (~30 s), then kept in the index
+    warmup = startup.Warmup(lambda: embed.model(), lambda: vocab(con), on_ready, publish)
     fetcher = Fetcher(con)
 
     split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()]
+
+    def local_search(q):
+        return getattr(a, "local_only", False) or q.get("local_only") == "1"
 
     def api_search(q):
         f = dict(person=split(q.get("person")), after=q.get("after"), before=q.get("before"), kind=q.get("kind"),
@@ -123,10 +128,13 @@ def make_server(a):
             return similar(con, q["like"], k, **f)
         if not q.get("q"):  # just filters, e.g. a person picked from the suggestions
             return best_of(con, k, **f)
-        res = search(con, q["q"], max(k, CHECK_N) if q.get("check") else k, split(q.get("exclude")), **f)
-        if q.get("check"):  # ✨ on: Jev checks the first photos (checks.py)
-            res, done = check(con, q["q"], res)
-            return Checked(res[:k], checked=done)
+        use_jev = q.get("check") and smartbox.jev_enabled(local_search(q))
+        res = search(con, q["q"], max(k, CHECK_N) if use_jev else k, split(q.get("exclude")), **f)
+        if q.get("check"):
+            if use_jev:
+                res, done = check(con, q["q"], res, local=local_search(q))
+                return Checked(res[:k], checked=done)
+            return Checked(res, checked=False)
         return res
 
     def api_eval_sheet(q):  # a blind sheet to judge (Play → Judge a test), with what the tiles need to lay out
@@ -136,11 +144,13 @@ def make_server(a):
             sh["x"], sh["y"] = ([info.get(u, dict(gone=True)) for u in sh[r]] for r in ("x", "y"))  # numbers stay put
         return sh
 
-    def api_parse(q):  # the smart search box: Jev reads it with a key, keyword rules without (smartbox.py)
-        if not q.get("q"):
-            return dict(enabled=True, jev=bool(smartbox.jev_key()))
-        filters, by = parse_query(con, q["q"])
-        return dict(enabled=True, jev=bool(smartbox.jev_key()), filters=filters, by=by)
+    def api_parse(q):
+        local = local_search(q)
+        info = dict(enabled=True, jev=smartbox.jev_enabled(local))
+        if q.get("q"):
+            filters, by = parse_query(con, q["q"], local=local)
+            info.update(filters=filters, by=by)
+        return info
 
     def api_open(q):  # reveal in Photos via AppleScript, or a folder's file in Finder (on this Mac's screen, so only for this Mac)
         import subprocess
@@ -151,7 +161,8 @@ def make_server(a):
             if p := photos_db().get_photo(uuid):
                 subprocess.run(["open", "-R", p.path])
             return {}
-        subprocess.run(["osascript", "-e", f'tell application "Photos" to spotlight media item id "{uuid}"'])
+        with user_held("photos-app"):
+            subprocess.run(["osascript", "-e", f'tell application "Photos" to spotlight media item id "{uuid}"'])
         return {}
 
     def api_info(q):
@@ -189,6 +200,15 @@ def make_server(a):
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *x): pass
+
+        def handle_one_request(self):
+            token = startup.REQUEST.set(warmup)
+            try:
+                super().handle_one_request()
+            except startup.Unavailable as ex:
+                self.send(json.dumps(dict(error=str(ex), startup=warmup.status())).encode(), "application/json", 503)
+            finally:
+                startup.REQUEST.reset(token)
 
         def send(self, body, ctype, code=200):
             self.send_response(code); self.send_header("content-type", ctype)
@@ -228,7 +248,7 @@ def make_server(a):
                 if len(parts) == 3 and parts[1] in ("thumb", "photo") and parts[2].endswith(".jpg"):
                     uuid = parts[2][:-4]
                     share.require_member(con, uuid)
-                    data = (THUMBS / parts[2]).read_bytes() if parts[1] == "thumb" else photo_jpeg(con, uuid, px=1280)
+                    data = (media_root(con) / "thumbs" / parts[2]).read_bytes() if parts[1] == "thumb" else photo_jpeg(con, uuid, px=1280)
                     return self.send(data, "image/jpeg")
             except (LookupError, OSError):
                 return self.send(b'{"error":"no longer shared"}', "application/json", 404)
@@ -272,17 +292,19 @@ def make_server(a):
             if u.path == "/":
                 # re-read, so edits show on reload; tell the page whether it's on this Mac, and (only then) how phones get in
                 server = dict(local=self.local(), lan=lan and self.local() and dict(url=lan.url, code=lan.st["passcode"]),
-                              demo=bool(demo), folder=folders.in_use())
+                              demo=bool(demo), folder=folders.in_use(), startup=warmup.status())
                 if share:
                     server["lan"]["share"] = dict(kind=share.kind, id=share.id)
                 page = (WEB / "index.html").read_text().replace("/*SERVER*/{}", json.dumps(server).replace("</", "<\\/"), 1)
                 return self.send(page.encode(), "text/html; charset=utf-8")
+            if u.path == "/api/startup":
+                return self.send(json.dumps(dict(results=warmup.status())).encode(), "application/json")
             if u.path in STATIC:
                 return self.send((WEB / u.path.lstrip("/")).read_bytes(), STATIC[u.path])
             name = Path(u.path).name
             try:
                 if u.path.startswith("/thumb/"):
-                    f = THUMBS / name
+                    f = media_root(con) / "thumbs" / name
                     uuid = name.removesuffix(".jpg")
                     if name != f"{uuid}.jpg" or not indexed(con, uuid):
                         raise LookupError(uuid)
@@ -291,11 +313,11 @@ def make_server(a):
                     parts = u.path.split("/")
                     if len(parts) != 4 or not VIDEO_FRAME.fullmatch(parts[2] + "/" + parts[3]) or not indexed(con, parts[2]):
                         raise LookupError(name)
-                    return self.send((FRAMES / parts[2] / parts[3]).read_bytes(), "image/jpeg")
+                    return self.send((media_root(con) / "frames" / parts[2] / parts[3]).read_bytes(), "image/jpeg")
                 if u.path.startswith("/photo/"):
                     return self.send(photo_jpeg(con, name.removesuffix(".jpg")), "image/jpeg")
                 if u.path.startswith("/face/"):  # /face/UUID.jpg?who=Name: around their face, else the thumbnail
-                    uuid, f = name.removesuffix(".jpg"), THUMBS / name
+                    uuid, f = name.removesuffix(".jpg"), media_root(con) / "thumbs" / name
                     if not UUID_ISH.fullmatch(uuid) or name != f"{uuid}.jpg" or not indexed(con, uuid):
                         raise LookupError(uuid)
                     return self.send(face(con, uuid, q.get("who", "")) or f.read_bytes(), "image/jpeg")
@@ -378,6 +400,11 @@ def make_server(a):
                 return
             if share and not self.local():
                 return self.guest_post(path, raw)
+            if path == "/api/startup":
+                if not self.local():
+                    return self.send(json.dumps(dict(error="Search can only be restarted on the Mac.")).encode(),
+                                     "application/json", 403)
+                return self.send(json.dumps(dict(results=warmup.start(retry=True))).encode(), "application/json")
             writes = {"/api/album": lambda b: save_album(con, b), "/api/album_preview": lambda b: album_preview(con, b), "/api/album_delete": lambda b: delete_album(str(b.get("id", ""))),
                       "/api/album_photos": lambda b: album_to_photos(con, str(b.get("id", ""))),
                       "/api/dupes": lambda b: dupes_choose(con, b),
@@ -425,6 +452,10 @@ def make_server(a):
         # connections, the rest were reset: a photo or a whole script would go missing.
         request_queue_size = 128
         daemon_threads = True
+
+        def serve_forever(self, poll_interval=0.5):
+            warmup.start()
+            super().serve_forever(poll_interval)
 
         def server_close(self):
             super().server_close()

@@ -38,8 +38,8 @@ class Machine:
 def machines():
     """Every machine, from the modules that move them (imported here, as they import Machine from this module). The
     page's game has its own, in play.js (GAME)."""
-    from . import photos_app, recreate, stories, watch
-    return [watch.INDEX_JOB, watch.STAGE, photos_app.FETCH, recreate.RECREATE, stories.AUTHOR]
+    from . import photos_app, recreate, startup, stories, watch
+    return [startup.STARTUP, watch.INDEX_JOB, watch.STAGE, photos_app.FETCH, recreate.RECREATE, stories.AUTHOR]
 
 
 def cmd_states(a):  # noqa: ARG001

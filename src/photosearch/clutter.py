@@ -19,7 +19,7 @@ from . import embed, photos_app
 from .dupes import CLEANUP, cleanup_state
 from .search import INTERESTING
 from .shared import updating
-from .store import aspect, photo_info, vectors
+from .store import aspect, media_root, photo_info, vectors
 
 KINDS = {  # in order: a photo that fits two kinds is the first (an ID's screenshot is an ID)
     "ids": dict(name="IDs and cards", few="IDs and cards", album="Photosearch · IDs and cards", cut=0.06,
@@ -51,7 +51,8 @@ def found(con):
             if flagged:
                 hit = np.array(["screenshot" in json.loads(rows[u][1] or "[]") for u in uuids], bool)
             else:
-                hit = np.array([SCREEN_SHAPE[0] <= aspect(u) <= SCREEN_SHAPE[1] for u in uuids], bool)
+                thumbs = media_root(con) / "thumbs"
+                hit = np.array([SCREEN_SHAPE[0] <= aspect(u, thumbs) <= SCREEN_SHAPE[1] for u in uuids], bool)
             score = hit.astype(np.float32)
         else:
             score = (M @ np.stack([embed.embed_query(t) for t in k["words"]]).T).max(1) - base

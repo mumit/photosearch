@@ -1,5 +1,6 @@
 """Videos found by what's heard in them and by their later frames (`photosearch videos`), with the moment shown."""
 import shutil, subprocess
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -79,7 +80,6 @@ def test_a_video_file_becomes_frames_and_sound(con, lib, monkeypatch, tmp_path):
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 def test_index_reads_new_videos_on_this_mac_and_leaves_icloud_ones(con, lib, monkeypatch, tmp_path):
-    from types import SimpleNamespace
     f = tmp_path / "v.mp4"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=d=4:s=320x240:r=10", "-f", "lavfi", "-i",
                     "sine=f=440:d=4", "-shortest", "-c:v", "mpeg4", "-c:a", "aac", str(f)], check=True)
@@ -115,3 +115,37 @@ def test_a_crashed_download_loses_only_the_video_it_was_on(monkeypatch):
     got = list(videos.downloads(["A", "B", "C", "D"], "/tmp/x"))
     assert [(u, f is not None) for u, f, _ in got] == [("A", True), ("B", False), ("C", True), ("D", True)]
     assert "stopped" in got[1][2] and runs == [["A", "B", "C"], ["C", "D"]]  # B crashed it; C goes to a new process
+
+
+def test_background_videos_resume_and_only_read_local_visible_edits(con, lib, monkeypatch, tmp_path):
+    from photosearch.store import video_counts
+
+    newest, hidden, need_edit, edited, original = (lib[n] for n in ("dog0", "beach0", "cake0", "video", "beach1"))
+    for day, u in enumerate((original, edited, need_edit, hidden, newest), 1):
+        con.execute("update photos set kind='video', date=? where uuid=?", (f"2026-01-0{day}", u))
+    con.commit()
+    raw, cut = (tmp_path / n for n in ("original.mov", "edited.mov"))
+    raw.touch(); cut.touch()
+    def asset(path=None, hidden=False, adjusted=False, path_edited=None):
+        return SimpleNamespace(path=path, hidden=hidden, intrash=False, hasadjustments=adjusted, path_edited=path_edited)
+    assets = {newest: asset(), hidden: asset(raw, hidden=True), need_edit: asset(raw, adjusted=True),
+              edited: asset(raw, adjusted=True, path_edited=cut), original: asset(raw)}
+    pdb = SimpleNamespace(get_photo=assets.get)
+    reads = []
+
+    def read(con, uuid, path):
+        if uuid == original and len(reads) == 1:
+            raise KeyboardInterrupt
+        reads.append((uuid, path))
+        return 3, 1
+
+    monkeypatch.setattr(videos, "ffmpeg_available", lambda: True)
+    monkeypatch.setattr(videos, "embed_video", read)
+    monkeypatch.setattr(videos, "downloads", lambda *_: pytest.fail("a background job tried iCloud"))
+    with pytest.raises(KeyboardInterrupt):
+        videos.embed_videos(con, pdb, icloud=True, limit=2, background=True)
+    assert reads == [(edited, cut)] and video_counts(con)["read"] == 1
+    reads.clear()
+    videos.embed_videos(con, pdb, icloud=True, limit=1, background=True)
+    assert reads == [(original, raw)]
+    assert video_counts(con) == dict(total=5, read=2, pending=3, failed=0)

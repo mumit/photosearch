@@ -17,10 +17,9 @@ import calendar, io
 from datetime import date
 from pathlib import Path
 
-from .config import LARGE
 from .images import open_image
 from .places import short_place
-from .store import DATED, aspect, photo_info, vectors
+from .store import DATED, aspect, media_root, photo_info, vectors
 from .stories import MONTHS, kicker, story_uuids
 
 DPI = 300
@@ -79,7 +78,7 @@ class Book:
     def photo(self, uuid):
         """The photo at its best: the full-size copy if there is one, else the local preview."""
         src = self.con.execute("select src from photos where uuid=?", (uuid,)).fetchone()[0]
-        big = LARGE / f"{uuid}.jpg"
+        big = media_root(self.con) / "large" / f"{uuid}.jpg"
         return open_image(big if big.exists() else src, 6000)
 
     def done(self, im):
@@ -256,6 +255,7 @@ def month_picks(con, year):
     uuids, _, pos = vectors(con)
     score = interest(con)
     picks = []
+    thumbs = media_root(con) / "thumbs"
     for m in range(1, 13):
         for where in (f"substr(date,1,7) = '{year}-{m:02}'", f"substr(date,6,2) = '{m:02}'", f"substr(date,1,4) = '{year}'", "1"):
             rows = [u for (u,) in con.execute(f"select uuid from photos where kind='photo' and {DATED} and {where}")
@@ -264,7 +264,7 @@ def month_picks(con, year):
                 break
         else:
             raise LookupError("too few photos for a calendar: it needs 12")
-        picks.append(max(rows, key=lambda u: score[pos[u]] + (0.05 if aspect(u) >= 1.2 else 0)))
+        picks.append(max(rows, key=lambda u: score[pos[u]] + (0.05 if aspect(u, thumbs) >= 1.2 else 0)))
     info = photo_info(con, picks)
     return [dict(uuid=u, caption=" & ".join(p.split()[0] for p in info[u]["persons"][:3])) for u in picks]
 

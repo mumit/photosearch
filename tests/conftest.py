@@ -29,6 +29,7 @@ import library  # noqa: E402
 
 REAL_FETCH = photos.fetch_in_subprocess  # replaced for every test below; the lock test checks the real one
 REAL_READINGS = text.readings  # likewise: the reader test gives it a stand-in for Vision
+REAL_MODEL, REAL_EMBED_QUERY = embed.model, embed.embed_query
 TEMPLATE = WORK / "template"
 NAMED = library.build(TEMPLATE)
 
@@ -72,8 +73,10 @@ def offline():
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(embed, "embed_query", fake_embed)
         mp.setattr(embed, "model", lambda audio=False: None)
+        mp.setattr(config, "APP_SUPPORT", WORK / "user")
         mp.setattr(photos, "add_to_photos_album", no_photos_app)
         mp.setattr(photos, "fetch_in_subprocess", lambda con, uuids, wait=True: [])
+        mp.delenv("PHOTOSEARCH_LOCAL_ONLY", raising=False)
         mp.setattr(smartbox, "jev_key", lambda: None)
         mp.setattr(text, "read", lambda path: [])  # Apple's Vision: tests say what's written instead
         mp.setattr(watch, "start", lambda log=print: None)  # it would start `photosearch index` on the real library

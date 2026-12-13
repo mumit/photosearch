@@ -1,6 +1,6 @@
 """photosearch: semantic search over an Apple Photos library with EmbeddingGemma 2.
 
-  photosearch index [--quick] [--limit N] [--library PATH]   embed photos, and new videos on this Mac (incremental)
+  photosearch index [--rebuild] [--quick] [--limit N] [--library PATH]   embed photos, and new videos on this Mac (incremental)
   photosearch search "kids on a slide" [-k 24] [--person NAME] [--after 2020-01-01] [--before ...]
   photosearch similar UUID [-k 24]                      photos that look like this one
   photosearch serve [--port 8765] [--lan]               the web page: search, map, galaxy, time machine, games, albums
@@ -23,9 +23,8 @@ Only `videos --icloud` downloads (videos), and `fetch` (full-size photos).
 import argparse, json, sys
 from pathlib import Path
 
-from . import embed, states
+from . import embed, startup, states, watch
 from .config import DATA
-from .shared import held
 from .store import coverage, db, index_library, other_indexes, photos_db, register, visible_photos
 from .index import cmd_index, cmd_thumbs
 from .search import search, similar
@@ -47,8 +46,7 @@ from .update import cmd_update, version
 
 def cmd_album(a):
     uuids = [r["uuid"] for r in search(db(), a.query, a.k, **fkw(a))]
-    with held("photos-app"):  # as add_to_photos_album does: one process at a time drives Photos
-        n = add_now(a.name, uuids)
+    n = add_now(a.name, uuids)
     print(f"added {n} photos to album '{a.name}'")
 
 
@@ -95,6 +93,19 @@ def cmd_status(a):
     c = coverage(con)
     register(con)  # so another copy on this Mac can find this index
     print(f"{c['photos']:,} photos and {c['videos']:,} videos indexed, in {DATA}")
+    model = startup.current()
+    if model["stage"] == "loading":
+        print("- search startup: loading the model")
+    elif model["stage"] == "labels":
+        print("- search startup: preparing labels")
+    elif model["stage"] == "failed":
+        print(f"- search startup: {model['error']} Choose Retry on the web page on this Mac.")
+    elif model["stage"] == "ready":
+        print("- search startup: ready")
+    video = watch.video_progress(con)
+    if video["total"]:
+        print(f"- video sound and later frames: {video['read']:,} of {video['total']:,} videos read"
+              + (" (reading local videos)" if video["stage"] == "reading" else ""))
     for folder, n in other_indexes(index_library()) if index_library() else []:
         print(f"- another index of this library, of {n:,} items, is in {folder} (PHOTOSEARCH_DATA picks one)")
     for g in c["gaps"]:
@@ -135,8 +146,10 @@ def main():
         p.add_argument("--kind", choices=["photo", "video"])
 
     p = sub.add_parser("index"); p.add_argument("--limit", type=int)
+    p.add_argument("--rebuild", action="store_true", help="build and verify a fresh index before replacing the current "
+                   "one, keeping saved choices, stories and dates")
     p.add_argument("--library", help="a Photos library, or a folder of photos (and the folders in it), instead of the system library")
-    p.add_argument("--only-new", action="store_true", help="only photos new to the index, not quick ones to redo "
+    p.add_argument("--only-new", action="store_true", help="refresh new and edited photos and skip quick redos "
                    "(what `serve` runs)")
     p.add_argument("--here", action="store_true", help="start an index in this data folder even if this Mac has another "
                    "of the same library")
@@ -151,7 +164,9 @@ def main():
     p = sub.add_parser("similar"); p.add_argument("uuid"); filters(p); p.set_defaults(fn=cmd_similar)
     p = sub.add_parser("album"); p.add_argument("name"); p.add_argument("query"); filters(p); p.set_defaults(fn=cmd_album)
     p = sub.add_parser("add-to-album", help="add photos (by uuid) to an album in Photos; used by the web page")
-    p.add_argument("name"); p.add_argument("uuids", nargs="+"); p.set_defaults(fn=cmd_add_to_album)
+    p.add_argument("name"); p.add_argument("uuids", nargs="+")
+    p.add_argument("--locked", action="store_true", help=argparse.SUPPRESS)  # its parent holds the Photos lock
+    p.set_defaults(fn=cmd_add_to_album)
     p = sub.add_parser("serve"); p.add_argument("--port", type=int, default=8765)
     p.add_argument("--lan", action="store_true", help="let phones and tablets sign in on this network (full library unless a share is selected)")
     share = p.add_mutually_exclusive_group()
@@ -161,7 +176,8 @@ def main():
     p.add_argument("--new-passcode", action="store_true", help="with --lan: a new passcode, and every device signs in again")
     p.add_argument("--demo", action="store_true", help="presenter mode, for recording: only a demo's index (PHOTOSEARCH_DATA), "
                    "nothing about this Mac or how phones get in")
-    p.add_argument("--no-index", action="store_true", help="don't index new photos from Photos while serving")
+    p.add_argument("--no-index", action="store_true", help="don't index the library or read local videos while serving")
+    p.add_argument("--local-only", action="store_true", help="keep smart search on this Mac, even with a TypeSafe key")
     p.set_defaults(fn=cmd_serve)
     p = sub.add_parser("demo-check", help="before showing a demo (PHOTOSEARCH_DATA): nothing in it from your own library")
     p.add_argument("real", help="your own library's data folder, e.g. data"); p.set_defaults(fn=cmd_demo_check)
@@ -223,6 +239,7 @@ def main():
     p.add_argument("--limit", type=int, default=40); p.set_defaults(fn=cmd_dates)
     p = sub.add_parser("videos", help="embed each video's sound and a frame every 3 s, so searches find what's heard and when")
     p.add_argument("--icloud", action="store_true", help="also download videos only in iCloud (~2 s each; Photos keeps the original)")
+    p.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--limit", type=int); p.set_defaults(fn=cmd_videos)
     p = sub.add_parser("why", help="why a photo matches a search: where in it (a lit copy), which words, what it sees")
     p.add_argument("query"); p.add_argument("uuid", help="the photo's uuid, or its first few characters")
