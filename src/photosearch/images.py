@@ -5,6 +5,16 @@ from .config import DISPLAY_PX
 from .store import indexed_ids, media_root
 
 
+def verify_jpeg(path):
+    """Return the JPEG's dimensions after checking its format and decoding its pixels."""
+    from PIL import Image
+    with Image.open(path) as image:
+        if image.format != "JPEG":
+            raise ValueError(f"invalid JPEG: {path.name}")
+        image.load()
+        return image.size
+
+
 def open_image(path, px=1024):
     """The image, upright, in RGB, at most px on its long side (1024 is plenty for the model)."""
     from PIL import Image, ImageOps

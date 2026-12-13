@@ -42,7 +42,7 @@ def db(path=None):
     con.execute("create table if not exists portrait(name text primary key, uuid text, at text)")
     # the words in each photo, as Vision reads them (text.py); '' when it found none
     con.execute("create table if not exists texts(uuid text primary key, text text, at text)")
-    # photos in the library that `index` couldn't read (no preview on this Mac, or an unreadable file); tried each run
+    # photos in the library that `index` couldn't read, and when it last tried
     con.execute("create table if not exists skipped(uuid text primary key, reason text, at text)")
     return con
 
@@ -90,8 +90,8 @@ def coverage(con):
                              fix="`photosearch index` removes them"))
     if n := one("select count(*) from skipped"):
         why = dict(con.execute("select reason, count(*) from skipped group by reason order by 2 desc").fetchall())
-        gaps.append(dict(gap="not indexed", n=n, why=why, fix="`photosearch index` tries them again; one only in "
-                         "iCloud needs Photos to download it (turn off Optimize Mac Storage, or open the photo in Photos)"))
+        gaps.append(dict(gap="not indexed", n=n, why=why, fix="Run `photosearch index --retry-skipped` after making "
+                         "previews available or repairing files that could not be decoded"))
     if n := one("select count(*) from photos where quick"):
         gaps.append(dict(gap="quick first vectors, slightly less exact", n=n, fix="`photosearch index` redoes them"))
     if video["pending"]:
@@ -168,9 +168,12 @@ def library_stamp(library):
     return path, main, wal
 
 
-def scan_library(library, stamp=None):
+def scan_library(library, stamp=None, *, allow_partial=False):
     """Read a complete membership snapshot before the caller makes changes to the index."""
+    from . import folders
     stamp = library_stamp(library) if stamp is None else stamp
+    if not allow_partial and (unavailable := folders.unavailable_links(stamp)):
+        raise OSError(folders.incomplete_message(unavailable))
     pdb = photos_db(library)
     photos = visible_photos(pdb)
     by_id = {p.uuid: p for p in photos}

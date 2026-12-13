@@ -88,7 +88,8 @@ Update this section when something finishes or starts.
 - **Duplicate review:** built. Corrected dates and replaced thumbnails invalidate cached groups. See the
   [synthetic scan benchmark](FINDINGS.md#cold-duplicate-scans) for timings and peak memory at 17k and 100k photos.
 - **Safe rebuilds:** built. Use `store.media_root(con)` for derived media so readers follow the active index
-  after a rebuild. Keep saved choices in the data folder.
+  after a rebuild. Keep saved choices in the data folder. Failed OCR keeps the current index searchable during
+  rebuilds. Broken media symlinks allow incremental indexing and defer removal reconciliation until a complete scan.
 - **Scoped family sharing:** built and tested on synthetic collections. `serve --lan` can limit guests to one Apple Photos album, smart album, or saved story while the Mac keeps its normal views.
 
 - **Local video indexing while serving:** built. The page, CLI and MCP report coverage and missing ffmpeg. Tested with synthetic videos.

@@ -8,11 +8,11 @@ from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
-from PIL import Image
 
 from . import folders
 from .config import DATA, DIM
 from .dates import apply as apply_dates
+from .images import verify_jpeg
 from .index import META_COLS, asset_source, index, index_source, meta, updated_revision
 from .shared import held
 from .store import MEDIA_PREFIX, db, library_stamp, media_root, register, scan_library, stamp_key
@@ -64,13 +64,6 @@ def clean_media(con):
                 retire_legacy_media()
                 with con:
                     con.execute("delete from meta where key='retire_legacy_media'")
-
-
-def verify_jpeg(path):
-    with Image.open(path) as image:
-        if image.format != "JPEG":
-            raise ValueError(f"invalid JPEG in the rebuilt index: {path.name}")
-        image.load()  # catch truncated image data as well as headers
 
 
 def validate(con, stage, visible, media):
@@ -173,6 +166,8 @@ def publish(con, media, library, stamp):
 def rebuild(con, a):
     if a.limit is not None or a.quick or a.only_new or a.no_videos:
         raise LookupError("--rebuild needs a full index. Omit --limit, --quick, --only-new and --no-videos.")
+    if getattr(a, "skipped", None):
+        raise LookupError("Run --rebuild and --retry-skipped separately.")
     library, original, _ = index_source(con, a)
     a = copy(a)
     a.library = library

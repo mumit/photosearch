@@ -19,15 +19,18 @@ import json, os, re, subprocess, sys, threading, time
 from . import videos
 from .config import DATA
 from .embed import VISION_TOKENS
+from .index import due_skips
 from .states import Machine
 from .shared import write_json
 from .store import db, library_changed, library_uuids, video_counts
 
 FIRST, EVERY = 60, 15 * 60  # seconds: a minute after `serve` starts, then every quarter of an hour
 INDEX = [sys.executable, "-m", "photosearch", "index"]
-COMMAND = INDEX + ["--only-new", "--no-videos"]
-FIRST_INDEX = INDEX + ["--quick"]  # quick skips videos and the words in photos; the redo reads the words
-REDO = INDEX + ["--no-videos"]
+DEFER = INDEX + ["--skipped", "defer"]
+COMMAND = DEFER + ["--only-new", "--no-videos"]
+FIRST_INDEX = DEFER + ["--quick"]  # quick skips videos and the words in photos; the redo reads the words
+REDO = DEFER + ["--no-videos"]
+RETRY = INDEX + ["--no-videos", "--skipped", "due"]
 VIDEO_BATCH = 12
 VIDEO = [sys.executable, "-m", "photosearch", "videos", "--background", "--limit", str(VIDEO_BATCH)]
 NO_ACCESS = re.compile(r"permission|not permitted|unable to open|authoriz", re.I)
@@ -35,8 +38,8 @@ STATE = DATA / "indexing.json"  # state, with serve's pid, for other processes (
 state: dict = dict(job=None, since=None, error=None)  # what's running now, and why the last run stopped, for the page
 
 # `serve` indexing the library by itself (watch.py). first: nothing indexed yet, so `index --quick`; new: photos
-# new in Photos; redo: quick first vectors redone at full quality; videos: read local videos. A failure is tried again.
-JOBS = ("first", "new", "redo", "videos")
+# new in Photos; redo: full-quality vectors; retry: skipped previews; videos: local sound and frames.
+JOBS = ("first", "new", "redo", "retry", "videos")
 INDEX_JOB = Machine("index job", "watch.check, watch.check_videos", "idle", {
     "idle": {j: j for j in JOBS},
     "failed": {j: j for j in JOBS},
@@ -135,6 +138,8 @@ def job(con):
             return "new", len(lib - have), COMMAND
         if library_changed(con):
             return "new", 0, COMMAND
+        if due := due_skips(con):
+            return "retry", len(due), RETRY
     if n := con.execute("select count(*) from photos where quick").fetchone()[0]:
         return "redo", n, REDO
     return None
@@ -161,6 +166,7 @@ def check(con, log=print):
     log("nothing indexed yet: the first index starts now, quick, newest first…" if kind == "first" and n is None else
         f"carrying on with the first index: {n:,} to go, quick, newest first…" if kind == "first" else
         f"indexing {n:,} new from Photos…" if kind == "new" and n else
+        f"retrying {n:,} skipped previews…" if kind == "retry" else
         "reconciling the index with the library…" if kind == "new" else f"redoing {n:,} quick first photos at full quality…")
     f = DATA / "index.log"
     start = f.stat().st_size if f.exists() else 0
@@ -179,6 +185,7 @@ def check(con, log=print):
     if r.returncode == 0:
         log({"first": "the first index is done: every photo is in searches",
              "new": "indexed: they're in searches now" if n else "index reconciled with the library",
+             "retry": "finished retrying skipped previews",
              "redo": "redone: every photo is at full quality"}[kind])
     else:
         log(f"indexing stopped (exit {r.returncode}), tried again later; see {f}")

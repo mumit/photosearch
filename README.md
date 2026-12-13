@@ -545,12 +545,20 @@ To rebuild the index or change its vision-token settings, run `photosearch index
 `--vision-tokens N` if needed. The app keeps serving from the current index while it builds and checks the
 replacement. Saved dates, stories, picks, and album and cleanup choices stay in the data folder. The rebuild
 needs space for the replacement alongside the current index and access to the media already indexed. If it
-stops before publishing, search keeps using the current index and you can run the command again.
+stops before publishing, including when Vision cannot reread a photo with searchable text, search keeps using
+the current index. Run the rebuild again once the source and Vision are available.
 
 `photosearch index` refreshes edited and cropped assets under the same photo ID. It rebuilds the search vector,
 thumbnail, recognized text, and any local video moments, and clears older full-size images and face crops.
 While `serve` runs, the watcher refreshes changed posters and reads local video moments in background batches.
 Run `photosearch videos` to process them immediately. An edited video needs its rendered version on this Mac.
+The watcher retries unavailable previews in batches of up to 12 after each preview has had at least an hour to
+become available. Run `photosearch index --retry-skipped` to retry immediately, including images that could not
+be decoded. `photosearch status` lists the reasons items were skipped.
+
+Folder indexes follow media-file symlinks to regular files and skip linked directories. If a media link is
+broken, the scan reports its path and indexes readable files. Restore the target or remove the link to complete
+the scan and reconcile removals. A rebuild requires a complete scan.
 
 With *Optimize Mac Storage*, Photos keeps only a small preview of most photos on the Mac (here 60% are 256–511 px;
 the rest about 2048 px). That's plenty for the model and for the grid, but blurry full screen. So:
@@ -560,7 +568,8 @@ the rest about 2048 px). That's plenty for the model and for the grid, but blurr
 - **Stories** fetch theirs when you play one, save one, or an agent saves one; **⬇ Download** and `review --export`
   wait for any still missing, so the file you send is sharp (1600 px, ~0.5 MB a photo).
 - `uv run photosearch fetch trip-2024-05-02` (or `2025`, or photo uuids) fetches ahead of time, e.g. before
-  showing a story offline. `uv run photosearch thumbs` rebuilds thumbnails after changing their size.
+  showing a story offline. `uv run photosearch thumbs` resizes thumbnails and repairs missing or corrupt JPEGs
+  in the active index. It reports any thumbnails it could not repair.
 
 Fetching uses Photos' own API (PhotoKit), in a separate process, and doesn't change the library. The first time,
 macOS may ask to let your terminal access Photos. To have everything sharp without fetching, turn on **Photos →

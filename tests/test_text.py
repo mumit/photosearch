@@ -1,7 +1,29 @@
 """The words in photos (text.py): read once per photo, and searched with "quotes"."""
+import sys
+from types import SimpleNamespace
+
 import pytest
 
-from photosearch import search, text
+from photosearch import config, search, text
+
+REAL_READ = text.read
+
+
+@pytest.fixture
+def vision(monkeypatch):
+    outcome = SimpleNamespace(ok=False, results=[])
+    request = SimpleNamespace(setRecognitionLevel_=lambda level: None, results=lambda: outcome.results)
+    handler = SimpleNamespace(performRequests_error_=lambda requests, error: (outcome.ok, "Vision error"))
+    monkeypatch.setitem(sys.modules, "Vision", SimpleNamespace(
+        VNRecognizeTextRequest=SimpleNamespace(alloc=lambda: SimpleNamespace(init=lambda: request)),
+        VNRequestTextRecognitionLevelAccurate=1,
+        VNImageRequestHandler=SimpleNamespace(
+            alloc=lambda: SimpleNamespace(initWithURL_options_=lambda url, options: handler)),
+    ))
+    monkeypatch.setitem(sys.modules, "Foundation", SimpleNamespace(
+        NSURL=SimpleNamespace(fileURLWithPath_=lambda path: path)))
+    monkeypatch.setattr(text, "read", REAL_READ)
+    return outcome
 
 
 def write(con, said):
@@ -37,6 +59,20 @@ def test_each_photo_is_read_once(lib, con, monkeypatch):
     seen.clear(); text.read_all(con)
     assert seen == []
     assert text.written_in(con, ["exit"]) == {lib["snow1"]}
+
+
+def test_failed_and_missing_ocr_reads_remain_pending(lib, con, vision, tmp_path):
+    u, missing = lib["beach0"], lib["beach1"]
+    con.execute("delete from photos where uuid not in (?, ?)", (u, missing))
+    absent = tmp_path / "offline.jpg"
+    con.execute("update photos set src=? where uuid=?", (str(absent), missing))
+    (config.THUMBS / f"{missing}.jpg").unlink()
+    text.read_all(con)
+    assert con.execute("select uuid from texts").fetchall() == []
+
+    vision.ok = True
+    text.read_all(con)
+    assert con.execute("select uuid, text from texts").fetchall() == [(u, "")]
 
 
 def test_a_stuck_reader_costs_one_photo(monkeypatch, readings, tmp_path):

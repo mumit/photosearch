@@ -1,9 +1,13 @@
 """While `serve` runs, the library is indexed by itself (watch.py), in an `index` process of its own."""
 import os, subprocess
+from datetime import datetime
+from pathlib import Path
 
 import pytest
 
 from photosearch import index, store, videos, watch
+from test_index import run
+from test_visibility import source  # noqa: F401
 
 
 @pytest.fixture
@@ -22,7 +26,7 @@ def test_new_photos_are_indexed_in_a_process_of_their_own(lib, con, monkeypatch,
     assert watch.check(con, said.append) == 0 and runs == []  # nothing new: nothing runs
     monkeypatch.setattr(watch, "library_uuids", lambda: have | {"NEW-1", "NEW-2"})
     assert watch.check(con, said.append) == 2
-    assert [c for c, _ in runs] == [watch.COMMAND] and runs[0][0][-3:] == ["index", "--only-new", "--no-videos"]
+    assert [c for c, _ in runs] == [watch.COMMAND] and runs[0][0][-2:] == ["--only-new", "--no-videos"]
     assert runs[0][1]["PHOTOSEARCH_STOP_WITH"] == str(os.getpid())  # it stops if serve goes
     assert said == ["indexing 2 new from Photos…", "indexed: they're in searches now"]
 
@@ -34,6 +38,63 @@ def test_photos_index_couldnt_read_arent_tried_every_time(lib, con, monkeypatch)
     assert watch.new_photos(con) == 0
     monkeypatch.setattr(watch, "library_uuids", lambda: None)  # no access to Photos
     assert watch.new_photos(con) == 0
+
+
+def test_due_preview_retries_are_bounded_and_leave_decode_errors_for_explicit_retry(con):
+    skips = [(f"U{i:02}", index.UNAVAILABLE, "2026-01-01T00:00:00") for i in range(index.RETRY_BATCH + 1)]
+    con.executemany("insert into skipped values (?, ?, ?)", skips + [("bad", "unreadable", "")])
+    assert not index.due_skips(con, datetime(2026, 1, 1, 0, 59, 59))
+    assert index.due_skips(con, datetime(2026, 1, 1, 1)) == {u for u, _, _ in skips[:-1]}
+    con.execute("update skipped set at='2026-01-01T01:00:00' where uuid='U00'")
+    assert index.due_skips(con, datetime(2026, 1, 1, 1, 15)) == {u for u, _, _ in skips[1:]}
+
+
+def test_watcher_retries_a_preview_that_appears_without_a_new_source_stamp(con, lib, source):
+    u, edited, corrupt = (lib[name] for name in ("beach0", "beach1", "beach2"))
+    path, bad = (Path(source.assets[uid].path) for uid in (u, corrupt))
+    jpeg = path.read_bytes()
+    con.execute("delete from photos where uuid in (?, ?)", (u, corrupt)); con.commit()
+    path.unlink()
+    bad.write_bytes(b"corrupt image")
+    run(only_new=True)
+    assert dict(con.execute("select uuid, reason from skipped")) == {u: index.UNAVAILABLE, corrupt: "unreadable"}
+    assert watch.job(con) is None
+    before = store.library_stamp(source.pdb.library_path)
+    path.write_bytes(jpeg)
+    bad.write_bytes(jpeg)
+    con.execute("update skipped set at='2000-01-01T00:00:00'"); con.commit()
+    assert store.library_stamp(source.pdb.library_path) == before
+    assert watch.job(con) == ("retry", 1, watch.RETRY)
+    run(skipped="due")
+    assert store.indexed(con, u) and not store.indexed(con, corrupt)
+    assert watch.job(con) is None
+
+    # An explicit retry should leave unrelated edits queued for ordinary reconciliation.
+    revision = con.execute("select revision from photos where uuid=?", (edited,)).fetchone()
+    asset = source.assets[edited]
+    asset.hasadjustments = True
+    asset.path_edited = str(Path(asset.path).with_name("cropped.jpg"))
+    Path(asset.path_edited).write_bytes(jpeg)
+    source.db.write_text("asset edit")
+    run(skipped="only")
+    assert store.indexed(con, corrupt) and store.indexed(con, edited)
+    assert con.execute("select revision from photos where uuid=?", (edited,)).fetchone() == revision
+    assert watch.job(con) == ("new", 0, watch.COMMAND)
+    run(only_new=True, skipped="defer")
+    assert con.execute("select revision from photos where uuid=?", (edited,)).fetchone() != revision
+
+
+def test_an_all_skipped_first_index_does_not_restart_in_a_loop(con, lib, source):
+    photo = lib["beach0"]
+    asset = source.assets[photo]
+    source.assets.clear()
+    source.assets[photo] = asset
+    Path(asset.path).unlink()
+    con.execute("delete from photos"); con.commit()
+    run(quick=True, skipped="defer")
+    assert watch.complete(con) and watch.job(con) is None
+    con.execute("update skipped set at='2000-01-01T00:00:00'"); con.commit()
+    assert watch.job(con) == ("retry", 1, watch.RETRY)
 
 
 def test_removal_reconciliation_uses_the_existing_indexes_token_budget(lib, con, monkeypatch, runs):
@@ -49,7 +110,7 @@ def test_a_fresh_install_starts_its_first_index_quick(lib, con, monkeypatch, run
     monkeypatch.setattr(watch, "library_uuids", lambda: None)
     said = []
     watch.check(con, said.append)
-    assert runs[0][0] == watch.FIRST_INDEX and runs[0][0][-2:] == ["index", "--quick"]
+    assert runs[0][0] == watch.FIRST_INDEX and runs[0][0][-1] == "--quick"
     assert said[0].startswith("nothing indexed yet") and said[1].startswith("the first index is done")
     assert watch.progress(con) == dict(stage="empty", job=None, since=watch.state["since"], photos=0, quick=0, library=None,
                                        error=None, hint=None, video=dict(stage="ready", total=0, read=0, pending=0, failed=0))
