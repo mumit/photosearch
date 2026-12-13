@@ -394,6 +394,12 @@ def report(name):
 def cmd_eval(a):
     if a.what == "run":
         run(a.name, a.b, a.a, a.photos, a.seed, a.k, a.queries, a.speed)
+    elif a.what == "known-items":
+        from . import known_items
+        try:
+            print(json.dumps(known_items.report(a.tasks, a.trials, a.depth), indent=2))
+        except (OSError, ValueError) as ex:
+            sys.exit(str(ex))
     elif a.what == "score":
         score(a.name, a.n, a.x, a.y, a.first, a.judge)
     else:
