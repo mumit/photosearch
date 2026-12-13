@@ -3,7 +3,7 @@
 What the experiments on photosearch found, how each setting in the code was chosen, and when to measure again.
 [README.md](README.md) says how to use the app; this file says why it works the way it does.
 
-Everything here was measured on one library: about 17,000 items (16,200 photos, 750 videos), on an M3 MacBook. Most
+Unless a section specifies a different dataset, measurements used about 17,000 items (16,200 photos, 750 videos) on an M3 MacBook. Most
 judging by eye was done blind by one judge (Claude), so small differences are within what a second judging would
 move. New experiments go through `photosearch eval` (README → Experiments) and get a section here. A second judge
 can now judge the same sheets in the page (Play → Judge a Test), and the report says how often two judges agree.
@@ -526,6 +526,17 @@ pixels. Over the 50 built-in searches (`photosearch eval run folder index=…`),
 folder and 67 from Photos; where the first photo differed (19 searches), Photos' was better in 4, the folder's in
 none, and they were about as good in 15. Within what a second judging would move. A book and a calendar print from
 the folder with no photo soft, since its files are full size.
+
+## Known-item search pilot
+
+On a scratch copy of the 401-item demo index, I sampled eight photo IDs from the sorted list with
+`random.Random(47).sample(ids, 8)`. An AI reviewer looked at each target thumbnail and wrote a descriptive
+query before running `photosearch eval known-items` with the local model. The targets ranked 1, 5, 1, 1,
+1, 1, 1 and 2. Six came first and all eight appeared in the first ten.
+
+Seeing each thumbnail makes this easier than finding a photo from memory. The pilot checks the ranking report
+on a small library. Comparing tools still needs [paired trials](docs/known-item-evaluation.md) with people
+searching from memory, including video moments, elapsed time and query changes.
 
 ## Cold duplicate scans
 
