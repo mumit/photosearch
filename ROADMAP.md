@@ -19,6 +19,9 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- Scoped family sharing: share one Apple Photos album, Photosearch smart album, or saved story on home Wi-Fi.
+  Guests browse, search, and love photos in that collection. Changing the scope signs guests out.
+
 - Around this photo: from the large view on desktop or phone, browse photos and videos before, after, or at the
   same capture time. Widen the window and return to the original photo without moving the search results.
 

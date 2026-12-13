@@ -307,21 +307,34 @@ It stays open as you step through the results. The first `serve` after an update
 
 ### On your phone and iPad
 
-By default only this Mac can open the page. To let the family in from phones and iPads on the same Wi-Fi:
+By default only this Mac can open the page. To share one collection with phones and iPads on the same Wi-Fi, start
+the server with one of these options:
 
 ```bash
-uv run photosearch serve --lan
+uv run photosearch serve --lan --share-photos-album ALBUM_UUID
+uv run photosearch serve --lan --share-album summer-photos
+uv run photosearch serve --lan --share-story story-grandma-at-80
 ```
 
-It prints an address like `http://192.168.4.112:8765` and a passcode like `maple-river-42` (kept in `data/lan.json`).
-On the Mac's page, the 📱 button shows a QR code: scan it with a phone camera and the phone is signed in. Or open the
-address and type the passcode. Each device stays signed in (a cookie) until you run
-`photosearch serve --lan --new-passcode`, which makes a new passcode and signs every device out. Five wrong guesses lock
-a device out for a minute, then longer each time.
+`photosearch library --albums` lists Apple Photos album UUIDs with their folder and album names. The UUID selects an
+album in the Apple Photos library bound to this index, even when several albums have the same name. For a saved
+Photosearch smart album, use the ID after `#album/` in its web address. For a story, use the ID after `#edit/` in its
+editor address. Save the story before sharing it.
 
-In Safari, **Share → Add to Home Screen** keeps it as an app with its own icon, full screen. A spare iPad makes a
-good photo frame: open 🖼 Photo frame and pick what it shows. *Open in Photos* only appears on the Mac, since it opens
-Photos there.
+Guests can browse the chosen collection, search within it, and love photos. The Mac running the server still has
+its full Photosearch interface. Changes to collection membership take effect on the next request, as do removals
+from the index. Smart albums can gain photos by themselves as new matches arrive. For full-library access from a
+phone, use `photosearch serve --lan` without a collection flag.
+
+The server prints an address like `http://192.168.4.112:8765` and a passcode like `maple-river-42` (kept in `data/lan.json`).
+On the Mac's page, the 📱 button shows a QR code: scan it with a phone camera and the phone is signed in. Or open the
+address and type the passcode. Restarting with a different collection, switching between scoped and full-library
+access, or adding `--new-passcode` to your serve command makes a new passcode and signs every device out. Five wrong
+guesses lock a device out for a minute, then longer each time.
+
+In Safari, **Share → Add to Home Screen** keeps it as an app with its own icon, full screen. With full-library access,
+a spare iPad makes a good photo frame: open 🖼 Photo frame and pick what it shows. *Open in Photos* only appears on the
+Mac, since it opens Photos there.
 
 **Family picks.** Anyone can tap **♡ Love** on a photo in the big view. The first time, a device asks who's picking
 (a name already used, or a new one) and remembers it. Loved photos show on Home under *Family picks*, most loved first,
@@ -543,7 +556,7 @@ Settings → iCloud → Download Originals to this Mac** (this needs disk space 
 | `data/large/` | Full-size copies (up to 2560 px) of photos shown big whose local preview was small, fetched from iCloud. Safe to delete; they come back when needed |
 | `data/albums/` | Smart albums, one JSON file each: the words and filters, the threshold, what's been pinned or taken out |
 | `data/cleanup.json`, `data/sharpness.json` | Tidy-up choices (keepers you picked, groups that aren't duplicates, what went to *maybe delete*, photos that aren't clutter, what went to each clutter album), and a cache of how sharp each thumbnail is |
-| `data/lan.json` | With `serve --lan`: the passcode and the signed-in devices (readable only by you) |
+| `data/lan.json` | With `serve --lan`: the selected collection, passcode and signed-in devices (readable only by you) |
 | `data/galaxy.json` | The Galaxy map layout (rebuilt automatically when the index grows by 10%) |
 
 `data/` holds previews of your photos, so treat it as private. It's in `.gitignore` and never committed. In a
@@ -649,7 +662,7 @@ thing, and they only import downwards in this list:
 | `checks.py` | ✨ smart search's second step: Jev checks a search's first photos, from descriptions in words |
 | `picks.py` | Family picks: who loved which photo, for Home and the photo frame |
 | `evals.py` | `photosearch eval`: comparing two variants of the index or of search, judged blind in the page, by an AI agent or in the terminal (searches in `eval_queries.txt`) |
-| `lan.py`, `server.py` | Phones on the home Wi-Fi; the web server and its API |
+| `family.py`, `lan.py`, `server.py` | Family sharing on home Wi-Fi, the web server and its API |
 
 The web page has no build step: plain scripts that share one global scope, loaded in order by `index.html`, and re-read
 on every request, so an edit shows on reload.

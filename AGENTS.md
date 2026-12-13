@@ -83,6 +83,7 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 
 Update this section when something finishes or starts.
 
+- **Scoped family sharing:** built and tested on synthetic collections. `serve --lan` can limit guests to one Apple Photos album, smart album, or saved story while the Mac keeps its normal views.
 - **Around this photo:** built and tested on synthetic photos and videos. The large view shows the closest photos by capture time and keeps the original search in place.
 - **Known-item search evaluation:** built and tested on synthetic targets. The [protocol](docs/known-item-evaluation.md) covers matched timed comparisons across tools. A human trial has yet to run.
 - **Launch posts:** Highlight important changes so I can post those to X/LinkedIn.

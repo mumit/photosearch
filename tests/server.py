@@ -11,9 +11,9 @@ def free_port():
 
 
 class Server:
-    def __init__(self, monkeypatch=None, lan=False, host="127.0.0.1", demo=False):
+    def __init__(self, monkeypatch=None, lan=False, host="127.0.0.1", demo=False, **options):
         self.port, self.host = free_port(), host
-        self.httpd = server.make_server(Namespace(port=self.port, lan=lan, new_passcode=False, demo=demo))
+        self.httpd = server.make_server(Namespace(port=self.port, lan=lan, new_passcode=False, demo=demo, **options))
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     def request(self, method, path, body=None, host=None, headers=None, via=None, timeout=20):

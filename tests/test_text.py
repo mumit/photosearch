@@ -11,6 +11,7 @@ def write(con, said):
 def test_quotes_keep_to_photos_with_the_words_written_in_them(lib, con):
     write(con, {lib["dog1"]: "HAPPY BIRTHDAY\nRex", lib["cake2"]: "Happy Birthday Sam", lib["snow0"]: ""})
     assert {r["uuid"] for r in search.search(con, '"happy birthday"')} == {lib["dog1"], lib["cake2"]}
+    assert [r["uuid"] for r in search.search(con, '"happy birthday"', only={lib["dog1"], lib["snow0"]})] == [lib["dog1"]]
     assert search.search(con, 'a dog "birthdays"')[0]["uuid"] == lib["dog1"]  # the rest of the search ranks them
     assert search.search(con, '"happy holidays"') == []  # every word must be there
 
