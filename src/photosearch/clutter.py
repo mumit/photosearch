@@ -19,7 +19,7 @@ from . import embed, photos_app
 from .dupes import CLEANUP, cleanup_state
 from .search import INTERESTING
 from .shared import updating
-from .store import aspect, media_root, photo_info, vectors
+from .store import aspect, load_matrix, media_root, photo_info, vectors
 
 KINDS = {  # in order: a photo that fits two kinds is the first (an ID's screenshot is an ID)
     "ids": dict(name="IDs and cards", few="IDs and cards", album="Photosearch · IDs and cards", cut=0.06,
@@ -35,16 +35,25 @@ SCREEN_SHAPE = (0.44, 0.48)  # a phone screen, 1170 x 2532 and the like
 _found = (None, None)
 
 
-def found(con):
-    """{kind: [uuid, ...]}, the closest first. Videos are left out."""
+def found(con, only=None):
+    """{kind: [uuid, ...]}, closest first. A small explicit selection needs only its own vectors."""
     global _found
-    uuids, M, _ = vectors(con)
-    if _found[0] is M:
-        return _found[1]
-    rows = {u: (k, f) for u, k, f in con.execute("select uuid, kind, flags from photos")}
+    if only is None:
+        uuids, M, _ = vectors(con)
+        if _found[0] is M:
+            return _found[1]
+        rows = {u: (k, f) for u, k, f in con.execute("select uuid, kind, flags from photos")}
+    else:
+        scope = "uuid in (select value from json_each(?))"
+        params = (json.dumps(list(only)),)
+        uuids, M = load_matrix(con, f"where {scope} and vec is not null", params)
+        rows = {u: (k, f) for u, k, f in con.execute(f"select uuid, kind, flags from photos where {scope}", params)}
+        if not uuids:
+            return {kind: [] for kind in KINDS}
     photo = np.array([rows.get(u, ("video",))[0] == "photo" for u in uuids], bool)
     base = (M @ np.stack([embed.embed_query(t) for t in INTERESTING]).T).max(1)
-    flagged = any(rows[u][1] is not None for u in uuids if u in rows)
+    flagged = (any(rows[u][1] is not None for u in uuids if u in rows) if only is None else
+               con.execute("select 1 from photos where flags is not null and vec is not null limit 1").fetchone() is not None)
     taken, out = np.zeros(len(uuids), bool), {}
     for kind, k in KINDS.items():
         if kind == "screenshots":
@@ -60,7 +69,8 @@ def found(con):
         hit &= photo & ~taken
         taken |= hit
         out[kind] = [uuids[i] for i in sorted(np.where(hit)[0], key=lambda i: -score[i])]
-    _found = (M, out)
+    if only is None:
+        _found = (M, out)
     return out
 
 

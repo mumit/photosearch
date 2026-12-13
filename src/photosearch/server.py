@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import embed, evals, folders, photos_app, smartbox, startup, watch
+from . import embed, evals, folders, keepday, photos_app, smartbox, startup, watch
 from .config import DATA, LIBRARY, ROOT, WEB
 from .store import ThreadCon, index_library, indexed, media_root, photo_info, photos_db
 from .images import photo_jpeg
@@ -165,15 +165,22 @@ def make_server(a, *, on_ready=None, publish=False):
             subprocess.run(["osascript", "-e", f'tell application "Photos" to spotlight media item id "{uuid}"'])
         return {}
 
+    story_reads = {
+        "/api/stories": lambda q, own: stories(con, include_private=own),
+        "/api/story": lambda q, own: story_for_editor(con, q.get("id", ""), include_private=own),
+        "/api/story_photos": lambda q, own: story_candidates(con, q.get("id", ""), q.get("q"), q.get("like"), include_private=own),
+    }
+
     def api_info(q):
         info = photo_info(con, [q["uuid"]])
         if not info:
             raise LookupError(q["uuid"])
         return info[q["uuid"]]
 
-    api = {"/api/indexing": lambda q: watch.progress(con), "/api/today": lambda q: on_this_day(con, q.get("day")), "/api/stories": lambda q: stories(con), "/api/story": lambda q: story_for_editor(con, q.get("id", "")),
+    api = {"/api/indexing": lambda q: watch.progress(con),
+           "/api/today": lambda q: on_this_day(con, q.get("day")),
            "/api/sharp": lambda q: {u: fetcher.status(u) for u in q.get("uuids", "").split(",") if u},
-           "/api/story_photos": lambda q: story_candidates(con, q.get("id", ""), q.get("q"), q.get("like")),
+           "/api/keep_day": lambda q: keepday.day_preview(con, q.get("uuid", ""), q.get("q", "")),
            "/api/evals": lambda q: evals.runs(), "/api/eval_sheet": api_eval_sheet,
            "/api/eval_results": lambda q: evals.results(q.get("name", ""), q.get("who", "")),
            "/api/around": lambda q: around(con, q.get("uuid", ""), q.get("window", "2h")),
@@ -287,6 +294,8 @@ def make_server(a, *, on_ready=None, publish=False):
                 return
             if share and not self.local():
                 return self.guest_get(u.path, q)
+            if u.path == "/api/keep_day" and not self.local():
+                return self.send(json.dumps(dict(error="Keep this day is available on the Mac.")).encode(), "application/json", 403)
             if u.path == "/api/open" and (demo or not self.local()):
                 return self.send(json.dumps(dict(error="Open in Photos only works on the Mac")).encode(), "application/json", 403)
             if u.path == "/":
@@ -323,7 +332,7 @@ def make_server(a, *, on_ready=None, publish=False):
                     return self.send(face(con, uuid, q.get("who", "")) or f.read_bytes(), "image/jpeg")
                 if u.path.startswith("/book/") and STORY_ID.fullmatch(name.removesuffix(".pdf")):  # 📖 (book.py)
                     from .book import SIZES, book, book_name
-                    r = load_review(con, name.removesuffix(".pdf"), make=True)
+                    r = load_review(con, name.removesuffix(".pdf"), make=True, include_private=self.local())
                     photos_app.fetch_in_subprocess(con, story_uuids(r))  # print wants full size: ~1 s a missing one
                     pdf, _ = book(con, r, q.get("size") if q.get("size") in SIZES else "a4", "bleed" in q)
                     self.send_response(200); self.send_header("content-type", "application/pdf")
@@ -343,7 +352,7 @@ def make_server(a, *, on_ready=None, publish=False):
                     self.send_header("content-length", str(len(pdf))); self.end_headers()
                     return self.wfile.write(pdf)
                 if u.path.startswith("/review/") and STORY_ID.fullmatch(name):
-                    r = load_review(con, name, make=True)
+                    r = load_review(con, name, make=True, include_private=self.local())
                     if "download" in q:  # the file goes to family: wait for full-size copies (~1 s per missing one)
                         photos_app.fetch_in_subprocess(con, story_uuids(r))
                     else:  # the player shows ~5 s per photo, so queued copies arrive ahead of their slides
@@ -356,8 +365,9 @@ def make_server(a, *, on_ready=None, publish=False):
                         self.send_header("content-length", str(len(page))); self.end_headers()
                         return self.wfile.write(page)
                     return self.send(page, "text/html; charset=utf-8")
-                if u.path in api:
-                    t = time.time(); res = api[u.path](q)
+                if u.path in api or u.path in story_reads:
+                    t = time.time()
+                    res = story_reads[u.path](q, self.local()) if u.path in story_reads else api[u.path](q)
                     total = con.execute("select count(*) from photos").fetchone()[0]
                     extra = dict(checked=res.checked) if isinstance(res, Checked) else {}
                     return self.send(json.dumps(dict(results=res, ms=int((time.time()-t)*1000), total=total, **extra)).encode(),
@@ -407,7 +417,10 @@ def make_server(a, *, on_ready=None, publish=False):
                     return self.send(json.dumps(dict(error="Search can only be restarted on the Mac.")).encode(),
                                      "application/json", 403)
                 return self.send(json.dumps(dict(results=warmup.start(retry=True))).encode(), "application/json")
-            writes = {"/api/album": lambda b: save_album(con, b), "/api/album_preview": lambda b: album_preview(con, b),
+            if path == "/api/keep_day" and not self.local():
+                return self.send(json.dumps(dict(error="Keep this day is available on the Mac.")).encode(), "application/json", 403)
+            writes = {"/api/keep_day": lambda b: keepday.save_day(con, b),
+                      "/api/album": lambda b: save_album(con, b), "/api/album_preview": lambda b: album_preview(con, b),
                       "/api/album_delete": lambda b: delete_album(str(b.get("id", "")), b.get("collection_id")),
                       "/api/album_photos": lambda b: album_to_photos(con, str(b.get("id", "")), b.get("collection_id")),
                       "/api/dupes": lambda b: dupes_choose(con, b),
@@ -444,7 +457,7 @@ def make_server(a, *, on_ready=None, publish=False):
                     uuids = [str(u)[:64] for u in body.get("uuids", [])][:200]
                     fetcher.add(uuids)
                     return self.send(json.dumps(dict(results={u: fetcher.status(u) for u in uuids})).encode(), "application/json")
-                res, uuids = edit_review(con, body)
+                res, uuids = edit_review(con, body, include_private=self.local())
                 fetcher.add(uuids)
             except RevisionConflict as ex:
                 return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 409)

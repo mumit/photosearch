@@ -97,6 +97,8 @@ Update this section when something finishes or starts.
 - **Search startup progress:** built. Serve answers while it loads the model and prepares labels, with status and a local Retry.
 
 - **Around this photo:** built and tested on synthetic photos and videos. The large view shows the closest photos by capture time and keeps the original search in place.
+- **Keep this day:** built and tested with synthetic photos. Around on the Mac can turn an anchor into a private
+  story with a guest preview and manual search for uncertain dates. Saving does not fetch or share.
 
 - **Photos automation locks:** built. Demo and real indexes, checkouts and installed copies share the same macOS user locks.
 

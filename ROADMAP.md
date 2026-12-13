@@ -40,6 +40,8 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 - Around this photo: from the large view on desktop or phone, browse photos and videos before, after, or at the
   same capture time. Widen the window and return to the original photo without moving the search results.
+- Keep this day: turn the open photo into a short editable private story from Around, with manual picking for unknown
+  dates, a guest selection preview, and a return to the original photo.
 
 - Photos automation and PhotoKit operations share per-user locks across indexes. Registry updates lock beside the shared registry file.
 

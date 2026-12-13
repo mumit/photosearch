@@ -269,6 +269,16 @@ if the moment is sparse. Tap a nearby item to open it, then choose **Back to ori
 started. Closing the large view leaves the original search and scroll position in place. This uses capture times
 from the index, so items whose dates are missing or known only to the month or year are left out.
 
+On the Mac, choose **Keep this day** in Around to review a short sequence from the photo’s calendar day. The original
+stays in the selection. Use **Add or swap photos** to choose replacements, or find photos by hand when the date is
+uncertain. Optionally add your own caption or a matching **Then and Now** ending. **Preview as guest** shows the exact
+selected photos and caption. **Save private story** adds it to **Your stories** without fetching originals or starting a
+share. **Back to photo** returns to the same photo and search.
+
+Private stories can be opened or edited on the Mac, including through the CLI or MCP. A full-library LAN guest can
+still browse the original photos, but the private title, selection and captions are available to guests only when
+you explicitly share that story.
+
 **📖 Photo books.** Any story becomes a PDF to print: landscape A4 (or `--size letter`), 300 dpi, a cover from its
 first photos, then each chapter opening on its title and words, and the rest two to a page with their captions, dates
 and places. Photos are fitted, never cropped, except on the cover; videos are left out. Full-size copies are fetched
@@ -565,7 +575,7 @@ the rest about 2048 px). That's plenty for the model and for the grid, but blurr
 
 - **Opening a photo** (search, Time Machine, the games) shows the preview at once, then asks Photos for the full-size
   version and swaps it in (about 1 s; longer if iCloud is slow).
-- **Stories** fetch theirs when you play one, save one, or an agent saves one; **⬇ Download** and `review --export`
+- **Stories** fetch theirs when you play one, edit a saved one, or an agent saves one; **⬇ Download** and `review --export`
   wait for any still missing, so the file you send is sharp (1600 px, ~0.5 MB a photo).
 - `uv run photosearch fetch trip-2024-05-02` (or `2025`, or photo uuids) fetches ahead of time, e.g. before
   showing a story offline. `uv run photosearch thumbs` rebuilds thumbnails after changing their size.
