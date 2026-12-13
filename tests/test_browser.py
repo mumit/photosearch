@@ -232,15 +232,22 @@ def test_album_search_and_guest_preview_on_phone(lib, con):
              "document.querySelector('#racts a.pill').click()", 1),
             ("quote membership", "if (!document.querySelector('#albgrid .tile') || AL.scored || AL.ranked.length !== 1) "
              "throw new Error('wrong literal album'); document.getElementById('albsave').click()", 1),
-            ("guest preview", "document.getElementById('albshare').click()", 1),
+            ("guest preview", "if ($('albcount').textContent !== '1 item') throw new Error('wrong singular count'); "
+             "SERVER.lan = {pause_when_stale: true}; document.getElementById('albshare').click()", 1),
             ("guest selection", "if (document.querySelectorAll('#albguestgrid .tile').length !== 1 || "
              f"!document.querySelector('#albguestgrid .tile img')?.src.includes('{lib['beach0']}')) "
-             "throw new Error('wrong guest preview'); location.hash = 'search/beach%20dog?exclude=dog'", 1),
+             "throw new Error('wrong guest preview'); "
+             "if (!$('albguesttabs').textContent.includes('Proposed selection') || "
+             "!$('albguestcommand').textContent.includes('To start a fixed share') || "
+             "!$('albguestcommand').textContent.includes('matches at startup') || "
+             "[...$('albguestcommand').querySelectorAll('code')].some(code=>!code.textContent.includes('--pause-lan-when-stale'))) "
+             "throw new Error('wrong sharing instructions'); location.hash = 'search/beach%20dog?exclude=dog'", 1),
             ("exclusion", "document.querySelector('#racts a.pill').click()", 1),
             ("exclusion parity", "if (R.results.slice(0,7).map(p=>p.uuid).join() !== AL.ranked.slice(0,7).map(p=>p.uuid).join()) "
              "throw new Error('exclusion did not survive'); location.hash = 'search/dog?kind=video'", 1),
             ("video", "document.querySelector('#racts a.pill').click()", 1),
-            ("video moment", "if (R.results[0].at !== 6 || AL.ranked[0].at !== 6) throw new Error('wrong video evidence'); "
+            ("video moment", "if (R.results[0].at !== 6 || AL.ranked[0].at !== 6 || $('albcount').textContent !== '1 item') "
+             "throw new Error('wrong video match'); "
              "location.hash = 'album/new?q=beach&after=2100-01-01'", 1),
             ("empty album", "document.getElementById('albsave').click()", 1),
             ("pending album", "if (!AL.pending || !document.getElementById('albsave').disabled) throw new Error('not pending')", 0),

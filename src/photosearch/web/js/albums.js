@@ -5,6 +5,7 @@
 const AL = { a: null, ranked: [], pinnedExtra: [], n: null, scored: true, timer: 0, isNew: false,
              del: false, pending: false, request: 0, preview: null };
 const albumSummary = a => [a.q ? `“${esc(a.q)}”` : "", ...Object.entries(a.filters || {}).filter(([, v]) => v).map(([k, v]) => esc(CHIP[k] ? CHIP[k](v) : v))].filter(Boolean).join(" · ");
+const albumItemCount = n => `${n.toLocaleString()} ${n === 1 ? "item" : "items"}`;
 views.albums = async () => {
   $("albumgrid").innerHTML = skeleton(4, .75);
   try {
@@ -12,7 +13,7 @@ views.albums = async () => {
     $("albumgrid").innerHTML = r.map(x => `<a class="poster" href="#album/${x.id}">
         ${x.cover ? `<img loading="lazy" src="/thumb/${x.cover}.jpg" alt="">` : ""}
         ${x.new ? `<span class="by">+${x.new} new since copied to ${inPhotos("Photos", "a folder")}</span>` : ""}
-        <div class="pt"><h3>${esc(x.name)}</h3><small>${x.n.toLocaleString()} photos · ${albumSummary(x)}</small></div></a>`).join("")
+        <div class="pt"><h3>${esc(x.name)}</h3><small>${albumItemCount(x.n)} · ${albumSummary(x)}</small></div></a>`).join("")
       + `<a class="poster newalb" href="#album/new"><span>＋</span><div class="pt"><h3>New album</h3><small>from any search, person or place</small></div></a>`;
   } catch (e) { $("albumgrid").innerHTML = `<p class="status">${esc(e.message)}</p>`; }
   api("/api/dupes", { limit: 3 }).then(r => {
@@ -93,8 +94,8 @@ function albumRender() {
   const miss = AL.scored ? AL.ranked.filter(x => !inSet.has(x.uuid)).slice(0, 36) : [];
   const proposed = AL.ranked[AL.n - 1]?.members;
   const total = AL.pending ? AL.preview.pinned_total : proposed ?? AL.preview.n;
-  $("albcount").textContent = `${total.toLocaleString()} photos` + (AL.pending ? ` · ${(proposed ?? total).toLocaleString()} after review`
-    : total > members.length ? ` · ${members.length.toLocaleString()} shown` : "");
+  $("albcount").textContent = albumItemCount(total) + (AL.pending ? ` · ${albumItemCount(proposed ?? total)} after review`
+    : total > members.length ? ` · ${albumItemCount(members.length)} shown` : "");
   $("albtaught").textContent = a.removed.length || a.pinned.length
     ? `taught by ${[a.removed.length && `${a.removed.length} taken out`, a.pinned.length && `${a.pinned.length} always in`].filter(Boolean).join(", ")}` : "";
   const acts = (x, inAlbum) => `<div class="tacts">${inAlbum ? `<button data-a="out" title="not this one: take it out, and find fewer like it">✕</button>` : ""}
@@ -143,7 +144,7 @@ async function albumSave(confirmMatches = false) {
       AL.pending = AL.scored && r.threshold == null;
       if (!AL.pending) AL.n = null;
       $("albsave").hidden = !AL.pending;
-      $("albstatus").textContent = `saved ✓ · ${r.n.toLocaleString()} photos`;
+      $("albstatus").textContent = `saved ✓ · ${albumItemCount(r.n)}`;
       if (AL.preview) albumRender();
       if (!$("albguest").hidden) albumGuestPreview(AL.guestView);
     }
@@ -168,12 +169,13 @@ async function albumGuestPreview(view, append = false) {
     AL.guestPhotos = [...(append ? AL.guestPhotos : []), ...r.items];
     const mode = r.mode === "fixed" ? "Fixed selection" : r.mode === "live" ? "Includes new matches" : "No active share for this album";
     status.textContent = r.totals[view] ? mode : mode + " · No items in this view";
-    const labels = { candidate: "Share these photos", current: "Currently shared", added: "Would add", removed: "Would remove" };
+    const labels = { candidate: "Proposed selection", current: "Currently shared", added: "Would add", removed: "Would remove" };
     const views = r.mode === "fixed" ? Object.keys(labels) : r.mode === "live" ? ["candidate", "current"] : ["candidate"];
     $("albguesttabs").innerHTML = views.map(key => `<button class="ghost" data-view="${key}" aria-pressed="${key === view}">${labels[key]} · ${r.totals[key].toLocaleString()}</button>`).join(" ");
-    const pause = SERVER.lan?.pause_when_stale ? " --pause-lan-when-stale" : "";
-    const command = `photosearch serve --lan --share-album ${a.id}${pause}`;
-    $("albguestcommand").innerHTML = `To share this selection, restart with <code>${esc(command + (r.mode === "fixed" ? " --refresh-share" : ""))}</code>.
+    const command = `photosearch serve --lan --share-album ${a.id}${SERVER.lan?.pause_when_stale ? " --pause-lan-when-stale" : ""}`;
+    const fixedAction = r.mode === "fixed" ? "To replace the shared selection" : "To start a fixed share";
+    $("albguestcommand").innerHTML = `${fixedAction}, restart with <code>${esc(command + (r.mode === "fixed" ? " --refresh-share" : ""))}</code>.
+      The fixed selection uses the matches at startup, which can change after this preview.
       To include new matches automatically after reviewing the changes, use <code>${esc(command + " --include-new-matches")}</code>.`;
     bindGrid($("albguestgrid"), AL.guestPhotos);
     more.hidden = !r.more;
