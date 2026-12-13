@@ -1,6 +1,6 @@
 """Every test runs against a fresh copy of a made-up library (tests/library.py), with a fake search model, and with
 everything that would touch the Photos app or iCloud replaced: nothing here reads or writes the real library."""
-import os, shutil, sys, tempfile
+import os, shutil, socket, sys, tempfile
 from pathlib import Path
 
 import numpy as np
@@ -71,6 +71,9 @@ def no_photos_app(name, uuids):
 def offline():
     """For the whole run: the fake model, and no Photos app, iCloud or smart-search service."""
     with pytest.MonkeyPatch.context() as mp:
+        # HTTPServer resolves the bind address to populate an unused server_name. Keep the real sockets
+        # for HTTP and LAN tests while avoiding a DNS lookup when a synthetic server starts.
+        mp.setattr(socket, "getfqdn", lambda address="": address or "localhost")
         mp.setattr(embed, "embed_query", fake_embed)
         mp.setattr(embed, "model", lambda audio=False: None)
         mp.setattr(config, "APP_SUPPORT", WORK / "user")
