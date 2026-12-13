@@ -28,6 +28,7 @@ class FamilyShare:
         self.kind, self.id = kind, collection_id.upper() if kind == "photos-album" else collection_id
         self.con, self.lock = db(), Lock()
         self.library = index_library(self.con)
+        self.identity = None
         self.revision = self.cached = None
 
     def close(self):
@@ -35,17 +36,40 @@ class FamilyShare:
             self.con.close()
 
     def validate(self):
-        if self.kind != "album":
-            return self.collection()[0]
-        # Reading a smart album's definition doesn't need the model. Rank it when a guest asks for members.
+        """Bind this server to the collection selected at startup."""
         try:
-            album = albums.load_album(self.id)
+            if self.kind == "photos-album":
+                self.identity = self.library
+                return self.collection()[0]
+            if self.kind == "story":
+                review = stories.share_review(self.id)
+                self.identity = review["collection_id"]
+                return self.collection()[0]
+            # Reading a smart album's definition doesn't need the model. Rank it on guest requests.
+            album = albums.album_with_identity(self.id)
+            self.identity = album["collection_id"]
             title = album["name"]
             if isinstance(title, str) and title.strip():
                 return title
-        except (LookupError, OSError, ValueError, TypeError) as ex:
-            raise LookupError("the shared smart album is unavailable") from ex
+        except (LookupError, OSError, ValueError, TypeError, AttributeError) as ex:
+            raise LookupError("the shared collection is unavailable") from ex
         raise LookupError("the shared smart album needs a name")
+
+    def saved_collection(self):
+        saved = albums.load_album(self.id) if self.kind == "album" else stories.saved_review(self.id)
+        if not saved or saved.get("collection_id") != self.identity:
+            raise LookupError("the shared collection has changed")
+        return saved
+
+    def require_current(self):
+        """Check that guests can still sign in to this grant without ranking an album."""
+        try:
+            if self.kind == "photos-album":
+                self.collection()
+            else:
+                self.saved_collection()
+        except (LookupError, OSError, ValueError, TypeError, AttributeError) as ex:
+            raise LookupError("the shared collection is unavailable") from ex
 
     def source_revision(self):
         if self.kind == "photos-album":
@@ -61,12 +85,10 @@ class FamilyShare:
 
     def load(self):
         if self.kind == "album":
-            album = albums.load_album(self.id)
+            album = self.saved_collection()
             return album["name"], dict.fromkeys(albums.album_members(self.con, album), "")
         if self.kind == "story":
-            review = stories.saved_review(self.id)
-            if not review:
-                raise LookupError("save a reviewed story before sharing it")
+            review = self.saved_collection()
             return review["title"], {p["uuid"]: p.get("caption", "") for c in review["chapters"] for p in c["photos"]}
         album = next((a for a in photos_albums(self.library) if a.uuid.upper() == self.id), None)
         if album is None:

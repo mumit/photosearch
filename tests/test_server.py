@@ -121,11 +121,24 @@ def test_writes_from_other_origins_are_refused(srv):
 
 def test_album_round_trip(srv, photos_app):
     a = srv.json("/api/album", dict(name="Dog", q="dog", n=4))
-    assert a == dict(id="dog", n=4)
+    assert (a["id"], a["n"]) == ("dog", 4)
+    assert a["collection_id"] == srv.json("/api/album?id=dog")["album"]["collection_id"]
     assert len(srv.json("/api/album?id=dog")["photos"]) == 4
     assert srv.json("/api/album_photos", dict(id="dog")) == dict(added=4, total=4)
     assert srv.json("/api/album_delete", dict(id="dog")) == {}
     assert srv.json("/api/albums") == []
+
+
+def test_stale_album_editor_cannot_edit_delete_or_copy_replacement(srv, photos_app):
+    original = srv.json("/api/album", dict(name="Dog", q="dog", n=4))
+    srv.json("/api/album_delete", original)
+    replacement = srv.json("/api/album", dict(name="Dog", q="beach", n=4))
+    assert replacement["id"] == original["id"]
+    assert srv.post("/api/album", dict(original, name="Dog", q="snow"))[0] == 400
+    assert srv.post("/api/album_delete", original)[0] == 400
+    assert srv.post("/api/album_photos", original)[0] == 400
+    assert photos_app.added == []
+    assert srv.json("/api/album?id=dog")["album"]["q"] == "beach"
 
 
 @pytest.mark.parametrize("body", [dict(name=""), dict(name="x"), [1, 2], "null", b"{not json", dict(id="../x", name="x", q="y")])

@@ -9,6 +9,7 @@ import pytest
 
 from photosearch import albums, cli, family, lan, stories
 from photosearch.config import THUMBS
+from photosearch.shared import write_json
 from server import Server
 
 
@@ -158,6 +159,110 @@ def test_smart_album_defers_membership_and_denies_access_if_it_cannot_rank(lib, 
         assert srv.get("/api/share", **signed)[0] == 404
         assert calls == [aid]
         assert srv.get(f"/thumb/{lib['beach0']}.jpg", **signed)[0] == 404
+
+
+@pytest.mark.parametrize("kind", ["album", "story"])
+def test_share_follows_one_creation_across_edits_and_restarts(lib, con, guest_server, kind):
+    before, after = lib["beach0"], lib["dog0"]
+    if kind == "album":
+        body = dict(name="Family favourites", filters=dict(person="Sam"))
+        old = albums.save_album(con, body)
+        aid = old["id"]
+        scope = dict(share_album=aid)
+        save = lambda uuid: albums.save_album(con, dict(body, pinned=[uuid], removed=[before]))
+        edit = lambda: albums.save_album(con, dict(body, id=aid, name="Family weekends"))
+        delete = lambda: albums.delete_album(aid)
+        load = lambda: albums.load_album(aid)
+    else:
+        scope = dict(share_story="story-shared")
+        save_story(before)
+        save = save_story
+        edit = lambda: stories.save_review(dict(load(), title="Family weekends"))
+        delete = lambda: (stories.REVIEWS / "story-shared.json").unlink()
+        load = lambda: stories.saved_review("story-shared")
+    original_id = load()["collection_id"]
+    thumb = f"/thumb/{before}.jpg"
+    new_thumb = f"/thumb/{after}.jpg"
+
+    with guest_server(**scope) as srv:
+        code, cookie = login(srv)
+        signed = guest(cookie)
+        assert srv.get(thumb, **signed)[1]["cache-control"] == "no-store"
+        edit()
+        assert load()["collection_id"] == original_id
+        assert srv.json("/api/share", **signed)["title"] == "Family weekends"
+    with guest_server(**scope) as srv:
+        assert srv.get(thumb, **signed)[0] == 200
+        delete()
+        assert srv.get(thumb, **signed)[0] == 404
+        save(after)
+        assert load()["collection_id"] != original_id
+        for path in (thumb, new_thumb, "/api/share"):
+            assert srv.get(path, **signed)[0] == 404
+        assert srv.post("/login", dict(code=code), **guest())[0] == 403
+    with guest_server(**scope) as srv:
+        for path in (thumb, new_thumb, "/api/share"):
+            assert srv.get(path, **signed)[0] == 401
+        assert srv.post("/login", dict(code=code), **guest())[0] == 403
+        new_code, new_cookie = login(srv)
+        assert new_code != code
+        assert srv.get(thumb, **guest(new_cookie))[0] == 404
+        assert srv.get(new_thumb, **guest(new_cookie))[0] == 200
+
+
+@pytest.mark.parametrize("kind", ["album", "story"])
+def test_selecting_a_legacy_share_rotates_credentials(lib, con, guest_server, kind):
+    if kind == "album":
+        aid = albums.save_album(con, dict(name="Sea", q="beach", n=3))["id"]
+        path = albums.ALBUMS / f"{aid}.json"
+        scope = dict(share_album=aid)
+    else:
+        aid = "story-shared"
+        save_story(lib["beach0"])
+        path = stories.REVIEWS / f"{aid}.json"
+        scope = dict(share_story=aid)
+    content = json.loads(path.read_text())
+    del content["collection_id"]
+    write_json(path, content)
+    write_json(lan.LAN_FILE, dict(scope=[kind, aid], passcode="maple-river-42", sessions=["previous"],
+                                  generation="previous"))
+
+    with guest_server(**scope) as srv:
+        assert json.loads(path.read_text())["collection_id"]
+        assert srv.get("/api/share", **guest("ps_session=previous"))[0] == 401
+        assert srv.post("/login", dict(code="maple-river-42"), **guest())[0] == 403
+        assert srv.json("/api/share", **guest(login(srv)[1]))["items"]
+
+
+def test_replacing_a_review_with_an_agent_revokes_its_grant(lib, con, guest_server, monkeypatch):
+    from photosearch import mcp_server
+
+    save_story(lib["beach0"])
+    monkeypatch.setattr(mcp_server, "con", con)
+    with guest_server(share_story="story-shared") as srv:
+        code, cookie = login(srv)
+        replacement = [dict(title="New chapter", photos=[dict(uuid=lib["dog0"], caption="A dog")])]
+        mcp_server.save_story("story-shared", "New story", "", replacement, replace=True)
+        assert srv.get("/api/share", **guest(cookie))[0] == 404
+        assert srv.get(f"/thumb/{lib['dog0']}.jpg", **guest(cookie))[0] == 404
+        assert srv.post("/login", dict(code=code), **guest())[0] == 403
+
+
+def test_pending_semantic_album_does_not_admit_future_candidates(lib, con, guest_server):
+    body = dict(name="Next beach trip", q="beach", filters=dict(after="2100-01-01"), n=1)
+    aid = albums.save_album(con, body)["id"]
+    assert albums.load_album(aid)["threshold"] is None
+    with guest_server(share_album=aid) as srv:
+        signed = guest(login(srv)[1])
+        assert srv.json("/api/share", **signed)["items"] == []
+        candidates = [lib[key] for key in ("beach0", "dog0", "snow0")]
+        con.executemany("update photos set date='2100-01-02' where uuid=?", [(uuid,) for uuid in candidates])
+        con.commit()
+        assert len(albums.album_rank(con, albums.load_album(aid))) == len(candidates)
+        assert srv.json("/api/album?id=" + aid)["photos"] == []
+        assert srv.json("/api/share", **signed)["items"] == []
+        for uuid in candidates:
+            assert srv.get(f"/thumb/{uuid}.jpg", **signed)[0] == 404
 
 
 def test_native_album_uses_bound_library_uuid_and_live_membership(lib, con, tmp_path, monkeypatch, guest_server, capsys):

@@ -4,13 +4,32 @@ import numpy as np
 import pytest
 
 from photosearch import albums, config
+from photosearch.shared import write_json
 from library import axis, unit
 
 
 def test_create_keeps_the_chosen_size(con):
     a = albums.save_album(con, dict(name="Beach days", q="beach", n=5))
-    assert a == dict(id="beach-days", n=5)
-    assert len(albums.album_view(con, "beach-days")["photos"]) == 5
+    assert (a["id"], a["n"]) == ("beach-days", 5)
+    view = albums.album_view(con, "beach-days")
+    assert a["collection_id"] == view["album"]["collection_id"]
+    assert len(view["photos"]) == 5
+
+
+def test_an_edit_keeps_the_identity_assigned_while_a_legacy_album_ranks(con, monkeypatch):
+    aid = "beach"
+    write_json(albums.ALBUMS / f"{aid}.json", dict(id=aid, name="Beach", q="beach", threshold=0.9))
+    rank = albums.album_rank
+    migrated = []
+
+    def rank_after_migration(*args, **kwargs):
+        migrated.append(albums.album_with_identity(aid)["collection_id"])
+        return rank(*args, **kwargs)
+
+    monkeypatch.setattr(albums, "album_rank", rank_after_migration)
+    saved = albums.save_album(con, dict(id=aid, name="Summer", q="beach", n=4))
+    assert saved["collection_id"] == migrated[0] == albums.load_album(aid)["collection_id"]
+    assert albums.load_album(aid)["name"] == "Summer"
 
 
 def test_a_new_album_never_overwrites_one_with_the_same_name(con):
@@ -148,6 +167,19 @@ def test_an_album_deleted_while_copying_isnt_an_error(con, monkeypatch):
     monkeypatch.setattr(albums.photos_app, "add_to_photos_album", copy)
     assert albums.album_to_photos(con, "dog") == dict(added=4, total=4)
     assert albums.albums(con) == []
+
+
+def test_copying_does_not_record_sync_on_a_replacement(con, monkeypatch):
+    original = albums.save_album(con, dict(name="Dog", q="dog", n=4))
+
+    def copy(name, uuids):
+        albums.delete_album("dog")
+        albums.save_album(con, dict(name=name, q="beach", n=3))
+        return len(uuids)
+
+    monkeypatch.setattr(albums.photos_app, "add_to_photos_album", copy)
+    assert albums.album_to_photos(con, original["id"], original["collection_id"]) == dict(added=4, total=4)
+    assert "photos_album" not in albums.load_album("dog")
 
 
 def test_album_vector_is_unit_length(lib, con):

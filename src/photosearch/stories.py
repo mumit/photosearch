@@ -249,6 +249,19 @@ def saved_review(rid):
     return review if review and review.get("made_by") != "auto" else None
 
 
+def share_review(rid):
+    """Give a legacy reviewed story a creation ID when the owner selects it for sharing."""
+    path = review_path(rid)
+    with held(rid, directory=path.parent):
+        review = saved_review(rid)
+        if review is None:
+            raise LookupError("save a reviewed story before sharing it")
+        if not review.get("collection_id"):
+            review["collection_id"] = uuid4().hex
+            write_json(path, review, indent=1, ensure_ascii=False)
+        return review
+
+
 def _with_reset_identity(preview, previous):
     if previous and "draft_id" in previous:
         preview = dict(preview, draft_id=previous["draft_id"])
@@ -268,7 +281,7 @@ def load_review(con, rid, make=False):
 
 def stories(con):
     """Every trip and year, newest first: its saved review's title and author if it has one, else what was detected."""
-    made = {f.stem: r for f in REVIEWS.glob("*.json") if (r := saved_review(f.stem))} if REVIEWS.exists() else {}
+    made = {f.stem: r for f in REVIEWS.glob("*.json") if STORY_ID.fullmatch(f.stem) and (r := saved_review(f.stem))}
     own = sorted((r for r in made.values() if r.get("kind") == "own"), key=lambda r: r["end"], reverse=True)
     def story(rid, start, end, **x):
         r = made.get(rid, {})

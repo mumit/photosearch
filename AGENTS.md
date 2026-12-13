@@ -89,7 +89,9 @@ Update this section when something finishes or starts.
   [synthetic scan benchmark](FINDINGS.md#cold-duplicate-scans) for timings and peak memory at 17k and 100k photos.
 - **Safe rebuilds:** built. Use `store.media_root(con)` for derived media so readers follow the active index
   after a rebuild. Keep saved choices in the data folder.
-- **Scoped family sharing:** built and tested on synthetic collections. `serve --lan` can limit guests to one Apple Photos album, smart album, or saved story while the Mac keeps its normal views.
+- **Scoped family sharing:** built and tested on synthetic collections. `serve --lan` can limit guests to one Apple
+  Photos album, smart album, or saved story while the Mac keeps its normal views. A collection keeps its creation ID
+  through edits. A replacement requires resharing, and an uncalibrated semantic album keeps only its visible pins.
 
 - **Local video indexing while serving:** built. The page, CLI and MCP report coverage and missing ffmpeg. Tested with synthetic videos.
 - **Search startup progress:** built. Serve answers while it loads the model and prepares labels, with status and a local Retry.

@@ -103,9 +103,15 @@ async function albumSave() {
   const a = AL.a;
   try {
     const r = await post("/api/album", { ...a, name: $("albname").value.trim(), q: $("albq").value.trim(), n: AL.scored ? AL.n : undefined });
-    if (AL.isNew) { AL.isNew = false; location.replace("#album/" + r.id); return; }
-    $("albstatus").textContent = `saved ✓ · ${r.n.toLocaleString()} photos`;
-  } catch (e) { $("albstatus").textContent = "not saved: " + e.message; }
+    if (AL.a !== a) return false;
+    a.id = r.id; a.collection_id = r.collection_id;
+    if (AL.isNew) { AL.isNew = false; location.replace("#album/" + r.id); }
+    else $("albstatus").textContent = `saved ✓ · ${r.n.toLocaleString()} photos`;
+    return true;
+  } catch (e) {
+    if (AL.a === a) $("albstatus").textContent = "not saved: " + e.message;
+    return false;
+  }
 }
 $("albn").oninput = () => { AL.n = +$("albn").value; albumChanged(); };
 $("albname").oninput = () => { AL.a.name = $("albname").value; if (!AL.isNew) albumChanged(); };
@@ -113,15 +119,20 @@ $("albq").onchange = () => { AL.a.q = $("albq").value.trim(); AL.a.threshold = n
 $("albsave").onclick = () => { if (!$("albname").value.trim()) { $("albname").focus(); $("albstatus").textContent = "give it a name first"; return; } albumSave(); };
 $("albshow").onclick = () => openFrame({ list: albumMembers(), title: AL.a.name });
 $("albphotos").onclick = async () => {
+  const a = AL.a;
   $("albphotos").disabled = true; $("albstatus").textContent = inPhotos("copying into Photos…", "making links…");
-  try { await albumSave(); const r = await post("/api/album_photos", { id: AL.a.id });
-        $("albstatus").textContent = `${inPhotos("Photos now has", "Photosearch albums has")} “${AL.a.name}”: ${r.added ? `${r.added} added` : "already up to date"} (${r.total} in all)`; }
+  try {
+    if (!await albumSave()) return;
+    const r = await post("/api/album_photos", { id: a.id, collection_id: a.collection_id });
+    if (AL.a === a) $("albstatus").textContent = `${inPhotos("Photos now has", "Photosearch albums has")} “${a.name}”: ${r.added ? `${r.added} added` : "already up to date"} (${r.total} in all)`;
+  }
   catch (e) { $("albstatus").textContent = e.message; }
-  $("albphotos").disabled = false;
+  finally { $("albphotos").disabled = false; }
 };
 $("albdel").onclick = async () => {  // two taps, no browser dialog
   if (!AL.del) { AL.del = true; $("albdel").textContent = `Tap again to delete (${inPhotos("Photos", "the folder of links")} keeps any copy)`; return; }
-  try { await post("/api/album_delete", { id: AL.a.id }); go("albums"); } catch (e) { $("albstatus").textContent = e.message; }
+  try { await post("/api/album_delete", { id: AL.a.id, collection_id: AL.a.collection_id }); go("albums"); }
+  catch (e) { $("albstatus").textContent = e.message; }
 };
 leave.album = () => { if (AL.timer && !AL.isNew) albumSave(); };  // a new album is saved only by its Save button
 
