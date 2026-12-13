@@ -116,6 +116,7 @@ Update this section when something finishes or starts.
   the same ID. Tested with synthetic Photos assets, including an interrupted refresh.
 - **Explicit state machines:** done (`states.py`, `photosearch states`). The index job, recreation, story author and
   game are moved only through their machines; the index stage and fetches are checked by name.
+- **Local-only smart search:** built. The browser, `serve --local-only` and `PHOTOSEARCH_LOCAL_ONLY=1` can use keyword rules and skip Jev checks with a key present.
 - **Smart search without a key:** done. Keyword rules read the search box on the Mac when there's no Jev key, close
   to Jev (FINDINGS.md, Smart search without Jev); Jev still reads it with a key, and checking the results still
   needs Jev. Never train a model on Jev's answers (TypeSafe's terms). The `box` and `box-jev` evals in `data/eval/`

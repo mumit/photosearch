@@ -281,11 +281,19 @@ things (on 40 searches, 198 of 200 answers right against the rules' 196; see
 [FINDINGS.md](FINDINGS.md#smart-search-without-jev-keyword-rules-and-laya)). With a key it also checks the first 40
 photos: each is described in words (when it was taken, Photos' labels, what the model sees, how many named people,
 how bright and colourful it is) and Jev says which look right, which nudges their order. That helps most with how a
-photo looks ("black and white", "a storm"), adds about a third of a second, and says "✨ checked" by the results (see
-[FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev)). Jev gets your words, with names replaced by
-"someone", and those descriptions: never a photo, a name, a place or words read from a photo. If Jev can't answer,
-the rules read the box. Untick ✨ in the filters to turn it all off. Put the key in a `.env` file next to `data/` (at
-the top of the checkout, where it's git-ignored).
+photo looks ("black and white", "a storm"), adds about a third of a second, and says "✨ checked by Jev" by the results (see
+[FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev)). TypeSafe receives the query in both steps, with
+indexed names and unambiguous first names replaced by "someone". Other words you type, including place names,
+unrecognized names and quoted text, can still be sent. The result descriptions include the month and time of day,
+Photos labels, model labels, the count of named people, image properties and flags. Photo files, stored location
+fields, stored names and text extracted by OCR are omitted from the descriptions.
+
+The filters show which provider is selected. Tick **Local only** to keep keyword filters on the Mac and skip Jev's
+result check, even with a key. The choice is saved in that browser. Use `photosearch serve --local-only` for every
+browser on that server, or set `PHOTOSEARCH_LOCAL_ONLY=1` in the process environment to disable both Jev stages
+including Jev-specific CLI evaluations. Ordinary CLI and MCP searches already run locally. If Jev can't answer, the
+rules still read the box. Untick ✨ to turn smart search off. Put the optional key in a `.env` file next to `data/`
+(at the top of the checkout, where it's git-ignored) or in the environment.
 
 ```
 TYPESAFE_API_KEY=...
@@ -541,7 +549,7 @@ Settings → iCloud → Download Originals to this Mac** (this needs disk space 
 | `ROADMAP.md` | What to build next, in order |
 | `FINDINGS.md` | What the experiments found, and how each setting was chosen |
 | `data/reviews/` | Saved story picks and captions, one JSON file per year (`2025.json`) or trip (`trip-2024-05-02.json`) |
-| `.env` | Optional `TYPESAFE_API_KEY`, so Jev reads ✨ smart search and checks the first results (git-ignored) |
+| `.env` | Optional `TYPESAFE_API_KEY` for the two smart search stages (git-ignored). Set `PHOTOSEARCH_LOCAL_ONLY=1` in the process environment to disable Jev with a key present. |
 | `data/index.sqlite` | One row per photo: date, place, GPS, people, albums, Apple's labels, and its 768-number vector. Also the dates you gave photos without a real one (table `redated`, with the date Photos has), and a vector for each video's frames and pieces of sound (table `clips`) |
 | `data/thumbs/` | Small JPEG previews for the web page (512 px) |
 | `data/frames/` | A frame every 3 s of each video (512 px), for showing the moment a search found |

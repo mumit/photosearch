@@ -112,6 +112,9 @@ def make_server(a):
 
     split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()]
 
+    def local_search(q):
+        return getattr(a, "local_only", False) or q.get("local_only") == "1"
+
     def api_search(q):
         f = dict(person=split(q.get("person")), after=q.get("after"), before=q.get("before"), kind=q.get("kind"),
                  place=q.get("place"), months=SEASONS.get(q.get("season")))
@@ -120,10 +123,13 @@ def make_server(a):
             return similar(con, q["like"], k, **f)
         if not q.get("q"):  # just filters, e.g. a person picked from the suggestions
             return best_of(con, k, **f)
-        res = search(con, q["q"], max(k, CHECK_N) if q.get("check") else k, split(q.get("exclude")), **f)
-        if q.get("check"):  # ✨ on: Jev checks the first photos (checks.py)
-            res, done = check(con, q["q"], res)
-            return Checked(res[:k], checked=done)
+        use_jev = q.get("check") and smartbox.jev_enabled(local_search(q))
+        res = search(con, q["q"], max(k, CHECK_N) if use_jev else k, split(q.get("exclude")), **f)
+        if q.get("check"):
+            if use_jev:
+                res, done = check(con, q["q"], res, local=local_search(q))
+                return Checked(res[:k], checked=done)
+            return Checked(res, checked=False)
         return res
 
     def api_eval_sheet(q):  # a blind sheet to judge (Play → Judge a test), with what the tiles need to lay out
@@ -133,11 +139,13 @@ def make_server(a):
             sh["x"], sh["y"] = ([info.get(u, dict(gone=True)) for u in sh[r]] for r in ("x", "y"))  # numbers stay put
         return sh
 
-    def api_parse(q):  # the smart search box: Jev reads it with a key, keyword rules without (smartbox.py)
-        if not q.get("q"):
-            return dict(enabled=True, jev=bool(smartbox.jev_key()))
-        filters, by = parse_query(con, q["q"])
-        return dict(enabled=True, jev=bool(smartbox.jev_key()), filters=filters, by=by)
+    def api_parse(q):
+        local = local_search(q)
+        info = dict(enabled=True, jev=smartbox.jev_enabled(local))
+        if q.get("q"):
+            filters, by = parse_query(con, q["q"], local=local)
+            info.update(filters=filters, by=by)
+        return info
 
     def api_open(q):  # reveal in Photos via AppleScript, or a folder's file in Finder (on this Mac's screen, so only for this Mac)
         import subprocess
