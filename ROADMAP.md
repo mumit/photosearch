@@ -19,6 +19,9 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- Folder libraries use whole-file hashes to distinguish files with matching prefixes and suffixes. Copies and
+  moves keep their ID, and old IDs are kept when their original file can be identified.
+
 - `photosearch index --rebuild` builds and checks a replacement before publishing it, with saved dates, stories, picks and other choices kept in place.
 
 - Edits and crops refresh the search index and cached media under the same photo ID. Names and file moves update source paths, and an interrupted refresh carries on at the next index run.

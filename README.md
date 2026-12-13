@@ -147,7 +147,10 @@ PHOTOSEARCH_DATA=~/photosearch-scans uv run photosearch index --library ~/Pictur
 Dates and time zones come from each file's EXIF (a video's from its own tags), places from its GPS, named on the
 Mac from GeoNames' list of towns (downloaded once, 11 MB; [CC BY](https://www.geonames.org)), albums from the
 folder a photo is in, and what's in it from Apple's Vision. RAW files are read through Apple's ImageIO. Moving or
-renaming a file keeps it in the index. People's names aren't in a folder, so the people features stay empty (and
+renaming a file keeps its ID, and byte-for-byte copies count once. After upgrading an older folder index,
+the first scan reads each entire file once. If two different files shared an old ID, Photosearch keeps that ID
+only when it can identify which file was indexed. Saved choices for an ambiguous ID stay in the data folder.
+People's names aren't in a folder, so the people features stay empty (and
 Recreate This is hidden). Where the page would send photos to an album in Photos (Copy to Photos, Tidy up, an agent's
 `make_album`), it makes a folder of links in `~/Pictures/Photosearch albums` instead, and **Open in Photos** shows the
 file in Finder. Nothing in the photo folder is changed.
@@ -183,8 +186,7 @@ redone ones (see [FINDINGS.md](FINDINGS.md)). Videos' sound and frames wait for 
 uv run photosearch index --vision-tokens 70
 ```
 
-Use one setting for the whole index (it's recorded, and `index` refuses to mix). To switch, delete the `data/` folder
-and re-index.
+Use one setting for the whole index. To switch, run `photosearch index --rebuild --vision-tokens N` with the new value.
 
 ### Videos: what's heard in them, and later moments
 
