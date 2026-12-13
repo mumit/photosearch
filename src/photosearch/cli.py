@@ -33,6 +33,7 @@ from .explore import on_this_day
 from .stories import REVIEWS, auto_review, date_range, load_review, render_review, save_review, story_uuids
 from .photos_app import add_now, cmd_add_to_album, cmd_fetch, fetch_large, needs_fetch
 from .server import cmd_serve
+from .family import photos_albums
 from .demo import cmd_demo_check
 from .evals import cmd_eval
 from .videos import cmd_download_videos, cmd_videos
@@ -115,6 +116,10 @@ def cmd_status(a):
 
 
 def cmd_library(a):
+    if a.albums:
+        for album in photos_albums(a.library or index_library()):
+            print(f"{album.uuid}  {' / '.join([*album.folder_names, album.title])}")
+        return
     lib = photos_db(a.library)
     print(lib.library_path, len(visible_photos(lib)))
 
@@ -163,7 +168,11 @@ def main():
     p.add_argument("--locked", action="store_true", help=argparse.SUPPRESS)  # its parent holds the Photos lock
     p.set_defaults(fn=cmd_add_to_album)
     p = sub.add_parser("serve"); p.add_argument("--port", type=int, default=8765)
-    p.add_argument("--lan", action="store_true", help="also let phones and tablets on this network in, with a passcode")
+    p.add_argument("--lan", action="store_true", help="let phones and tablets sign in on this network (full library unless a share is selected)")
+    share = p.add_mutually_exclusive_group()
+    share.add_argument("--share-album", metavar="ID", help="with --lan: share only this saved Photosearch smart album")
+    share.add_argument("--share-photos-album", metavar="UUID", help="with --lan: share only this Apple Photos album (see library --albums)")
+    share.add_argument("--share-story", metavar="ID", help="with --lan: share only this saved reviewed story")
     p.add_argument("--new-passcode", action="store_true", help="with --lan: a new passcode, and every device signs in again")
     p.add_argument("--demo", action="store_true", help="presenter mode, for recording: only a demo's index (PHOTOSEARCH_DATA), "
                    "nothing about this Mac or how phones get in")
@@ -240,7 +249,8 @@ def main():
     p = sub.add_parser("status", help="how much of the library search can find so far, and what fills each gap")
     p.set_defaults(fn=cmd_status)
     p = sub.add_parser("library", help="which Photos library it reads (the index's, else the system one), and how many items")
-    p.add_argument("--library"); p.set_defaults(fn=cmd_library)
+    p.add_argument("--library"); p.add_argument("--albums", action="store_true", help="list Apple Photos albums by UUID and folder")
+    p.set_defaults(fn=cmd_library)
     p = sub.add_parser("update", help="install the newest release from PyPI (a git checkout uses git pull)")
     p.add_argument("--check", action="store_true", help="only say whether there's a newer one"); p.set_defaults(fn=cmd_update)
     p = sub.add_parser("download-videos", help="download videos (by uuid) from iCloud into a folder; used by `videos --icloud`")

@@ -1,7 +1,8 @@
 """`serve --lan`: phones and tablets on the home Wi-Fi, with a family passcode."""
-import hmac, json, os, secrets, socket, threading, time
+import hmac, json, secrets, socket, threading, time
 
 from .config import DATA
+from .shared import updating
 
 LAN_FILE = DATA / "lan.json"
 WORDS = ("maple river otter cedar harbor meadow pebble lantern comet willow ember canyon falcon juniper orchard summit "
@@ -22,17 +23,21 @@ class LanAccess:
     """`serve --lan`: phones and tablets on the home network may use the page after typing the family passcode once;
     each device then keeps a cookie that `serve --lan --new-passcode` revokes. Wrong guesses lock that device out,
     for longer each time."""
-    def __init__(self, port, new=False):
-        st = {} if new or not LAN_FILE.exists() else json.loads(LAN_FILE.read_text())
-        if not st.get("passcode"):
-            st = dict(passcode=f"{secrets.choice(WORDS)}-{secrets.choice(WORDS)}-{10 + secrets.randbelow(90)}", sessions=[])
+    def __init__(self, port, new=False, scope=None):
+        scope = list(scope) if scope else None
+        with updating(LAN_FILE) as st:
+            if new or not st.get("passcode") or st.get("scope") != scope:
+                previous = st.get("passcode")
+                code = previous
+                while code == previous:
+                    code = f"{secrets.choice(WORDS)}-{secrets.choice(WORDS)}-{10 + secrets.randbelow(90)}"
+                st.clear()
+                st.update(passcode=code, sessions=[], scope=scope)
+            if "generation" not in st:
+                st["generation"] = secrets.token_urlsafe(24)
         self.st, self.port, self.ip, self.fails, self.lock = st, port, lan_ip(), {}, threading.Lock()
-        self.save()
         name = socket.gethostname().lower().removesuffix(".local")
         self.hosts = {f"{h}:{port}" for h in (self.ip, name, name + ".local")}
-
-    def save(self):
-        LAN_FILE.write_text(json.dumps(self.st)); os.chmod(LAN_FILE, 0o600)
 
     @property
     def url(self):
@@ -40,7 +45,14 @@ class LanAccess:
 
     def signed_in(self, cookies):
         token = next((c.split("=", 1)[1] for c in (cookies or "").split("; ") if c.startswith("ps_session=")), "")
-        return bool(token) and any(hmac.compare_digest(token, t) for t in self.st["sessions"])
+        if not token:
+            return False
+        try:
+            st = json.loads(LAN_FILE.read_text())
+        except (OSError, ValueError):
+            return False
+        return st.get("generation") == self.st["generation"] and any(
+            hmac.compare_digest(token.encode(), t.encode()) for t in st["sessions"])
 
     def sign_in(self, ip, code):
         """A new session token, or raises PermissionError (wrong code, or locked out after too many)."""
@@ -48,13 +60,17 @@ class LanAccess:
             n, until = self.fails.get(ip, (0, 0))
             if time.time() < until:
                 raise PermissionError(f"too many tries: wait {int(until - time.time()) + 1} s")
-            if not hmac.compare_digest(" ".join(str(code).lower().split()).replace(" ", "-"), self.st["passcode"]):
+            typed = "-".join(str(code).lower().split())
+            if not hmac.compare_digest(typed.encode(), self.st["passcode"].encode()):
                 n += 1
                 self.fails[ip] = (n, time.time() + min(3600, 60 * 2 ** (n - 5)) if n >= 5 else 0)
                 raise PermissionError("that's not it")
             self.fails.pop(ip, None)
             token = secrets.token_urlsafe(24)
-            self.st["sessions"].append(token); self.save()
+            with updating(LAN_FILE) as st:
+                if st.get("generation") != self.st["generation"]:
+                    raise PermissionError("sharing has changed. Ask for the current address and passcode.")
+                st["sessions"].append(token)
             return token
 
 

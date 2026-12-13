@@ -85,6 +85,8 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 
 Update this section when something finishes or starts.
 
+- **Scoped family sharing:** built and tested on synthetic collections. `serve --lan` can limit guests to one Apple Photos album, smart album, or saved story while the Mac keeps its normal views.
+
 - **Local video indexing while serving:** built. The page, CLI and MCP report coverage and missing ffmpeg. Tested with synthetic videos.
 - **Search startup progress:** built. Serve answers while it loads the model and prepares labels, with status and a local Retry.
 

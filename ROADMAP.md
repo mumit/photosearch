@@ -19,6 +19,9 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- Scoped family sharing: share one Apple Photos album, Photosearch smart album, or saved story on home Wi-Fi.
+  Guests browse, search, and love photos in that collection. Changing the scope signs guests out.
+
 - While serving, local videos get searchable sound and later frames in low-priority batches. Completed batches survive a restart, status reports coverage and missing ffmpeg, and iCloud downloads still need an explicit command.
 
 - Folder libraries use whole-file hashes to distinguish files with matching prefixes and suffixes. Copies and

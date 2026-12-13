@@ -86,7 +86,9 @@ def search(con, query, k=24, exclude=None, **f):
         return []
     phrases, query = text.quoted(query)
     if phrases:
-        f["only"] = text.written_in(con, phrases)
+        written = text.written_in(con, phrases)
+        only = f.get("only")
+        f["only"] = written if only is None else written.intersection(only)
         query = query or " ".join(phrases)
     q = embed.embed_query(query)
     for x in [exclude] if isinstance(exclude, str) else exclude or []:
