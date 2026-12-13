@@ -6,7 +6,8 @@ from datetime import datetime
 from . import embed
 from .config import DATA, LARGE
 from .images import open_image
-from .store import DATED, photo_info, vectors
+from .shared import held
+from .store import DATED, indexed, photo_info, vectors
 from .search import MIN_INTEREST, interest
 from .places import short_place
 
@@ -86,7 +87,10 @@ def face(con, uuid, name):
     left = min(max(0, x * w - side / 2), w - side); top = min(max(0, y * h - side / 2), h - side)
     out = im.crop((round(left), round(top), round(left + side), round(top + side))).resize((FACE_PX, FACE_PX))
     buf = io.BytesIO(); out.save(buf, "JPEG", quality=85)
-    FACES.mkdir(parents=True, exist_ok=True); f.write_bytes(buf.getvalue())
+    with held("asset-media"):
+        if not indexed(con, uuid):
+            raise LookupError(uuid)
+        FACES.mkdir(parents=True, exist_ok=True); f.write_bytes(buf.getvalue())
     return buf.getvalue()
 
 

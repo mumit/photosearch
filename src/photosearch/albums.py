@@ -6,7 +6,7 @@ import numpy as np
 
 from . import embed, photos_app
 from .config import DATA, DIM
-from .store import photo_info, vectors
+from .store import indexed_ids, photo_info, vectors
 from .search import EXCLUDE_W, SEASONS, filtered, interest
 from .shared import held, write_json
 from .stories import slug
@@ -62,7 +62,9 @@ def album_members(con, a):
     t, scored = a.get("threshold"), album_vector(con, a) is not None
     ids = [u for u, sc in ranked if not scored or t is None or sc >= t]
     have, out = set(ids), set(a.get("removed", []))
-    return ids + [u for u in a.get("pinned", []) if u not in have and u not in out]
+    pinned = a.get("pinned", [])
+    visible = indexed_ids(con, pinned)
+    return ids + [u for u in pinned if u in visible and u not in have and u not in out]
 
 
 def load_album(aid):

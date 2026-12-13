@@ -7,7 +7,7 @@ from pathlib import Path
 from .config import DISPLAY_PX, LARGE, SHARP_PX, THUMBS, THUMB_PX
 from . import folders
 from .states import Machine
-from .store import db, photos_db
+from .store import db, indexed, photos_db, visible_asset, visible_photos
 from .images import open_image
 from .shared import held
 from .stories import STORY_ID, load_review, story_uuids
@@ -31,7 +31,7 @@ def add_now(name, uuids):
     uuids = list(dict.fromkeys(uuids))
     pdb = photos_db()
     order = {u: i for i, u in enumerate(uuids)}
-    photos = sorted(pdb.photos(uuid=uuids), key=lambda p: order[p.uuid])
+    photos = sorted(visible_photos(pdb, uuid=uuids), key=lambda p: order[p.uuid]) if uuids else []
     if not photos:
         return 0
     for i in sorted({0, len(photos) // 2, len(photos) - 1}):  # one index is one library, so a few will tell
@@ -108,7 +108,7 @@ def fetch_large(con, uuids, log=None, locked=False):
             if _pdb is None or _pdb.get_photo(u) is None:  # opened once; again if the photo is newer than that
                 _pdb = photos_db()
             p = _pdb.get_photo(u)
-            if not p:
+            if not p or not visible_asset(p):
                 continue
             with tempfile.TemporaryDirectory() as tmp:
                 try:
@@ -122,11 +122,15 @@ def fetch_large(con, uuids, log=None, locked=False):
                     if log:
                         log(f"  couldn't fetch {u}: {ex.__class__.__name__}: {ex}")
                     continue
-            LARGE.mkdir(parents=True, exist_ok=True)
-            tmp_jpg = LARGE / f"{u}.part"
-            im.save(tmp_jpg, "JPEG", quality=88)
-            tmp_jpg.rename(LARGE / f"{u}.jpg")  # atomic: a reader never sees half a file
-            im.thumbnail((THUMB_PX, THUMB_PX)); im.save(THUMBS / f"{u}.jpg", quality=82)
+            with held("asset-media"):
+                # A scan may have removed this photo while PhotoKit was downloading it.
+                if not indexed(con, u):
+                    continue
+                LARGE.mkdir(parents=True, exist_ok=True)
+                tmp_jpg = LARGE / f"{u}.part"
+                im.save(tmp_jpg, "JPEG", quality=88)
+                tmp_jpg.rename(LARGE / f"{u}.jpg")  # atomic: a reader never sees half a file
+                im.thumbnail((THUMB_PX, THUMB_PX)); im.save(THUMBS / f"{u}.jpg", quality=82)
             n += 1
             if log:
                 log(f"  fetched {n}: {u}")

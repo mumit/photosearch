@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from photosearch import config, index
+from photosearch import config, index, store
 from library import unit, noise
 
 
@@ -33,15 +33,24 @@ class Model:
 
 
 @pytest.fixture
-def photos(lib, monkeypatch):
+def photos(lib, monkeypatch, tmp_path):
     """Three photos new to the index, a day apart, newest last; and the model they meet."""
-    src = sorted(config.THUMBS.glob("*.jpg"))[:3]
+    src = [tmp_path / f"source-{i}.jpg" for i in range(3)]
+    for src_path, thumb in zip(src, sorted(config.THUMBS.glob("*.jpg"))):
+        src_path.write_bytes(thumb.read_bytes())
     ps = [SimpleNamespace(uuid=f"NEW-{i}", date=datetime(2026, 1, 1 + i, tzinfo=timezone.utc), ismovie=False, isphoto=True,
                           title="", place=None, persons=[], albums=[], labels=[], location=None, path_derivatives=[str(f)],
                           path=None, screenshot=False, selfie=False) for i, f in enumerate(src)]
     old = {u for (u,) in index.db().execute("select uuid from photos")}
-    pdb = SimpleNamespace(library_path=str(config.DATA), photos=lambda intrash=False: ps + [SimpleNamespace(uuid=u) for u in old])
-    monkeypatch.setattr(index, "photos_db", lambda library=None: pdb)
+    old = [SimpleNamespace(uuid=u, hidden=False, intrash=False) for u in old]
+    for p in ps:
+        p.hidden = p.intrash = False
+    pdb = SimpleNamespace(library_path=str(config.DATA), photos=lambda intrash=False: ps + old)
+    monkeypatch.setattr(store, "photos_db", lambda library=None: pdb)
+    monkeypatch.setattr(index, "legacy_library", lambda con: str(config.DATA))
+    monkeypatch.setattr(index, "default_library", lambda: str(config.DATA))
+    monkeypatch.setattr(index, "library_stamp", lambda lib: ("fixture", lib))
+    monkeypatch.setattr(store, "library_stamp", lambda lib: ("fixture", lib))
     monkeypatch.setattr(index, "meta", lambda p: ("" if not hasattr(p, "date") else p.date.isoformat(), "photo", "", "", "[]",
                                                   "[]", "[]", None, None, "{}", "[]", "{}"))
     m = Model()
@@ -115,7 +124,7 @@ def test_status_counts_what_index_hasnt_seen(con, photos, monkeypatch):
     from photosearch import store
     ps, m = photos
     m.proc.image_seq_length = 280
-    lib = {p.uuid for p in index.photos_db().photos()}
+    lib = {p.uuid for p in store.photos_db().photos()}
     monkeypatch.setattr(store, "library_uuids", lambda: set(lib))
     gaps = lambda: {g["gap"]: g["n"] for g in store.coverage(con)["gaps"]}
     assert gaps()["new in Photos since the last index"] == 3
@@ -123,7 +132,7 @@ def test_status_counts_what_index_hasnt_seen(con, photos, monkeypatch):
     run()
     assert "new in Photos since the last index" not in gaps() and gaps()["not indexed"] == 1
     lib.discard("NEW-1")  # deleted in Photos
-    assert gaps()["deleted from Photos, still found by search"] == 1
+    assert gaps()["hidden or removed from the library, still found by search"] == 1
 
 
 def test_the_library_is_read_again_only_when_photos_changes_it(lib, tmp_path, monkeypatch):
@@ -134,7 +143,7 @@ def test_the_library_is_read_again_only_when_photos_changes_it(lib, tmp_path, mo
 
     def photos_db(library):
         reads.append(library)
-        return SimpleNamespace(photos=lambda intrash=False: [SimpleNamespace(uuid=f"P{len(reads)}")])
+        return SimpleNamespace(photos=lambda intrash=False: [SimpleNamespace(uuid=f"P{len(reads)}", hidden=False, intrash=False)])
     monkeypatch.setattr(store, "index_library", lambda: str(tmp_path))
     monkeypatch.setattr(store, "photos_db", photos_db)
     assert store.library_uuids() == {"P1"} and store.library_uuids() == {"P1"} and len(reads) == 1
@@ -154,7 +163,7 @@ def test_another_index_of_the_library_is_used_not_started_again(con, photos, tmp
     other = tmp_path / "other"; other.mkdir(); (other / "index.sqlite").write_text("")
     config.REGISTRY.write_text(json.dumps({str(other): dict(library=str(config.DATA), items=17002, at="2026-11-11")}))
     con.execute("delete from photos"); con.commit()  # this one is empty, of a library of just the three new photos
-    monkeypatch.setattr(index, "photos_db", lambda library=None: SimpleNamespace(library_path=str(config.DATA),
+    monkeypatch.setattr(store, "photos_db", lambda library=None: SimpleNamespace(library_path=str(config.DATA),
                                                                                 photos=lambda intrash=False: ps))
     with pytest.raises(SystemExit, match="already an index of this library.*17,002 items"):
         run()

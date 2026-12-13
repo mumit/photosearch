@@ -36,6 +36,14 @@ def test_photos_index_couldnt_read_arent_tried_every_time(lib, con, monkeypatch)
     assert watch.new_photos(con) == 0
 
 
+def test_removal_reconciliation_uses_the_existing_indexes_token_budget(lib, con, monkeypatch, runs):
+    have = watch.known_photos(con)
+    monkeypatch.setattr(watch, "library_uuids", lambda: have - {lib["beach0"]})
+    con.execute("insert into meta values('vision_tokens', '70')"); con.commit()
+    watch.check(con, lambda m: None)
+    assert runs[0][0] == watch.COMMAND + ["--vision-tokens", "70"]
+
+
 def test_a_fresh_install_starts_its_first_index_quick(lib, con, monkeypatch, runs):
     con.execute("delete from photos"); con.execute("delete from meta where key='library'"); con.commit()
     monkeypatch.setattr(watch, "library_uuids", lambda: None)

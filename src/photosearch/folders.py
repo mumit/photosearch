@@ -11,7 +11,8 @@ Apple's Vision (LABEL_AT); screenshots are PNGs no camera made, selfies those fr
 ImageIO reads each file's metadata and makes previews of what Pillow can't open (RAW). What's been read is kept in
 FILES (by path, size and time, so a later scan only reads new and changed files), a database of its own so it never
 waits on `index` writing the index."""
-import json, os, re, subprocess, uuid as uuidlib
+import json, os, re, stat, subprocess, uuid as uuidlib
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from hashlib import sha1
 from pathlib import Path
@@ -31,7 +32,18 @@ LABEL_AT = 0.3  # Vision's confidence for a label: about as many a photo as Phot
 def is_folder(library):
     """Whether a library path is a folder of photos, not a Photos library (which has its database inside)."""
     p = Path(library)
-    return p.is_dir() and p.suffix != ".photoslibrary" and not (p / "database" / "Photos.sqlite").exists()
+    if p.suffix.lower() == ".photoslibrary":
+        return False
+    try:
+        mode = p.stat().st_mode
+        if not stat.S_ISDIR(mode):
+            return False
+        for name in ("Photos.sqlite", "photos.db"):
+            if (p / "database" / name).exists():
+                return False
+    except FileNotFoundError:
+        return False
+    return True
 
 
 _in_use = {}
@@ -47,10 +59,14 @@ def in_use():
     return _in_use[DATA]
 
 
+def walk_error(error):
+    raise error
+
+
 def walk(root):
     """os.walk, leaving out hidden folders (and NAS ones: @eaDir, $RECYCLE.BIN), Photos libraries, and the albums
     this app makes as folders of links."""
-    for d, dirs, names in os.walk(root):
+    for d, dirs, names in os.walk(root, onerror=walk_error):
         dirs[:] = sorted(x for x in dirs if not x.startswith((".", "@", "$")) and not x.endswith(".photoslibrary")
                          and x != "Photosearch albums")
         yield d, names
@@ -67,7 +83,8 @@ def files(root):
 def stamp(root):
     """Changes when a file is added to or removed from any folder under root (each folder's time), for
     store.library_uuids to know when to read the folder again."""
-    return tuple(os.stat(d).st_mtime_ns for d, _ in walk(root))
+    return tuple((d, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
+                 for d, st in ((d, os.stat(d)) for d, _ in walk(root)))
 
 
 def file_id(path, size):
@@ -226,6 +243,7 @@ def place_info(p):
 
 class File:
     """One photo or video in a folder, with the fields of osxphotos' PhotoInfo the app reads."""
+    hidden = intrash = False  # the folder scan already excludes hidden paths
     title, persons, face_info, hasadjustments, path_edited = "", [], [], False, None
 
     def __init__(self, path, uid, date, where, root, flags=(), labels=None):
@@ -265,34 +283,29 @@ class Folder:
 
     def _read(self):
         """{uuid: File}, reading only files that are new or changed since the last scan."""
-        con = files_db()
-        known = {p: (s, m, u, meta) for p, s, m, u, meta in con.execute("select * from files")}
-        labels = {u: json.loads(ls) for u, ls in con.execute("select * from labels")}
-        out, seen, new = {}, set(), []
-        for f in files(self.library_path):
-            try:
+        with closing(files_db()) as con, con:
+            known = {p: (s, m, u, meta) for p, s, m, u, meta in con.execute("select * from files")}
+            labels = {u: json.loads(ls) for u, ls in con.execute("select * from labels")}
+            out, seen, new = {}, set(), []
+            for f in files(self.library_path):
                 st = f.stat()
-            except OSError:
-                continue
-            k = str(f); seen.add(k)
-            if k in known and known[k][:2] == (st.st_size, st.st_mtime_ns):
-                uid, meta = known[k][2], json.loads(known[k][3])
-            else:
-                try:
-                    uid = file_id(f, st.st_size)
-                except OSError:
+                if not stat.S_ISREG(st.st_mode):
                     continue
-                video = f.suffix.lower() in VIDEOS
-                date, where, *_, flags = (*video_meta(f), []) if video else image_meta(f)
-                date = date or datetime.fromtimestamp(st.st_mtime).astimezone()
-                meta = dict(date=date.isoformat(), where=where, flags=flags)
-                new.append((k, st.st_size, st.st_mtime_ns, uid, json.dumps(meta)))
-            if uid not in out:  # a copy of a file already found counts once
-                out[uid] = File(f, uid, datetime.fromisoformat(meta["date"]), tuple(meta["where"]) if meta["where"] else None,
-                                self.library_path, meta.get("flags", []), labels.get(uid))
-        con.executemany("insert or replace into files values(?,?,?,?,?)", new)
-        con.executemany("delete from files where path=?", [(p,) for p in known if p not in seen])
-        con.commit(); con.close()
+                k = str(f); seen.add(k)
+                if k in known and known[k][:2] == (st.st_size, st.st_mtime_ns):
+                    uid, meta = known[k][2], json.loads(known[k][3])
+                else:
+                    uid = file_id(f, st.st_size)
+                    video = f.suffix.lower() in VIDEOS
+                    date, where, *_, flags = (*video_meta(f), []) if video else image_meta(f)
+                    date = date or datetime.fromtimestamp(st.st_mtime).astimezone()
+                    meta = dict(date=date.isoformat(), where=where, flags=flags)
+                    new.append((k, st.st_size, st.st_mtime_ns, uid, json.dumps(meta)))
+                if uid not in out:  # a copy of a file already found counts once
+                    out[uid] = File(f, uid, datetime.fromisoformat(meta["date"]), tuple(meta["where"]) if meta["where"] else None,
+                                    self.library_path, meta.get("flags", []), labels.get(uid))
+            con.executemany("insert or replace into files values(?,?,?,?,?)", new)
+            con.executemany("delete from files where path=?", [(p,) for p in known if p not in seen])
         from . import geonames
         located = [x for x in out.values() if x.location]
         for x, p in zip(located, geonames.name([x.location for x in located])):

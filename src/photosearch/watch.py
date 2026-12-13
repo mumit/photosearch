@@ -5,8 +5,8 @@
 On a fresh install, with nothing indexed, it starts the first index at once, quick (`index --quick`, about 4× faster),
 newest first, so searches work on the newest photos within minutes and the page shows how far it has got
 (`progress`). Then it looks every quarter of an hour, comparing the library with the index (store.library_uuids,
-read again only when Photos' database changes): new photos are indexed by `index --only-new --no-videos`, and once
-none are new, the quick ones are redone at full quality by a plain `index --no-videos`. Each runs in a process of its
+read again only when Photos' database changes): `index --only-new --no-videos` processes additions and removals, and
+then the quick ones are redone at full quality by a plain `index --no-videos`. Each runs in a process of its
 own at low priority, so searches stay quick and a crash can't take `serve` with it. New videos' sound waits for a
 plain `index`. Only one `index` runs on a data folder at a time.
 
@@ -17,6 +17,7 @@ indexing.json too, so an agent (photosearch-mcp, another process) can tell the u
 import json, os, re, subprocess, sys, threading, time
 
 from .config import DATA
+from .embed import VISION_TOKENS
 from .states import Machine
 from .shared import write_json
 from .store import db, library_uuids
@@ -41,9 +42,9 @@ INDEX_JOB = Machine("index job", "watch.check", "idle", {
 # What the page's banner and an agent are told about the index (watch.stage), from the job, the photos indexed, and
 # whether a first index is unfinished (watch.unfinished).
 STAGE = Machine("index stage", "watch.stage", "empty", {
-    "empty": {"start": "starting", "fail": "blocked"},
+    "empty": {"start": "starting", "fail": "blocked", "done": "ready"},
     "blocked": {"start": "starting"},
-    "starting": {"photos": "first", "fail": "blocked", "stop": "empty"},
+    "starting": {"photos": "first", "fail": "blocked", "stop": "empty", "done": "ready"},
     "first": {"done": "ready", "fail": "partial", "stop": "partial"},
     "partial": {"start": "first", "done": "ready"},
     "ready": {},
@@ -87,16 +88,28 @@ def current():
 def new_photos(con):
     """How many photos and videos are in Photos but not in this index, leaving out ones `index` tried and skipped."""
     lib = library_uuids()
-    if not lib:
+    if lib is None:
         return 0
-    have = {u for (u,) in con.execute("select uuid from photos union select uuid from skipped")}
-    return len(lib - have)
+    return len(lib - known_photos(con))
+
+
+def known_photos(con):
+    return {u for (u,) in con.execute("select uuid from photos union select uuid from skipped")}
+
+
+def complete(con):
+    return con.execute("select 1 from meta where key='indexed'").fetchone() is not None
+
+
+def needs_reconciliation(con):
+    return con.execute("select 1 from meta where key='visibility' and not exists "
+                       "(select 1 from meta where key='visibility_cleanup')").fetchone() is None
 
 
 def unfinished(con):
     """How many photos a first index that stopped part way has left (0 if none did): every photo indexed is quick, and
     no `index` has been through the whole library (meta "indexed"; an index from before that has redone some)."""
-    if con.execute("select 1 from meta where key='indexed'").fetchone() or \
+    if complete(con) or \
             con.execute("select 1 from photos where quick is null limit 1").fetchone():
         return 0
     return new_photos(con)
@@ -104,13 +117,18 @@ def unfinished(con):
 
 def job(con):
     """(what to do, how many, its command), or None: a first index (nothing indexed yet, or a first index that stopped
-    part way), else the photos new in Photos, else the quick first vectors to redo at full quality."""
-    if not con.execute("select 1 from photos limit 1").fetchone():
+    part way), else reconcile changed membership or an older index, else redo quick first vectors at full quality."""
+    if not complete(con) and not con.execute("select 1 from photos limit 1").fetchone():
         return "first", None, FIRST_INDEX
     if n := unfinished(con):
         return "first", n, FIRST_INDEX
-    if n := new_photos(con):
-        return "new", n, COMMAND
+    if needs_reconciliation(con):
+        return "new", 0, COMMAND
+    lib = library_uuids()
+    if lib is not None:
+        have = known_photos(con)
+        if lib != have:
+            return "new", len(lib - have), COMMAND
     if n := con.execute("select count(*) from photos where quick").fetchone()[0]:
         return "redo", n, REDO
     return None
@@ -130,9 +148,14 @@ def check(con, log=print):
     if not todo:
         return 0
     kind, n, cmd = todo
+    tokens = con.execute("select value from meta where key='vision_tokens'").fetchone()
+    if tokens and tokens[0] != str(VISION_TOKENS):
+        # A quick first index is only supported at the default settings.
+        cmd = [arg for arg in cmd if arg != "--quick"] + ["--vision-tokens", tokens[0]]
     log("nothing indexed yet: the first index starts now, quick, newest first…" if kind == "first" and n is None else
         f"carrying on with the first index: {n:,} to go, quick, newest first…" if kind == "first" else
-        f"indexing {n:,} new from Photos…" if kind == "new" else f"redoing {n:,} quick first photos at full quality…")
+        f"indexing {n:,} new from Photos…" if kind == "new" and n else
+        "reconciling the index with the library…" if kind == "new" else f"redoing {n:,} quick first photos at full quality…")
     f = DATA / "index.log"
     start = f.stat().st_size if f.exists() else 0
     move(kind, since=time.time(), error=None)
@@ -148,18 +171,19 @@ def check(con, log=print):
             move("fail", error=(last_line(f, start) or f"`photosearch index` stopped (exit {r.returncode})") if r is not None
                  else "`photosearch index` couldn't be started")
     if r.returncode == 0:
-        log({"first": "the first index is done: every photo is in searches", "new": "indexed: they're in searches now",
+        log({"first": "the first index is done: every photo is in searches",
+             "new": "indexed: they're in searches now" if n else "index reconciled with the library",
              "redo": "redone: every photo is at full quality"}[kind])
     else:
         log(f"indexing stopped (exit {r.returncode}), tried again later; see {f}")
     return n if kind == "new" else 0
 
 
-def stage(job, photos, error, left):
+def stage(job, photos, error, left, indexed=False):
     """Where the index stage machine is (STAGE), for the page's banner and agents. left: what a first index
     that stopped part way has left (unfinished)."""
     if not photos:
-        return "starting" if job == "first" else "blocked" if error else "empty"
+        return "starting" if job == "first" else "ready" if indexed else "blocked" if error else "empty"
     return "first" if job == "first" else "partial" if left else "ready"
 
 
@@ -170,22 +194,22 @@ def progress(con):
     one = lambda sql: con.execute(sql).fetchone()[0]
     lib, now = library_uuids(), current()
     err, photos = now["error"], one("select count(*) from photos")
-    return dict(stage=STAGE.check(stage(now["job"], photos, err, photos and unfinished(con))),
+    return dict(stage=STAGE.check(stage(now["job"], photos, err, photos and unfinished(con), complete(con))),
                 job=now["job"], since=now["since"], photos=photos, quick=one("select count(*) from photos where quick"),
-                library=len(lib) if lib else None, error=err, hint="access" if err and NO_ACCESS.search(err) else None)
+                library=len(lib) if lib is not None else None, error=err, hint="access" if err and NO_ACCESS.search(err) else None)
 
 
 def start(log=print):
-    """Index now and then, for as long as this process runs: at once if a first index is to be done or carried on."""
-    def first(con):
+    """Index now and then, starting immediately if the index has yet to reconcile visible membership."""
+    def urgent(con):
         try:
-            return (job(con) or ("",))[0] == "first"
+            return needs_reconciliation(con) or (job(con) or ("",))[0] == "first"
         except Exception:
             return False
 
     def loop():
         con = db()
-        time.sleep(0 if first(con) else FIRST)
+        time.sleep(0 if urgent(con) else FIRST)
         while True:
             try:
                 check(con, log)
@@ -193,5 +217,5 @@ def start(log=print):
                 log(f"looking for new photos: {ex.__class__.__name__}: {ex}")
             # a first index that couldn't start or stopped (no access to Photos yet, say) is tried again soon, not in
             # 15 minutes
-            time.sleep(FIRST if state["error"] and first(con) else EVERY)
+            time.sleep(FIRST if state["error"] and urgent(con) else EVERY)
     threading.Thread(target=loop, daemon=True, name="new photos").start()

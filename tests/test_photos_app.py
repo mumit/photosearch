@@ -19,8 +19,8 @@ class FakePhotos:
                 fake.opened.append(dbfile)
                 self.library_path = dbfile or library
 
-            def photos(self, uuid=()):
-                return [types.SimpleNamespace(uuid=u) for u in uuid if u in indexed]
+            def photos(self, uuid=(), intrash=False):
+                return [types.SimpleNamespace(uuid=u, hidden=False, intrash=False) for u in uuid if u in indexed]
 
         class PhotosAlbum:
             def __init__(self, name):

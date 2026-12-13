@@ -165,7 +165,9 @@ redone ones (see [FINDINGS.md](FINDINGS.md)). Videos' sound and frames wait for 
 
 - Indexing is **incremental**: you can stop it (Ctrl-C) and re-run it later, and it continues where it left off.
   Run it again any time to add new photos, or leave `serve` running: it adds them by itself (see below).
-- Newest photos are indexed first. Each run also refreshes people, albums and places, and drops photos you've deleted.
+- Newest photos are indexed first. Each run also refreshes people, albums and places. Photos in Hidden or Recently
+  Deleted are removed from the index and its media cache, so they drop out of search, stories and the agent tools
+  for everyone. Saved choices are kept and appear again when you unhide or restore the photo and it is indexed again.
 - Each run also reads the words in new photos (signs, receipts, documents) with the Mac's own text reader, about 20
   photos a second, so a search can ask for words in quotes. The first run on an older index reads every photo once
   (about 15 minutes for 16,000). `photosearch text` does only that step.
@@ -222,11 +224,13 @@ so far"), searches work on the photos read so far, and the page fills in when it
 page says so (usually Full Disk Access, step 4 above). A first index that stops part way (the model's download failed,
 say, or `serve` was stopped) is carried on, still quick, the next time `serve` runs.
 
-While it runs, it also looks for photos new in Photos (a minute after it starts, then every 15 minutes) and indexes
-them in the background, at low priority, so they're in searches without running `index`; it prints a line when it
-does, and the details go to `data/index.log`. Once nothing is new, photos from a `--quick` index are redone at full
-quality the same way. New videos' sound and frames still wait for a plain `photosearch index`. `serve --no-index`
-turns all this off. It stops when `serve` does, however `serve` stops: nothing runs in the background otherwise.
+While it runs, it checks for additions and removals a minute after it starts, then every 15 minutes. An older
+index gets its first visibility check at startup. If a scan cannot finish, the last successful index stays available
+and the next check tries again. For an older index whose source cannot be determined, run
+`photosearch index --library PATH` with its original library. The details go to `data/index.log`. Once the index is
+current, photos from a `--quick` index are redone at full quality. New and restored videos' sound and frames wait
+for a plain `photosearch index` or `photosearch videos`. `serve --no-index` turns off these checks. The indexing
+process stops when `serve` stops.
 Stop the server with Ctrl-C; it runs only while that terminal window is open.
 
 One search box at the top works everywhere (press **/** or **⌘K** to jump to it). As you type, it suggests the

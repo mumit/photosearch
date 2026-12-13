@@ -1,18 +1,20 @@
 """`photosearch index`: read the Photos library and embed what's new."""
-import json, os, sys, threading, time
+import json, os, re, sys, threading, time
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
-from . import embed
+from . import embed, folders
 from .config import LARGE, MODEL, THUMBS, THUMB_PX
 from .dates import apply as apply_dates
 from .shared import held
-from .store import db, other_indexes, photos_db, register
+from .store import db, default_library, index_library, library_stamp, other_indexes, register, scan_library
 from .images import open_image
+from .people import FACES
 from .text import read_all as read_text
-from .videos import embed_videos, forget as forget_video
+from .videos import FRAMES, embed_videos, remove_frames
 
 
 def check_settings(con):
@@ -99,51 +101,104 @@ def cmd_index(a):
         threading.Thread(target=stop_with, args=(int(pid),), daemon=True).start()
     try:
         with held("index", wait=False):  # two at once would write the same rows
-            index(a)
+            with closing(db()) as con:
+                index(con, a)
     except BlockingIOError:
         sys.exit("another `photosearch index` is running on this data folder (perhaps `serve`'s); try again when it's done")
 
 
-def index(a):
-    con = db()
-    check_settings(con)
-    THUMBS.mkdir(parents=True, exist_ok=True)
-    done = {r[0] for r in con.execute("select uuid from photos")}
+def legacy_library(con):
+    """Recover the original Photos library from the paths stored by an older index."""
+    roots = {p for (src,) in con.execute("select distinct src from photos where src is not null")
+             for p in Path(src).parents if p.suffix.lower() == ".photoslibrary"}
+    return str(roots.pop()) if len(roots) == 1 else None
+
+
+def cached_assets():
+    """UUIDs with media on disk, including leftovers from before the index tracked their visibility."""
+    names = {p.name.removesuffix(".part.jpg").removesuffix(".jpg")
+             for d in (THUMBS, LARGE, folders.PREVIEWS) for p in d.glob("*.jpg")}
+    names.update(p.stem for p in LARGE.glob("*.part"))
+    names.update(p.name[:36] for p in FACES.glob("*.jpg") if p.name[36:37] == "-")
+    if FRAMES.exists():
+        names.update(p.name for p in FRAMES.iterdir() if p.is_dir())
+    return {u for u in names if re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", u)}
+
+
+def reconcile(con, pdb, library, stamp, lib, done):
+    """Publish the visible membership and clear its expired derived data. User decisions live outside these tables."""
+    keep = done & lib.keys()
+    refreshed = [meta(lib[u]) + (u,) for u in keep]
+    with held("asset-media"):
+        if library_stamp(library) != stamp:
+            raise OSError("the library changed during the scan; try again")
+        gone = (cached_assets() | {u for (u,) in con.execute(
+            "select uuid from photos union select uuid from texts union select uuid from skipped "
+            "union select uuid from clips union select uuid from videos_done")}) - lib.keys()
+        row = con.execute("select value from meta where key='visibility_cleanup'").fetchone()
+        expired_media = gone | set(json.loads(row[0]) if row else [])
+        if any(Path(u).name != u or u in ("", ".", "..") for u in expired_media):
+            raise ValueError("invalid photo ID in index")
+        with con:
+            for table in ("photos", "texts", "skipped", "clips", "videos_done"):
+                con.executemany(f"delete from {table} where uuid=?", [(u,) for u in gone])
+            con.executemany(f"update photos set ({META_COLS}) = ({','.join('?' * N_META)}) where uuid=?", refreshed)
+            con.execute("insert or ignore into meta values('library', ?)", (str(pdb.library_path),))
+            con.execute("insert or replace into meta values('visibility', ?)", (datetime.now().isoformat(),))
+            if expired_media:
+                con.execute("insert or replace into meta values('visibility_cleanup', ?)",
+                            (json.dumps(sorted(expired_media)),))
+            apply_dates(con)  # keep my dates in the same commit, so no reader sees the placeholders
+        # The new membership is already in effect if clearing the files fails. The next scan retries cleanup.
+        for u in expired_media:
+            for directory, suffix in ((THUMBS, ".jpg"), (LARGE, ".jpg"), (LARGE, ".part"),
+                                      (folders.PREVIEWS, ".jpg"), (folders.PREVIEWS, ".part.jpg")):
+                (directory / f"{u}{suffix}").unlink(missing_ok=True)
+            for crop in FACES.glob(f"{u}-*.jpg"):
+                crop.unlink(missing_ok=True)
+            remove_frames(u)
+        with con:
+            con.execute("delete from meta where key='visibility_cleanup'")
+    print(f"refreshed {len(keep)}, removed {len(done - keep)} hidden or removed from the library")
+    return keep
+
+
+def index(con, a):
+    done = {u for (u,) in con.execute("select uuid from photos")}
+    have = index_library(con)
+    if have and a.library:
+        path = Path(a.library).resolve()
+        if path.is_file():  # osxphotos also accepts the database file inside a library
+            path = path.parent.parent
+        if Path(have).resolve() != path:
+            sys.exit(f"this index is of {have}, not {a.library}; for another library, use another data folder "
+                     "(PHOTOSEARCH_DATA=...)")
+    library = a.library or have
+    if not library and done:
+        library = legacy_library(con)
+        if not library:
+            sys.exit("this index does not record its source; run `photosearch index --library PATH` with its original library")
+    library = library or default_library()
     print("opening the library…", flush=True)
-    pdb = photos_db(a.library)
+    stamp = library_stamp(library)
+    pdb, lib = scan_library(library, stamp)
     print(f"library: {pdb.library_path}")
-    # one index, one library: indexing another into it would drop every photo the other one doesn't have
-    have = con.execute("select value from meta where key='library'").fetchone()
-    if have and Path(have[0]).resolve() != Path(pdb.library_path).resolve():
-        sys.exit(f"this index is of {have[0]}, not {pdb.library_path}; for another library, use another data folder "
+    if have and Path(have).resolve() != Path(pdb.library_path).resolve():
+        sys.exit(f"this index is of {have}, not {pdb.library_path}; for another library, use another data folder "
                  "(PHOTOSEARCH_DATA=...)")
-    if not done and not getattr(a, "here", False) and (others := other_indexes(pdb.library_path)):
+    if not have and not done and not getattr(a, "here", False) and (others := other_indexes(pdb.library_path)):
         folder, n = others[0]
         sys.exit(f"there's already an index of this library on this Mac, of {n:,} items, in {folder}.\n"
                  f"To use it: export PHOTOSEARCH_DATA=\"{folder}\" (in your shell's profile, so every photosearch "
                  f"command uses it).\nTo start another one here anyway: photosearch index --here")
-    con.execute("insert or ignore into meta values('library', ?)", (str(pdb.library_path),)); con.commit()
-    lib = {p.uuid: p for p in pdb.photos(intrash=False)}
-    if lib:  # never prune against an empty read
-        gone = done - lib.keys()
-        for u in gone:
-            con.execute("delete from photos where uuid=?", (u,))
-            con.execute("delete from texts where uuid=?", (u,))
-            (THUMBS / f"{u}.jpg").unlink(missing_ok=True)
-            (LARGE / f"{u}.jpg").unlink(missing_ok=True)  # and its full-size copy, if one was fetched
-            forget_video(con, u)
-        con.executemany("delete from skipped where uuid=?", [r for r in con.execute("select uuid from skipped") if r[0] not in lib])
-        keep = done & lib.keys()
-        con.executemany(f"update photos set ({META_COLS}) = ({','.join('?' * N_META)}) where uuid=?",
-                        [meta(lib[u]) + (u,) for u in keep])
-        apply_dates(con)  # Photos still has the placeholder dates; keep mine, in the same commit, so no reader sees them
-        print(f"refreshed {len(keep)}, removed {len(gone)} deleted from the library")
-        done = keep
-    todo = [p for u, p in lib.items() if u not in done]
-    todo.sort(key=lambda p: p.date, reverse=True)
+    check_settings(con)
     quick = getattr(a, "quick", False)
     if quick and embed.VISION_TOKENS != 280:
         sys.exit("--quick is for an index at the default 280 vision tokens")
+    done = reconcile(con, pdb, library, stamp, lib, done)
+    THUMBS.mkdir(parents=True, exist_ok=True)
+    todo = [p for u, p in lib.items() if u not in done]
+    todo.sort(key=lambda p: p.date, reverse=True)
     redo = [] if quick or getattr(a, "only_new", False) or embed.VISION_TOKENS != 280 else \
         sorted((lib[u] for (u,) in con.execute("select uuid from photos where quick") if u in lib), key=lambda p: p.date, reverse=True)
     todo += redo
@@ -155,8 +210,8 @@ def index(a):
         print(f"a first index at full quality takes about {len(todo) / 2.1 / 3600:.1f} h on an M3 Pro; "
               f"`photosearch index --quick` makes them searchable in about a quarter of that (stop this with ^C), "
               f"and a later plain `index` redoes them at full quality, newest first", flush=True)
-    m = embed.model()
-    if quick:
+    m = embed.model() if todo else None
+    if quick and todo:
         embed.set_vision_tokens(m, QUICK_TOKENS); shift = quick_shift()
     t0, n, skipped, batch = time.time(), 0, 0, []
 
@@ -174,7 +229,7 @@ def index(a):
             con.execute(f"insert or replace into photos (uuid, {META_COLS}, src, vec, quick) values ({','.join('?' * (N_META + 4))})",
                         (p.uuid, *meta(p), src, v.tobytes(), 1 if quick else None))
             con.execute("delete from skipped where uuid=?", (p.uuid,))
-        con.commit()
+        apply_dates(con, [p.uuid for p, _, _ in batch])  # a restored photo may already have a date I chose
         n += len(batch); batch.clear()
         rate = n / (time.time() - t0)
         print(f"\r{n}/{len(todo)}  {rate:.1f}/s  eta {(len(todo)-n)/max(rate,1e-9)/60:.0f} min  skipped {skipped}   ",
@@ -202,7 +257,7 @@ def index(a):
     con.commit()
     register(con)
     print(f"\ndone: {n} embedded, {skipped} skipped (no local preview / unreadable) in {(time.time()-t0)/60:.1f} min")
-    if quick:
+    if quick and todo:
         embed.set_vision_tokens(m, embed.VISION_TOKENS)
         print("search works now; a plain `photosearch index` later redoes these at full quality, newest first")
     if not a.limit and not a.no_videos and not quick:  # new videos already on this Mac: their sound and frames (videos.py)
@@ -212,6 +267,11 @@ def index(a):
 
 
 def cmd_thumbs(a):
+    with held("index"):
+        rebuild_thumbs()
+
+
+def rebuild_thumbs():
     """Rebuild thumbnails at THUMB_PX where the photo's source is bigger than its current thumbnail."""
     from PIL import Image
     con, n, t0 = db(), 0, time.time()

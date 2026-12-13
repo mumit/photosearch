@@ -27,10 +27,11 @@ def placeholder(con):
     return [r[0] for r in con.execute(f"select uuid from photos where not ({DATED}) order by title, uuid")]
 
 
-def apply(con):
+def apply(con, uuids=None):
     """Put my dates back after `photosearch index` refreshed every photo's date from Photos."""
+    chosen = f" and uuid in ({','.join('?' * len(uuids))})" if uuids is not None else ""
     con.execute("update photos set date = (select r.date from redated r where r.uuid = photos.uuid) "
-                "where uuid in (select uuid from redated)")
+                "where uuid in (select uuid from redated)" + chosen, uuids or ())
     con.commit()
 
 
