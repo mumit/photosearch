@@ -4,20 +4,22 @@ on every command reads it the way they read Photos: `Folder` and `File` answer w
 PhotosDB and PhotoInfo the app uses (store.photos_db picks the kind), so little else needs to know.
 
 Every image and video under the folder counts, but not inside a Photos library or a hidden folder. A file's id comes
-from its content (its size and its first and last 64 KB), so moving or renaming one keeps it in the index, and two
+from a SHA-256 digest of the whole file, so moving or renaming one keeps it in the index, and two
 copies of a file count once. The date comes from EXIF (with its time zone), a video's from its own tags, else the
 file's date; the place from EXIF GPS, named by geonames.py; its albums are the folder it's in; what's in it from
 Apple's Vision (LABEL_AT); screenshots are PNGs no camera made, selfies those from a front camera. Mac only: Apple's
 ImageIO reads each file's metadata and makes previews of what Pillow can't open (RAW). What's been read is kept in
-FILES (by path, size and time, so a later scan only reads new and changed files), a database of its own so it never
+FILES (by path and file stat, so a later scan only hashes new and changed files), a database of its own so it never
 waits on `index` writing the index."""
 import json, os, re, stat, subprocess, uuid as uuidlib
+from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-from hashlib import sha1
+from hashlib import file_digest, sha1
 from pathlib import Path
 
 from .config import DATA
+from .shared import held
 
 LINKS = Path.home() / "Pictures" / "Photosearch albums"  # albums, as folders of links: the photo folder isn't touched
 PREVIEWS = DATA / "previews"  # for files Pillow can't read: RAW photos, and videos' first frames
@@ -82,18 +84,32 @@ def files(root):
 
 def stamp(root):
     """Changes when a file is added, removed or edited, even when its folder's mtime is unchanged."""
-    return tuple((str(f), st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    return tuple((str(f), *file_stat(st))
                  for f, st in ((f, f.stat()) for f in files(root)))
 
 
-def file_id(path, size):
-    """An id in the form of Photos' uuids, from the file's size and its first and last 64 KB."""
+def legacy_file_id(path, size):
+    """The partial hash used by older folder indexes, only needed while adopting their IDs."""
     h = sha1(str(size).encode())
     with open(path, "rb") as f:
         h.update(f.read(CHUNK))
         if size > 2 * CHUNK:
             f.seek(-CHUNK, os.SEEK_END); h.update(f.read(CHUNK))
     return str(uuidlib.UUID(bytes=h.digest()[:16])).upper()
+
+
+def file_stat(st):
+    return st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino, st.st_ctime_ns
+
+
+def digest_file(path, signature):
+    with path.open("rb") as f:
+        if file_stat(os.fstat(f.fileno())) != signature:
+            raise OSError("a file changed during the folder scan; try again")
+        digest = file_digest(f, "sha256").hexdigest()
+    if file_stat(path.stat()) != signature:
+        raise OSError("a file changed during the folder scan; try again")
+    return digest
 
 
 def image_meta(path):
@@ -218,6 +234,14 @@ def files_db():
     con.execute("pragma journal_mode=wal")
     con.execute("create table if not exists files(path text primary key, size int, mtime int, uuid text, meta text)")
     con.execute("create table if not exists labels(uuid text primary key, labels text)")
+    con.execute("create table if not exists identities(digest text primary key, uuid text not null unique)")
+    additions = dict(dev="integer", ino="integer", ctime="integer", digest="text")
+    columns = lambda: {row[1] for row in con.execute("pragma table_info(files)")}
+    if additions.keys() - columns():
+        with con:
+            con.execute("begin immediate")
+            for name in additions.keys() - columns():
+                con.execute(f"alter table files add column {name} {additions[name]}")
     return con
 
 
@@ -246,14 +270,14 @@ class File:
     title, persons, face_info, hasadjustments, path_edited = "", [], [], False, None
     preview_dir = PREVIEWS
 
-    def __init__(self, path, uid, date, where, root, flags=(), labels=None):
+    def __init__(self, path, uid, date, where, root, flags=(), labels=None, digest=None):
         self.path, self.uuid, self.date, self.location = str(path), uid, date, where
         self.ismovie = Path(path).suffix.lower() in VIDEOS
         self.isphoto = not self.ismovie
         rel = Path(path).relative_to(root).parent
         self.albums = [rel.name] if rel.parts else []
         self.screenshot, self.selfie = "screenshot" in flags, "selfie" in flags
-        self.place, self._labels = None, labels
+        self.place, self._labels, self.digest = None, labels, digest
 
     @property
     def labels(self):
@@ -275,6 +299,22 @@ class File:
         return [p] if p else []
 
 
+def indexed_sources(root):
+    """The legacy index can identify which file supplied the vector when partial hashes collided."""
+    from .store import db, index_library
+    with closing(db()) as con:
+        if index_library(con) != root:
+            return {}
+        sources = {}
+        for u, source, revision in con.execute("select uuid, coalesce(source_path, src), revision from photos"):
+            observed = json.loads(revision).get("file") if revision else None
+            fingerprint = (observed[2], observed[3], observed[0], observed[1]) if observed else None
+            if source and not Path(source).is_relative_to(root):
+                source = None  # RAW and video src can be a cached JPEG, not the original path
+            sources[u] = source, fingerprint
+        return sources
+
+
 class Folder:
     """A folder of photos, with the fields of osxphotos' PhotosDB the app reads."""
     def __init__(self, root):
@@ -283,29 +323,82 @@ class Folder:
 
     def _read(self):
         """{uuid: File}, reading only files that are new or changed since the last scan."""
-        with closing(files_db()) as con, con:
-            known = {p: (s, m, u, meta) for p, s, m, u, meta in con.execute("select * from files")}
+        with held("folder-scan"), closing(files_db()) as con, con:
+            known = {row[0]: row[1:] for row in con.execute(
+                "select path, size, mtime, dev, ino, ctime, digest, uuid, meta from files")}
+            identities = dict(con.execute("select digest, uuid from identities"))
             labels = {u: json.loads(ls) for u, ls in con.execute("select * from labels")}
-            out, seen, new = {}, set(), []
+            legacy = defaultdict(set)
+            for path, row in known.items():
+                if row[5] is None and Path(path).is_relative_to(self.library_path):
+                    legacy[row[6]].add(path)
+            sources = indexed_sources(self.library_path) if legacy or not identities else {}
+            source_fingerprints = {fingerprint for _, fingerprint in sources.values() if fingerprint}
+            candidates, fingerprints = defaultdict(dict), defaultdict(set)
+            entries, changed = {}, set()
             for f in files(self.library_path):
                 st = f.stat()
                 if not stat.S_ISREG(st.st_mode):
                     continue
-                k = str(f); seen.add(k)
-                if k in known and known[k][:2] == (st.st_size, st.st_mtime_ns):
-                    uid, meta = known[k][2], json.loads(known[k][3])
+                path, signature = str(f), file_stat(st)
+                previous = known.get(path)
+                if previous and signature == previous[:5] and previous[5]:
+                    digest, _, metadata = previous[5:]
                 else:
-                    uid = file_id(f, st.st_size)
+                    digest = digest_file(f, signature)
                     video = f.suffix.lower() in VIDEOS
                     date, where, *_, flags = (*video_meta(f), []) if video else image_meta(f)
                     date = date or datetime.fromtimestamp(st.st_mtime).astimezone()
-                    meta = dict(date=date.isoformat(), where=where, flags=flags)
-                    new.append((k, st.st_size, st.st_mtime_ns, uid, json.dumps(meta)))
-                if uid not in out:  # a copy of a file already found counts once
-                    out[uid] = File(f, uid, datetime.fromisoformat(meta["date"]), tuple(meta["where"]) if meta["where"] else None,
-                                    self.library_path, meta.get("flags", []), labels.get(uid))
-            con.executemany("insert or replace into files values(?,?,?,?,?)", new)
-            con.executemany("delete from files where path=?", [(p,) for p in known if p not in seen])
+                    metadata = json.dumps(dict(date=date.isoformat(), where=where, flags=flags))
+                    changed.add(path)
+                old_path = previous and previous[5] is None and signature[:2] == previous[:2]
+                source_fingerprint = signature[:4] in source_fingerprints
+                if old_path or source_fingerprint:
+                    alias = legacy_file_id(f, st.st_size)
+                    if old_path and previous[6] == alias:
+                        candidates[alias][path] = digest
+                    if source_fingerprint:
+                        fingerprints[(alias, signature[:4])].add(digest)
+                entries[path] = signature, digest, metadata
+            claimed = set(identities.values())
+            new = []
+            for alias in legacy.keys() | sources.keys():
+                paths = legacy[alias]
+                matches = candidates[alias]
+                source, fingerprint = sources.get(alias, (None, None))
+                if fingerprint:
+                    # The index recorded the inode of the file it actually embedded, even if it has since moved.
+                    digests = fingerprints[(alias, fingerprint)]
+                elif source:
+                    digests = {matches[source]} if source in matches else set()
+                else:
+                    digests = set(matches.values()) if matches.keys() == paths else set()
+                if len(digests) == 1 and alias not in claimed:
+                    digest = next(iter(digests))
+                    if digest not in identities:
+                        identities[digest] = alias
+                        claimed.add(alias)
+                        new.append((digest, alias))
+            out = {}
+            for path, (signature, digest, metadata) in entries.items():
+                if digest not in identities:
+                    uid = str(uuidlib.UUID(hex=digest[:32])).upper()
+                    while uid in claimed or uid in legacy:
+                        uid = str(uuidlib.uuid4()).upper()
+                    identities[digest] = uid
+                    claimed.add(uid)
+                    new.append((digest, uid))
+                uid = identities[digest]
+                if path in changed:
+                    con.execute("insert or replace into files(path, size, mtime, dev, ino, ctime, digest, uuid, meta) "
+                                "values(?,?,?,?,?,?,?,?,?)", (path, *signature, digest, uid, metadata))
+                if uid not in out:
+                    m = json.loads(metadata)
+                    out[uid] = File(path, uid, datetime.fromisoformat(m["date"]), tuple(m["where"]) if m["where"] else None,
+                                    self.library_path, m.get("flags", []), labels.get(uid), digest)
+            con.executemany("insert into identities values(?,?)", new)
+            con.executemany("delete from files where path=?", [(p,) for p in known.keys() - entries.keys()
+                                                               if Path(p).is_relative_to(self.library_path)])
         from . import geonames
         located = [x for x in out.values() if x.location]
         for x, p in zip(located, geonames.name([x.location for x in located])):

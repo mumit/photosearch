@@ -108,6 +108,8 @@ Update this section when something finishes or starts.
 - **Photo book:** built (📖 on a story, `photosearch book`, `book.py`). Not printed yet: worth one real print before trusting the layout and the 150 dpi cut-off.
 - **Gifts an agent makes:** built. Stories of any photos (`story-…`), `make_book` and `make_calendar` for agents, and
   calendars (`photosearch calendar`, 📅 on a year). Not tried with an agent on my library or printed yet.
+- **Folder identity:** built. Whole-file hashes distinguish near-identical files. The first scan of an older
+  folder index reads each file once and keeps legacy IDs when the source can be identified.
 - **Folders of photos:** done (`folders.py`, `geonames.py`): `index --library FOLDER` indexes a folder not in Photos,
   measured against Photos on the demo library (FINDINGS.md). Not tried on a real folder of scans or RAW files yet.
 - **New photos while serving:** done (`watch.py`): `serve` indexes them by itself, and on a fresh install starts the

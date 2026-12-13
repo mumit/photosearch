@@ -73,7 +73,7 @@ def asset_source(p):
     """The source path, the image to read, and the evidence for its current revision."""
     if isinstance(p, folders.File):
         # Generating a RAW or video preview must wait until any superseded cache is removed.
-        return p.path, None, {"file": file_revision(p.path)}
+        return p.path, None, {"digest": p.digest}
     edited = getattr(p, "hasadjustments", False)
     source = getattr(p, "path_edited" if edited else "path", None)
     sidecar = getattr(p, "adjustments_path", None) if edited else None
