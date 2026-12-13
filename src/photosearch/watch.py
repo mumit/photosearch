@@ -191,7 +191,7 @@ def check_videos(con, log=print):
     if not pending or not videos.ffmpeg_available():
         return False
     todo = job(con)
-    if todo and todo[0] != "redo":
+    if (todo and todo[0] != "redo") or library_uuids() is None:
         return False
     path = DATA / "videos.log"
     move("videos", since=time.time(), error=None)

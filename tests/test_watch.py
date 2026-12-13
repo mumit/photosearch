@@ -115,3 +115,14 @@ def test_missing_ffmpeg_keeps_posters_searchable_and_has_a_status(lib, con, monk
     assert watch.progress(con)["video"] == dict(stage="missing-ffmpeg", total=1, pending=1, read=0, failed=0)
     gap = next(g for g in store.coverage(con)["gaps"] if g["gap"].startswith("videos not searchable"))
     assert gap["n"] == 1 and "brew install ffmpeg" in gap["fix"]
+
+
+def test_video_job_preserves_photo_error_when_library_is_unreadable(con, monkeypatch, runs):
+    monkeypatch.setattr(videos, "ffmpeg_available", lambda: True)
+    monkeypatch.setattr(watch, "library_uuids", lambda: None)
+    assert watch.job(con) is None  # an established index with no quick rows and an unavailable source
+    error = "PermissionError: unable to open Photos.sqlite"
+    watch.move("new")
+    watch.move("fail", error=error)
+    assert not watch.check_videos(con) and runs == []
+    assert watch.current()["error"] == error
