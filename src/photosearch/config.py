@@ -21,3 +21,4 @@ LARGE = DATA / "large"  # full-size copies fetched from iCloud, for photos whose
 DISPLAY_PX = 2560  # the most a full-screen view needs
 SHARP_PX = 1600    # local previews smaller than this get fetched from iCloud when shown big
 LIBRARY = Path.home() / "Pictures" / "Photos Library.photoslibrary"  # fallback if the system library can't be found
+HEMISPHERE = os.environ.get("PHOTOSEARCH_HEMISPHERE", "north")

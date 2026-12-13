@@ -62,12 +62,13 @@ new ResizeObserver(([e]) => document.documentElement.style.setProperty("--hh", e
 
 /* ---------- routing: #mode or #mode/argument, so back and forward work everywhere ---------- */
 const views = {}, leave = {};
-let tab = null, routeArg = "";
+let tab = null, routeArg = "", routeVersion = 0;
 let modelStage = SERVER.startup.stage;
 function route() {
+  routeVersion++;
   const h = location.hash.slice(1) || "home", k = h.indexOf("/");
   const next = k < 0 ? h : h.slice(0, k), arg = k < 0 ? "" : h.slice(k + 1);
-  lbOff(); closeSugg(); closePanel();
+  lbOff({restoreFocus: false}); closeSugg(); closePanel();
   if (tab && tab !== next) leave[tab]?.();
   tab = views[next] ? next : "home";
   routeArg = arg;
@@ -87,15 +88,17 @@ addEventListener("hashchange", () => document.startViewTransition && !matchMedia
 const go = h => { if (location.hash !== "#" + h) location.hash = h; else route(); };
 const PLACEHOLDER = { home: "Search your photos… e.g. “kids in the snow”", galaxy: "Light up the galaxy… e.g. beach",
                       time: "Something that happens every year… e.g. birthday cake" };
+const composingKey = e => e.isComposing || e.keyCode === 229;
+const editingKey = e => composingKey(e) || e.target?.isContentEditable || e.target?.matches?.("input, textarea, select");
 addEventListener("keydown", e => {  // "?": the shortcuts
-  if ($("arounddialog").open) return;
-  if (e.key === "?" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) $("keys").hidden = !$("keys").hidden;
+  if ($("arounddialog").open || editingKey(e)) return;
+  if (e.key === "?") $("keys").hidden = !$("keys").hidden;
   else if (e.key === "Escape") $("keys").hidden = true;
 });
 $("keys").onclick = () => { $("keys").hidden = true; };
 addEventListener("keydown", e => {  // "/" or ⌘K: to the search box from anywhere
-  if ($("arounddialog").open) return;
-  if ((e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) || ((e.metaKey || e.ctrlKey) && e.key === "k")) {
+  if ($("arounddialog").open || editingKey(e)) return;
+  if (e.key === "/" || ((e.metaKey || e.ctrlKey) && e.key === "k")) {
     e.preventDefault(); lbOff(); $("q").focus(); $("q").select();
   }
 });
@@ -107,12 +110,14 @@ const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2
 // A video found by a later moment (`photosearch videos`) shows that moment's frame, and says when, and whether it was heard.
 const tileSrc = x => assetUrl(x.frame != null ? `/frame/${x.uuid}/${x.frame}.jpg` : `/thumb/${x.uuid}.jpg`);
 const vidLabel = x => x.at != null ? `${x.heard ? "🔊 heard" : "▶"} at ${mmss(x.at)}` : "▶ video";
+const tileLabel = x => [x.kind === "video" ? `Open video preview${x.at != null ? ` at ${mmss(x.at)}` : ""}` : "Open photo",
+                        photoDate(x), short(x.place), x.caption, ...(x.persons || []).slice(0, 2)].filter(Boolean).join(", ");
 function tileHTML(x, i, { badge, caption = true } = {}) {
-  return `<figure class="tile" data-i="${i}" style="--ar:${clampAr(x.ar)}"${x.kind === "video" ? ` data-v="${x.uuid}"` : ""}>
+  return `<figure class="tile" data-i="${i}" data-photo="${esc(x.uuid)}" style="--ar:${clampAr(x.ar)}"${x.kind === "video" ? ` data-v="${x.uuid}"` : ""}>
     <img loading="lazy" src="${tileSrc(x)}" alt="" onload="${loaded}">
     ${badge ? `<b class="badge">${esc(badge)}</b>` : ""}${x.kind === "video" ? `<span class="vid">${vidLabel(x)}</span>` : ""}
     ${caption ? `<figcaption><span>${photoDate(x, { month:"short", day:"numeric", year:"numeric" })}</span><span>${esc(short(x.place))}</span></figcaption>` : ""}
-  </figure>`;
+    <button type="button" class="tileopen" aria-label="${esc(tileLabel(x))}"></button></figure>`;
 }
 // Justified rows, like a photo book: each row fills the width and every photo keeps its shape.
 const innerW = el => { const c = getComputedStyle(el); return el.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight); };
@@ -138,12 +143,16 @@ function justify(el, items, base = 0) {
 // A grid of photos: clicking one opens it big, and the layout redoes itself when the width changes.
 function bindGrid(el, results, render = () => justify(el, results)) {
   el._render = render; el.innerHTML = render();
-  el.onclick = e => { const t = e.target.closest(".tile"); if (t) lightbox(el._list || results, +t.dataset.i); };
+  el.onclick = e => openTile(e, el._list || results);
   if (!el._ro) { let w = el.clientWidth; el._ro = new ResizeObserver(() => { if (el.clientWidth !== w) { w = el.clientWidth; el.innerHTML = el._render(); } }); el._ro.observe(el); }
 }
 function bindShelf(el, list, badge) {
   el.innerHTML = list.map((x, i) => tileHTML(x, i, { badge: badge?.(x) })).join("");
-  el.onclick = e => { const t = e.target.closest(".tile"); if (t) lightbox(list, +t.dataset.i); };
+  el.onclick = e => openTile(e, list);
+}
+function openTile(e, list) {
+  const tile = e.target.closest(".tile");
+  if (tile) lightbox(list, +tile.dataset.i, false, tile.querySelector(".tileopen"), e.currentTarget);
 }
 // Hovering over a video flips through its frames, a preview without the video file (which may be only in iCloud).
 const framesOf = {};
@@ -161,11 +170,18 @@ const skeleton = (n, w = 1.3) => Array.from({ length: n }, () => `<div class="ti
 
 /* ---------- lightbox ---------- */
 const LB = { list: [], at: 0, trail: [], simsFor: null, timer: 0 };
-function lightbox(list, i, keepTrail = false) {
+function lightbox(list, i, keepTrail = false, trigger = document.activeElement, container = null) {
+  const x = list[i];
+  if (!x) return;
+  const opening = !$("lb").classList.contains("on");
+  if (opening) LB.restore = { trigger, container, uuid: x.uuid };
   if (LB.aroundReturn?.results !== list) LB.aroundReturn = null;
   if (!keepTrail) LB.trail = [];
+  if (tab === "search" && R.q && !R.like && (list === R.results || list === $("grid")._list)) LB.why = R.q;
+  else if (opening || list !== LB.list) LB.why = "";
   LB.list = list; LB.at = i;
-  const x = list[i];
+  $("lbmore").open = false;
+  $("lbimg").alt = tileLabel(x).replace(/^Open /, "");
   if (x.frame != null) $("lbimg").src = tileSrc(x);  // the moment that matched; the poster is a tap away in the strip
   else { $("lbimg").src = `/photo/${x.uuid}.jpg`; sharpen($("lbimg"), x.uuid); }
   $("lbbg").style.backgroundImage = `url(/thumb/${x.uuid}.jpg)`;
@@ -186,6 +202,7 @@ function lightbox(list, i, keepTrail = false) {
   $("lbwhy").hidden = !wq;
   if (WHY.on && wq) explainPhoto(x, wq); else whyClear();
   $("lb").classList.add("on"); lbTop();
+  if (opening) $("lbclose").focus({preventScroll: true});
   clearTimeout(LB.timer); LB.timer = setTimeout(() => loadSims(x), 220);  // not on every arrow press while flicking through
 }
 LB.mode = store.get("wander", "like");
@@ -222,9 +239,16 @@ $("lbfilm").onclick = e => {
   $("lbfilm").querySelectorAll("img").forEach(i => i.classList.toggle("on", i === im));
   $("lbimg").src = im.src;
 };
-function lbOff() {
+function lbOff({restoreFocus = true} = {}) {
+  const opened = $("lb").classList.contains("on"), restore = LB.restore;
   $("arounddialog").close(); LB.aroundReturn = null;
   $("lb").classList.remove("on"); LB.simsFor = null; WHY.on = false; whyClear(); $("lbwho").hidden = true;
+  if (opened && restoreFocus && restore) {
+    const replacement = restore.container?.querySelector(`[data-photo="${CSS.escape(restore.uuid)}"] .tileopen`);
+    const trigger = restore.trigger?.isConnected ? restore.trigger : replacement;
+    (trigger || $("q")).focus({preventScroll: true});
+  }
+  LB.restore = null;
 }
 
 /* ---------- family picks: ♡ a photo under your own name (each device remembers who's picking) ---------- */
@@ -249,14 +273,16 @@ async function lovedToggle() {
 }
 // Who's picking: the names already used, or a new one. Asked once per device (and on Home, "change").
 async function askWho(then) {
+  const photo = LB.list[LB.at];
   const f = $("lbwho"); f.hidden = false; lbTop();
   let ppl = []; try { ppl = (await api("/api/picks")).results.people.map(p => p.who); } catch {}
+  if (f.hidden || photo !== LB.list[LB.at]) return;
   f.innerHTML = `<span>Who's picking?</span>${ppl.map(w => `<button type="button" data-w="${esc(w)}">${esc(w)}</button>`).join("")}
     <input id="lbwhoi" placeholder="${ppl.length ? "or a new name" : "your name"}" maxlength="24" autocomplete="off"><button>OK</button>`;
-  const done = w => { w = w.trim(); if (!w) return; store.set("who", w); f.hidden = true; lbTop(); then?.(); };
+  const done = w => { w = w.trim(); if (!w) return; store.set("who", w); f.hidden = true; lbTop(); $("lbpick").focus(); then?.(); };
   f.onclick = e => { const w = e.target.dataset?.w; if (w) done(w); };
   f.onsubmit = e => { e.preventDefault(); done($("lbwhoi").value); };
-  if (!ppl.length) $("lbwhoi").focus();
+  $("lbwhoi").focus();
 }
 $("lbpick").onclick = lovedToggle;
 
@@ -271,14 +297,15 @@ $("lbportrait").onclick = () => {
   if (ppl.length === 1) return portraitSet(x, ppl[0]);
   const f = $("lbwho"); f.hidden = false; lbTop();
   f.innerHTML = `<span>Whose portrait?</span>${ppl.map(p => `<button type="button" data-w="${esc(p)}">${esc(firstName(p))}</button>`).join("")}`;
-  f.onclick = e => { const w = e.target.dataset?.w; if (w) { f.hidden = true; lbTop(); portraitSet(x, w); } };
+  f.onclick = e => { const w = e.target.dataset?.w; if (w) { f.hidden = true; lbTop(); $("lbmore").querySelector("summary").focus(); portraitSet(x, w); } };
   f.onsubmit = e => e.preventDefault();
+  f.querySelector("button")?.focus();
 };
 
 /* ---------- why: which words of the search the photo fits, what the model sees in it, and where it matched ---------- */
 const WHY = { on: false, key: null };
 // The words behind the photos in the lightbox, when they came straight from a search (look-alikes have none)
-const whyQuery = () => tab === "search" && R.q && !R.like && (LB.list === R.results || LB.list === $("grid")._list) ? R.q : "";
+const whyQuery = () => LB.why || "";
 function whyClear() {
   WHY.key = null; $("whypanel").hidden = true; $("lbwhy").classList.remove("on");
   const s = $("lbimg").style; s.maskImage = s.webkitMaskImage = "";
@@ -336,11 +363,34 @@ $("lbday").onclick = () => go("home/" + LB.list[LB.at].date.slice(5));
 $("lbmath").onclick = () => { setMathBase(LB.list[LB.at]); go("math"); };
 $("lbopen").hidden = !SERVER.local || SERVER.demo;  // it opens Photos on the Mac's screen
 $("lbopen").onclick = () => fetch("/api/open?uuid=" + LB.list[LB.at].uuid);
+$("lbmoreactions").onclick = e => {
+  const action = e.target.closest("button");
+  if (!action) return;
+  const focused = document.activeElement === action;
+  $("lbmore").open = false;
+  if (focused) $("lbmore").querySelector("summary").focus();
+};
 addEventListener("keydown", e => {
-  if (!$("lb").classList.contains("on") || $("arounddialog").open) return;
-  if (e.key === "Escape") lbOff();
-  if (e.key === "ArrowRight") $("lbnext").click();
-  if (e.key === "ArrowLeft") $("lbprev").click();
+  const viewer = $("lb");
+  if (!viewer.classList.contains("on") || $("arounddialog").open || composingKey(e)) return;
+  if (e.key === "Tab") {
+    const controls = [...viewer.querySelectorAll("button:not(:disabled), summary, input, a[href]")].filter(
+      el => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
+    const at = controls.indexOf(document.activeElement);
+    if (at < 0 || (e.shiftKey ? at === 0 : at === controls.length - 1)) {
+      e.preventDefault(); controls.at(e.shiftKey ? -1 : 0)?.focus();
+    }
+    return;
+  }
+  if (editingKey(e)) return;
+  if (e.key === "Escape") {
+    if ($("lbmore").open) { $("lbmore").open = false; $("lbmore").querySelector("summary").focus(); }
+    else lbOff();
+  }
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    e.preventDefault();
+    $(e.key === "ArrowRight" ? "lbnext" : "lbprev").click();
+  }
 });
 { // swipe: sideways to browse, down to close
   let p0 = null;

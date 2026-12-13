@@ -29,7 +29,7 @@ def test_jev_payloads_only_use_the_intended_fields(monkeypatch, con, lib):
     con.execute("insert into texts values(?, 'SECRET FROM OCR', '')", (lib["lisbon2"],))
     con.commit()
     query = 'Jordan Example and Jordan at Porto near "a plaque"'
-    masked = 'someone and someone at Porto near "a plaque"'
+    masked = 'someone and someone at Porto near'
     filters, by = smartbox.parse_query(con, query)
     assert by == "jev" and filters["person"] == "Jordan Example"
     assert received[0]["state"] == masked
@@ -41,8 +41,10 @@ def test_jev_payloads_only_use_the_intended_fields(monkeypatch, con, lib):
     assert "Apple Photos labels: City, Street" in description
     assert "Named people in it: 1" in description
     assert "Image:" in description
-    for private in ("Jordan", "Lisbon", "SECRET FROM OCR", lib["lisbon2"]):
+    for private in ("Jordan", "Lisbon", "a plaque", "SECRET FROM OCR", lib["lisbon2"]):
         assert private not in json.dumps(received)
+    assert checks.check(con, '"a plaque"', [index_row]) == ([index_row], False)
+    assert len(received) == 2
 
 
 @pytest.mark.parametrize("scope", ["browser", "server", "environment"])

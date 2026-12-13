@@ -2,7 +2,8 @@
 import numpy as np
 
 from . import embed, text, videos
-from .store import photo_info, vec_of, vectors
+from .config import HEMISPHERE
+from .store import photo_info, unicode_fold, vec_of, vectors
 
 
 def filtered(con, person=None, after=None, before=None, kind=None, place=None, months=None, only=None):
@@ -10,9 +11,11 @@ def filtered(con, person=None, after=None, before=None, kind=None, place=None, m
     months: month numbers to keep, e.g. (6, 7, 8) for summer. only: a set of uuids to keep to."""
     clauses, params = [], []
     for name in [person] if isinstance(person, str) else person or []:
-        clauses.append("exists (select 1 from json_each(persons) where lower(value) like ?)"); params.append(f"%{name.lower()}%")
+        clauses.append("exists (select 1 from json_each(persons) where instr(unicode_fold(value), ?) > 0)")
+        params.append(unicode_fold(name))
     if place:
-        clauses.append("lower(place) like ?"); params.append(f"%{place.lower()}%")
+        clauses.append("instr(unicode_fold(place), ?) > 0")
+        params.append(unicode_fold(place))
     if months:
         clauses.append(f"cast(substr(date,6,2) as integer) in ({','.join('?' * len(months))})"); params.extend(months)
     if after:
@@ -100,7 +103,16 @@ def search(con, query, k=24, exclude=None, **f):
 
 def similar(con, uuid, k=24, **f):
     return [r for r in rank(con, vec_of(con, uuid), k + 1, **f) if r["uuid"] != uuid][:k]
-SEASONS = {"spring": (3, 4, 5), "summer": (6, 7, 8), "autumn": (9, 10, 11), "winter": (12, 1, 2)}
+
+
+def season_months(hemisphere):
+    first = {"spring": 3, "summer": 6, "autumn": 9, "winter": 12}
+    shift = 6 if hemisphere.strip().lower() == "south" else 0
+    return {name: tuple((month + shift - 1) % 12 + 1 for month in range(start, start + 3))
+            for name, start in first.items()}
+
+
+SEASONS = season_months(HEMISPHERE)
 
 
 INTERESTING = ["people at a party or celebration", "a family on vacation", "a beautiful landscape", "kids playing",
