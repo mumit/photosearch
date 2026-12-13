@@ -318,10 +318,11 @@ def make_server(a, *, on_ready=None, publish=False):
             if u.path == "/":
                 # re-read, so edits show on reload; tell the page whether it's on this Mac, and (only then) how phones get in
                 generation = con.execute("select value from meta where key='index_generation'").fetchone()
-                server = dict(local=self.local(), lan=lan and self.local() and dict(url=lan.url, code=lan.st["passcode"],
-                                                                                   pause_when_stale=pause_lan),
+                server = dict(local=self.local(), lan=lan and self.local() and dict(url=lan.url, code=lan.st["passcode"]),
                               demo=bool(demo), folder=folders.in_use(), startup=warmup.status(),
                               generation=int(generation[0]) if generation else 0)
+                if server["lan"] and pause_lan:
+                    server["lan"]["pause_when_stale"] = True
                 if share:
                     server["lan"]["share"] = dict(kind=share.kind, id=share.id)
                 page = (WEB / "index.html").read_text().replace("/*SERVER*/{}", json.dumps(server).replace("</", "<\\/"), 1)
