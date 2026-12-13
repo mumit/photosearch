@@ -21,9 +21,8 @@ from collections import Counter
 import numpy as np
 
 from . import embed
-from .config import LARGE
 from .images import open_image
-from .store import vectors
+from .store import media_root, vectors
 
 BASE = ["a photo", "a picture of something", "people", "a room", "outdoors", "an object", "a scene", "a background"]
 IMAGE_TOKEN = 258880
@@ -97,7 +96,7 @@ def source(con, uuid):
         raise LookupError(uuid)
     if row[1] != "photo":
         raise LookupError("only photos can be explained")
-    big = LARGE / f"{uuid}.jpg"
+    big = media_root(con) / "large" / f"{uuid}.jpg"
     return open_image(big if big.exists() else row[0])
 
 

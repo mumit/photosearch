@@ -6,15 +6,15 @@ from pathlib import Path
 import numpy as np
 
 from . import embed, evals, folders, photos_app, smartbox, startup, watch
-from .config import DATA, LIBRARY, ROOT, THUMBS, WEB
-from .store import ThreadCon, index_library, indexed, photo_info, photos_db
+from .config import DATA, LIBRARY, ROOT, WEB
+from .store import ThreadCon, index_library, indexed, media_root, photo_info, photos_db
 from .images import photo_jpeg
 from .search import SEASONS, best_of, search, similar
 from .checks import CHECK_N, check
 from .smartbox import parse_query
 from .places import near, world
 from .people import people, person, choose as choose_portrait, face
-from .explore import days, galaxy, game_round, on_this_day, overview, photo_math, rediscover, timeline
+from .explore import around, days, galaxy, game_round, on_this_day, overview, photo_math, rediscover, timeline
 from .stories import STORY_ID, edit_review, export_name, load_review, render_review, stories, story_candidates, story_for_editor, story_uuids
 from .albums import album_preview, album_to_photos, album_view, albums, delete_album, save_album
 from .dupes import DUP_LEVELS, dupes, dupes_choose, dupes_send
@@ -23,7 +23,7 @@ from .dates import next_group, set_date, undo as undo_dates
 from .thennow import then_and_now
 from .picks import loved_by, pick, picks
 from .recreate import ideas as recreate_ideas, post as recreate_post, recreations
-from .videos import FRAMES, frame_list
+from .videos import frame_list
 from .why import explain, vocab
 from .photos_app import Fetcher
 from .lan import LOGIN, LanAccess
@@ -113,6 +113,9 @@ def make_server(a, *, on_ready=None, publish=False):
 
     split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()]
 
+    def local_search(q):
+        return getattr(a, "local_only", False) or q.get("local_only") == "1"
+
     def api_search(q):
         f = dict(person=split(q.get("person")), after=q.get("after"), before=q.get("before"), kind=q.get("kind"),
                  place=q.get("place"), months=SEASONS.get(q.get("season")))
@@ -121,10 +124,13 @@ def make_server(a, *, on_ready=None, publish=False):
             return similar(con, q["like"], k, **f)
         if not q.get("q"):  # just filters, e.g. a person picked from the suggestions
             return best_of(con, k, **f)
-        res = search(con, q["q"], max(k, CHECK_N) if q.get("check") else k, split(q.get("exclude")), **f)
-        if q.get("check"):  # ✨ on: Jev checks the first photos (checks.py)
-            res, done = check(con, q["q"], res)
-            return Checked(res[:k], checked=done)
+        use_jev = q.get("check") and smartbox.jev_enabled(local_search(q))
+        res = search(con, q["q"], max(k, CHECK_N) if use_jev else k, split(q.get("exclude")), **f)
+        if q.get("check"):
+            if use_jev:
+                res, done = check(con, q["q"], res, local=local_search(q))
+                return Checked(res[:k], checked=done)
+            return Checked(res, checked=False)
         return res
 
     def api_eval_sheet(q):  # a blind sheet to judge (Play → Judge a test), with what the tiles need to lay out
@@ -134,11 +140,13 @@ def make_server(a, *, on_ready=None, publish=False):
             sh["x"], sh["y"] = ([info.get(u, dict(gone=True)) for u in sh[r]] for r in ("x", "y"))  # numbers stay put
         return sh
 
-    def api_parse(q):  # the smart search box: Jev reads it with a key, keyword rules without (smartbox.py)
-        if not q.get("q"):
-            return dict(enabled=True, jev=bool(smartbox.jev_key()))
-        filters, by = parse_query(con, q["q"])
-        return dict(enabled=True, jev=bool(smartbox.jev_key()), filters=filters, by=by)
+    def api_parse(q):
+        local = local_search(q)
+        info = dict(enabled=True, jev=smartbox.jev_enabled(local))
+        if q.get("q"):
+            filters, by = parse_query(con, q["q"], local=local)
+            info.update(filters=filters, by=by)
+        return info
 
     def api_open(q):  # reveal in Photos via AppleScript, or a folder's file in Finder (on this Mac's screen, so only for this Mac)
         import subprocess
@@ -164,6 +172,7 @@ def make_server(a, *, on_ready=None, publish=False):
            "/api/story_photos": lambda q: story_candidates(con, q.get("id", ""), q.get("q"), q.get("like")),
            "/api/evals": lambda q: evals.runs(), "/api/eval_sheet": api_eval_sheet,
            "/api/eval_results": lambda q: evals.results(q.get("name", ""), q.get("who", "")),
+           "/api/around": lambda q: around(con, q.get("uuid", ""), q.get("window", "2h")),
            "/api/search": api_search, "/api/open": api_open, "/api/info": api_info, "/api/parse": api_parse,
            "/api/galaxy": lambda q: galaxy(con), "/api/overview": lambda q: overview(con),
            "/api/rediscover": lambda q: rediscover(con, min(60, int(q.get("n", 24)))),
@@ -245,7 +254,7 @@ def make_server(a, *, on_ready=None, publish=False):
             name = Path(u.path).name
             try:
                 if u.path.startswith("/thumb/"):
-                    f = THUMBS / name
+                    f = media_root(con) / "thumbs" / name
                     uuid = name.removesuffix(".jpg")
                     if name != f"{uuid}.jpg" or not indexed(con, uuid):
                         raise LookupError(uuid)
@@ -254,11 +263,11 @@ def make_server(a, *, on_ready=None, publish=False):
                     parts = u.path.split("/")
                     if len(parts) != 4 or not VIDEO_FRAME.fullmatch(parts[2] + "/" + parts[3]) or not indexed(con, parts[2]):
                         raise LookupError(name)
-                    return self.send((FRAMES / parts[2] / parts[3]).read_bytes(), "image/jpeg")
+                    return self.send((media_root(con) / "frames" / parts[2] / parts[3]).read_bytes(), "image/jpeg")
                 if u.path.startswith("/photo/"):
                     return self.send(photo_jpeg(con, name.removesuffix(".jpg")), "image/jpeg")
                 if u.path.startswith("/face/"):  # /face/UUID.jpg?who=Name: around their face, else the thumbnail
-                    uuid, f = name.removesuffix(".jpg"), THUMBS / name
+                    uuid, f = name.removesuffix(".jpg"), media_root(con) / "thumbs" / name
                     if not UUID_ISH.fullmatch(uuid) or name != f"{uuid}.jpg" or not indexed(con, uuid):
                         raise LookupError(uuid)
                     return self.send(face(con, uuid, q.get("who", "")) or f.read_bytes(), "image/jpeg")

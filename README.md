@@ -147,7 +147,10 @@ PHOTOSEARCH_DATA=~/photosearch-scans uv run photosearch index --library ~/Pictur
 Dates and time zones come from each file's EXIF (a video's from its own tags), places from its GPS, named on the
 Mac from GeoNames' list of towns (downloaded once, 11 MB; [CC BY](https://www.geonames.org)), albums from the
 folder a photo is in, and what's in it from Apple's Vision. RAW files are read through Apple's ImageIO. Moving or
-renaming a file keeps it in the index. People's names aren't in a folder, so the people features stay empty (and
+renaming a file keeps its ID, and byte-for-byte copies count once. After upgrading an older folder index,
+the first scan reads each entire file once. If two different files shared an old ID, Photosearch keeps that ID
+only when it can identify which file was indexed. Saved choices for an ambiguous ID stay in the data folder.
+People's names aren't in a folder, so the people features stay empty (and
 Recreate This is hidden). Where the page would send photos to an album in Photos (Copy to Photos, Tidy up, an agent's
 `make_album`), it makes a folder of links in `~/Pictures/Photosearch albums` instead, and **Open in Photos** shows the
 file in Finder. Nothing in the photo folder is changed.
@@ -183,8 +186,7 @@ redone ones (see [FINDINGS.md](FINDINGS.md)). For sound and later frames, use `p
 uv run photosearch index --vision-tokens 70
 ```
 
-Use one setting for the whole index (it's recorded, and `index` refuses to mix). To switch, delete the `data/` folder
-and re-index.
+Use one setting for the whole index. To switch, run `photosearch index --rebuild --vision-tokens N` with the new value.
 
 ### Videos: what's heard in them, and later moments
 
@@ -258,6 +260,12 @@ and show as chips you can remove. On a phone, the modes move to a dock at the bo
 | **Photo frame** | `#frame`, or from Home: a slow, endless full-screen slideshow of your best photos with the time and date, for a spare iPad or TV. It keeps the screen awake. **⚙ What to show** picks everything, on this day, one person, or any search (`#frame/?person=…`, `#frame/?q=…`). **▶ Slideshow** on any search, place or open photo plays just those. |
 | **Stories** | Every trip (found automatically from where photos were taken) and every year as a slideshow of its best, most varied moments, with chapters and captions, and stories of any photos an AI agent made for you. **⤓** saves one as a single HTML file (photos included) you can send to family; **📖** makes it a photo book to print (a PDF, or `photosearch book 2025`; see below); **📅** on a year makes a calendar for the next; **✎** edits it. |
 
+Open a photo or video and choose **Around this photo** or **Around this video** to see other items taken before,
+after, or at the same time. The view starts within two hours on either side. Widen it to 24 hours or seven days
+if the moment is sparse. Tap a nearby item to open it, then choose **Back to original** to return to where you
+started. Closing the large view leaves the original search and scroll position in place. This uses capture times
+from the index, so items whose dates are missing or known only to the month or year are left out.
+
 **📖 Photo books.** Any story becomes a PDF to print: landscape A4 (or `--size letter`), 300 dpi, a cover from its
 first photos, then each chapter opening on its title and words, and the rest two to a page with their captions, dates
 and places. Photos are fitted, never cropped, except on the cover; videos are left out. Full-size copies are fetched
@@ -280,11 +288,19 @@ things (on 40 searches, 198 of 200 answers right against the rules' 196; see
 [FINDINGS.md](FINDINGS.md#smart-search-without-jev-keyword-rules-and-laya)). With a key it also checks the first 40
 photos: each is described in words (when it was taken, Photos' labels, what the model sees, how many named people,
 how bright and colourful it is) and Jev says which look right, which nudges their order. That helps most with how a
-photo looks ("black and white", "a storm"), adds about a third of a second, and says "✨ checked" by the results (see
-[FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev)). Jev gets your words, with names replaced by
-"someone", and those descriptions: never a photo, a name, a place or words read from a photo. If Jev can't answer,
-the rules read the box. Untick ✨ in the filters to turn it all off. Put the key in a `.env` file next to `data/` (at
-the top of the checkout, where it's git-ignored).
+photo looks ("black and white", "a storm"), adds about a third of a second, and says "✨ checked by Jev" by the results (see
+[FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev)). TypeSafe receives the query in both steps, with
+indexed names and unambiguous first names replaced by "someone". Other words you type, including place names,
+unrecognized names and quoted text, can still be sent. The result descriptions include the month and time of day,
+Photos labels, model labels, the count of named people, image properties and flags. Photo files, stored location
+fields, stored names and text extracted by OCR are omitted from the descriptions.
+
+The filters show which provider is selected. Tick **Local only** to keep keyword filters on the Mac and skip Jev's
+result check, even with a key. The choice is saved in that browser. Use `photosearch serve --local-only` for every
+browser on that server, or set `PHOTOSEARCH_LOCAL_ONLY=1` in the process environment to disable both Jev stages
+including Jev-specific CLI evaluations. Ordinary CLI and MCP searches already run locally. If Jev can't answer, the
+rules still read the box. Untick ✨ to turn smart search off. Put the optional key in a `.env` file next to `data/`
+(at the top of the checkout, where it's git-ignored) or in the environment.
 
 ```
 TYPESAFE_API_KEY=...
@@ -509,6 +525,17 @@ matched.
 
 ### Photo quality
 
+To rebuild the index or change its vision-token settings, run `photosearch index --rebuild`, with
+`--vision-tokens N` if needed. The app keeps serving from the current index while it builds and checks the
+replacement. Saved dates, stories, picks, and album and cleanup choices stay in the data folder. The rebuild
+needs space for the replacement alongside the current index and access to the media already indexed. If it
+stops before publishing, search keeps using the current index and you can run the command again.
+
+`photosearch index` refreshes edited and cropped assets under the same photo ID. It rebuilds the search vector,
+thumbnail, recognized text, and any local video moments, and clears older full-size images and face crops.
+The index watcher picks up Photos database changes while `serve` runs. Run `photosearch videos` to read updated
+video moments after the watcher refreshes their posters. An edited video needs its rendered version on this Mac.
+
 With *Optimize Mac Storage*, Photos keeps only a small preview of most photos on the Mac (here 60% are 256–511 px;
 the rest about 2048 px). That's plenty for the model and for the grid, but blurry full screen. So:
 
@@ -535,7 +562,7 @@ Settings → iCloud → Download Originals to this Mac** (this needs disk space 
 | `ROADMAP.md` | What to build next, in order |
 | `FINDINGS.md` | What the experiments found, and how each setting was chosen |
 | `data/reviews/` | Saved story picks and captions, one JSON file per year (`2025.json`) or trip (`trip-2024-05-02.json`) |
-| `.env` | Optional `TYPESAFE_API_KEY`, so Jev reads ✨ smart search and checks the first results (git-ignored) |
+| `.env` | Optional `TYPESAFE_API_KEY` for the two smart search stages (git-ignored). Set `PHOTOSEARCH_LOCAL_ONLY=1` in the process environment to disable Jev with a key present. |
 | `data/index.sqlite` | One row per photo: date, place, GPS, people, albums, Apple's labels, and its 768-number vector. Also the dates you gave photos without a real one (table `redated`, with the date Photos has), and a vector for each video's frames and pieces of sound (table `clips`) |
 | `data/thumbs/` | Small JPEG previews for the web page (512 px) |
 | `data/frames/` | A frame every 3 s of each video (512 px), for showing the moment a search found |
@@ -590,7 +617,7 @@ package cache, but it affects all uv projects on the Mac.
 | Opened photos stay blurry | The full-size fetch failed: offline, iCloud slow, or Photos access not allowed for your terminal (**System Settings → Privacy & Security → Photos**). Try `uv run photosearch fetch <uuid>` to see the error. |
 | Clicking a photo doesn't open Photos | Allow it in **System Settings → Privacy & Security → Automation**. |
 | `Could not get path to photo library database` | osxphotos couldn't work out the system library. It falls back to `~/Pictures/Photos Library.photoslibrary`; for another location pass `--library`. |
-| `index was built with vision_tokens=…` | The index remembers its settings so vectors don't get mixed. Use the same `--vision-tokens`, or delete `data/` and re-index. |
+| `index was built with vision_tokens=…` | The index remembers its settings so vectors don't get mixed. Use the same `--vision-tokens`, or run `photosearch index --rebuild --vision-tokens N` with the new value. |
 
 Don't switch the model to float16: it produces broken vectors (NaNs). The code uses bfloat16 on the GPU, which is safe.
 
@@ -721,6 +748,10 @@ judge. Each judge's answers are kept under their name, the results are shown onc
 the report says how often two judges called a photo the same way. An AI agent can judge through MCP (`eval_sheet` and
 `score_eval_sheet`, under its own name; any of Claude's apps judges as `claude`), or Claude from the terminal with
 `--judge claude`.
+
+To measure retrieval of an exact photo or video moment, use `photosearch eval known-items`. It reports target rank
+and success@10, and can summarize timed trials in PhotoSearch and other tools. See the
+[known-item evaluation protocol](docs/known-item-evaluation.md).
 
 ### Measurements
 

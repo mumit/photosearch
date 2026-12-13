@@ -1,5 +1,5 @@
 """The smart search box: filters (photo or video, season, dates, no people, no selfies) read out of plain words. With a
-TypeSafe key Jev reads them; without one, or when Jev can't answer, keyword rules do, on this Mac. On 40 searches
+TypeSafe key Jev can read them. Local-only mode and provider errors use keyword rules on this Mac. On 40 searches
 their author never saw, the rules got 196 of 200 answers right and Jev 198 (FINDINGS.md, Smart search without Jev)."""
 import functools, json, os, re
 from collections import Counter
@@ -39,10 +39,25 @@ def jev_key():
     return None
 
 
-@functools.lru_cache(maxsize=256)
+def local_only(requested=False):
+    return requested or os.environ.get("PHOTOSEARCH_LOCAL_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def jev_enabled(requested=False):
+    return not local_only(requested) and bool(jev_key())
+
+
 def ask_jev(text):
+    key = None if local_only() else jev_key()
+    if not key:
+        raise ValueError("Jev is disabled or has no API key")
+    return _ask_jev(text, key)
+
+
+@functools.lru_cache(maxsize=256)
+def _ask_jev(text, key):
     import urllib.request
-    req = urllib.request.Request(JEV_URL, method="POST", headers={"Authorization": f"Bearer {jev_key()}",
+    req = urllib.request.Request(JEV_URL, method="POST", headers={"Authorization": f"Bearer {key}",
                                                                   "Content-Type": "application/json"},
                                  data=json.dumps(dict(model="jev-latest", state=text, questions=JEV_QUESTIONS)).encode())
     with urllib.request.urlopen(req, timeout=4) as r:
@@ -110,16 +125,23 @@ def read_words(text, today=None):
 
 
 def mask(con, text):
-    """(the tagged people named in text, text with each of them replaced by "someone"): Jev never sees a name."""
-    people = sorted({p for (j,) in con.execute("select persons from photos") for p in json.loads(j)}, key=len, reverse=True)
+    """Replace indexed tags and unambiguous first names in the submitted text."""
+    people = sorted({p for (j,) in con.execute("select persons from photos") for p in json.loads(j) if p.split()},
+                    key=lambda name: (-len(name), name))
+    if not people:
+        return [], text
     firsts = Counter(p.split()[0].lower() for p in people)
-    found, masked = [], text
-    for p in people:  # full names first, then unambiguous first names
-        for name in [p] + ([p.split()[0]] if " " in p and firsts[p.split()[0].lower()] == 1 else []):
-            pat = re.compile(rf"\b{re.escape(name)}\b", re.I)
-            if pat.search(masked):
-                masked = pat.sub("someone", masked); found.append(p); break
-    return found, masked
+    aliases = [(p, p) for p in people]
+    aliases += [(p.split()[0], p) for p in people if len(p.split()) > 1 and firsts[p.split()[0].lower()] == 1]
+    pattern = re.compile("|".join(rf"\b({re.escape(name)})\b" for name, _ in aliases), re.I)
+    found = set()
+
+    def replace(match):
+        found.add(aliases[match.lastindex - 1][1])
+        return "someone"
+
+    masked = pattern.sub(replace, text)
+    return [p for p in people if p in found], masked
 
 
 def last_two(season, today):
@@ -131,17 +153,19 @@ def last_two(season, today):
     return after.isoformat(), date(y, months[-1] + 1, 1).isoformat()
 
 
-def parse_query(con, text, today=None, reader="auto"):
+def parse_query(con, text, today=None, reader="auto", local=False):
     """Turn "Sam at the beach last summer, no selfies" into search filters, and who read them ("jev" or "rules").
-    Names and years are found locally; the rest is asked of Jev if there's a key, which only ever sees the text with
-    tagged names replaced by "someone", else of the keyword rules. reader="rules" or "jev" picks one (for evals):
-    "jev" raises if Jev can't answer."""
+    Names and years are found locally. Jev can read the query with indexed names masked. The rules handle local
+    searches and provider errors. reader="rules" or "jev" selects a provider for evals, where a disabled or failed
+    Jev raises an error."""
     today = today or date.today()
     found, masked = mask(con, text)
     a, by = None, "rules"
     if reader == "jev":
+        if not jev_enabled(local):
+            raise ValueError("Jev is disabled or has no API key")
         a, by = ask_jev(masked), "jev"
-    elif reader == "auto" and jev_key():
+    elif reader == "auto" and jev_enabled(local):
         try:
             a, by = ask_jev(masked), "jev"
         except Exception:  # offline, a bad key, a rate limit: the rules still read it

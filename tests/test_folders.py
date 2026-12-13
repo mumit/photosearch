@@ -157,3 +157,99 @@ def test_a_folders_places_labels_and_screenshots(folder, towns, monkeypatch):
 def test_vision_reads_whats_in_a_photo(tmp_path):
     f = photo(tmp_path / "sky.jpg", color=(90, 160, 235), size=(400, 300))
     assert all(isinstance(x, str) and x == x.title() for x in folders.classify(f))  # what it sees in plain blue, if anything
+
+
+def colliding_files(tmp_path):
+    """Two equal-length files with equal first and last blocks, and different middle bytes."""
+    a = photo(tmp_path / "a.jpg")
+    first = a.read_bytes().ljust(folders.CHUNK, b"x")
+    last = b"z" * folders.CHUNK
+    a.write_bytes(first + b"A" * folders.CHUNK + last)
+    b = a.with_name("b.jpg")
+    b.write_bytes(first + b"B" * folders.CHUNK + last)
+    legacy = folders.legacy_file_id(a, a.stat().st_size)
+    assert folders.legacy_file_id(b, b.stat().st_size) == legacy
+    return a, b, legacy
+
+
+def legacy_file_cache(paths, uid):
+    import sqlite3
+    with sqlite3.connect(folders.FILES) as db:
+        db.execute("create table files(path text primary key, size int, mtime int, uuid text, meta text)")
+        db.execute("create table labels(uuid text primary key, labels text)")
+        db.execute("insert into labels values(?, '[\"Remembered\"]')", (uid,))
+        for p in paths:
+            st = p.stat()
+            db.execute("insert into files values(?,?,?,?,?)", (str(p), st.st_size, st.st_mtime_ns, uid,
+                       json.dumps(dict(date="2000-01-01T00:00:00", where=None))))
+
+
+def test_full_content_distinguishes_partial_hash_collisions_and_tracks_moves_and_copies(tmp_path, monkeypatch):
+    a, b, _ = colliding_files(tmp_path)
+    by_name = lambda: {os.path.basename(p.path): p.uuid for p in folders.Folder(tmp_path).photos()}
+    first = by_name()
+    assert first.keys() == {"a.jpg", "b.jpg"} and first["a.jpg"] != first["b.jpg"]
+    shutil.copy2(a, a.with_name("c.jpg"))
+    b.rename(b.with_name("d.jpg"))
+    assert by_name() == {"a.jpg": first["a.jpg"], "d.jpg": first["b.jpg"]}
+    a.unlink()
+    assert by_name() == {"c.jpg": first["a.jpg"], "d.jpg": first["b.jpg"]}
+    saved = (tmp_path / "d.jpg").read_bytes()
+    (tmp_path / "d.jpg").unlink()
+    assert by_name() == {"c.jpg": first["a.jpg"]}
+    (tmp_path / "z.jpg").write_bytes(saved)
+    assert by_name() == {"c.jpg": first["a.jpg"], "z.jpg": first["b.jpg"]}
+
+    def unexpected_hash(path, signature):
+        raise AssertionError(f"{path} was hashed despite having an unchanged stat")
+
+    monkeypatch.setattr(folders, "digest_file", unexpected_hash)
+    assert by_name() == {"c.jpg": first["a.jpg"], "z.jpg": first["b.jpg"]}
+
+
+def test_a_replacement_with_the_same_size_and_mtime_gets_a_new_identity(tmp_path):
+    a, b, _ = colliding_files(tmp_path)
+    content = b.read_bytes()
+    b.unlink()
+    before = folders.Folder(tmp_path).photos()[0]
+    st = a.stat()
+    a.write_bytes(content)
+    os.utime(a, ns=(st.st_atime_ns, st.st_mtime_ns))
+    (after,) = folders.Folder(tmp_path).photos()
+    assert a.stat().st_size == st.st_size and a.stat().st_mtime_ns == st.st_mtime_ns
+    assert after.uuid != before.uuid
+
+
+@pytest.mark.parametrize("source", ["indexed", "unindexed", "missing"])
+def test_legacy_collision_claims_only_a_supported_old_identity(con, lib, tmp_path, source):
+    a, b, uid = colliding_files(tmp_path)
+    legacy_file_cache([a, b], uid)
+    con.execute("insert or replace into meta values('library', ?)", (str(tmp_path),))
+    if source != "unindexed":
+        target = str(b) if source == "indexed" else str(b.with_name("missing.jpg"))
+        con.execute("update photos set uuid=?, src=? where uuid=?", (uid, target, lib["beach0"]))
+        con.execute("insert into picks values(?, 'Sam', '')", (uid,))
+    con.commit()
+    found = {os.path.basename(p.path): p for p in folders.Folder(tmp_path).photos()}
+    assert set(found) == {"a.jpg", "b.jpg"}
+    assert found["a.jpg"].uuid != uid
+    assert (found["b.jpg"].uuid == uid) is (source == "indexed")
+    if source == "indexed":
+        assert found["b.jpg"].labels == ["Remembered"]
+    else:
+        b.unlink()
+        assert folders.Folder(tmp_path).photos()[0].uuid == found["a.jpg"].uuid
+    if source != "unindexed":
+        assert con.execute("select uuid, who from picks").fetchone() == (uid, "Sam")
+
+
+def test_legacy_copies_with_an_unambiguous_digest_keep_their_id(tmp_path):
+    a, b, uid = colliding_files(tmp_path)
+    shutil.copy2(a, b)
+    legacy_file_cache([a, b], uid)
+    (old,) = folders.Folder(tmp_path).photos()
+    assert old.uuid == uid and old.labels == ["Remembered"]
+    a.unlink()
+    b.rename(b.with_name("moved.jpg"))
+    (moved,) = folders.Folder(tmp_path).photos()
+    assert moved.uuid == uid and moved.labels == ["Remembered"]

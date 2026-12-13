@@ -68,6 +68,7 @@ A game in the page has its own, `GAME` in play.js.
   `photosearch read-text` processes and stops one that takes over 30 s on a photo, so a hang costs one photo.
 - **PhotoKit downloads stay in the Photos library.** `fetch` and `videos --icloud` leave each original on disk in Photos until it frees space, so a big run uses many GB.
 - **Vectors from different settings don't mix.** The index records its model and vision tokens and refuses others.
+  Use `index --rebuild` to switch settings while keeping the old index live and preserving authored data.
 - **The page's scripts share one global scope.** A name declared in two of them (`go` in core.js and play.js, once)
   stops the second script entirely; a fast test (`test_the_pages_scripts_dont_declare_a_name_twice`) catches it.
 - **Headless Chrome won't go below a 500 px window.** For phone layouts, use `Emulation.setDeviceMetricsOverride` and check that `innerWidth` equals the target width.
@@ -86,8 +87,13 @@ Update this section when something finishes or starts.
 
 - **Local video indexing while serving:** built. The page, CLI and MCP report coverage and missing ffmpeg. Tested with synthetic videos.
 - **Search startup progress:** built. Serve answers while it loads the model and prepares labels, with status and a local Retry.
+
+- **Around this photo:** built and tested on synthetic photos and videos. The large view shows the closest photos by capture time and keeps the original search in place.
+
 - **Photos automation locks:** built. Demo and real indexes, checkouts and installed copies share the same macOS user locks.
 
+
+- **Known-item search evaluation:** built and tested on synthetic targets. The [protocol](docs/known-item-evaluation.md) covers matched timed comparisons across tools. A human trial has yet to run.
 - **Launch posts:** Highlight important changes so I can post those to X/LinkedIn.
 - **PyPI package:** done. 0.3.0 is on PyPI (tag `v0.3.0`; 0.1.0 was the first); `uv tool install photosearch`, then `photosearch update`. An installed copy keeps its index in `~/Library/Application Support/photosearch/`. Each release: README → Releasing, with the token in `.env` (`UV_PUBLISH_TOKEN`; don't print it).
 - **Launch video with reshoot:** done. `demo/` records the Oct 15 video again, with ? Why and Then and Now added, and replaces `tools/launch` and `tools/director`. I accepted the final on Oct 28. Posts for it and the short cut of what's new are drafted in my launch folder (`whats-new.md`), not posted yet.
@@ -104,6 +110,8 @@ Update this section when something finishes or starts.
 - **Photo book:** built (📖 on a story, `photosearch book`, `book.py`). Not printed yet: worth one real print before trusting the layout and the 150 dpi cut-off.
 - **Gifts an agent makes:** built. Stories of any photos (`story-…`), `make_book` and `make_calendar` for agents, and
   calendars (`photosearch calendar`, 📅 on a year). Not tried with an agent on my library or printed yet.
+- **Folder identity:** built. Whole-file hashes distinguish near-identical files. The first scan of an older
+  folder index reads each file once and keeps legacy IDs when the source can be identified.
 - **Folders of photos:** done (`folders.py`, `geonames.py`): `index --library FOLDER` indexes a folder not in Photos,
   measured against Photos on the demo library (FINDINGS.md). Not tried on a real folder of scans or RAW files yet.
 - **New photos while serving:** done (`watch.py`): `serve` indexes them by itself, and on a fresh install starts the
@@ -111,8 +119,11 @@ Update this section when something finishes or starts.
   demo library, not yet on a fresh Mac.
 - **Library visibility:** built. The index removes Hidden and Recently Deleted items and their cached media after
   a successful scan. The watcher checks for removals and indexes restored items. Tested with synthetic libraries.
+- **Edited assets:** built. Indexing detects a new revision, clears the photo's derived media and re-indexes it under
+  the same ID. Tested with synthetic Photos assets, including an interrupted refresh.
 - **Explicit state machines:** done (`states.py`, `photosearch states`). The index job, recreation, story author and
   game are moved only through their machines; the index stage and fetches are checked by name.
+- **Local-only smart search:** built. The browser, `serve --local-only` and `PHOTOSEARCH_LOCAL_ONLY=1` can use keyword rules and skip Jev checks with a key present.
 - **Smart search without a key:** done. Keyword rules read the search box on the Mac when there's no Jev key, close
   to Jev (FINDINGS.md, Smart search without Jev); Jev still reads it with a key, and checking the results still
   needs Jev. Never train a model on Jev's answers (TypeSafe's terms). The `box` and `box-jev` evals in `data/eval/`

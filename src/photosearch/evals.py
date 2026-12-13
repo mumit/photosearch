@@ -208,7 +208,8 @@ def sheets(out, per, k, con=None, cell=220):
     """One JPEG per search: row X and row Y, each that variant's top k numbered 1..k. Which is which is in run.json.
     With con, each photo has its month and whether it's a video under it."""
     from PIL import Image, ImageDraw, ImageFont
-    from .store import photo_info
+    from .store import media_root, photo_info
+    thumbs = media_root(con) / "thumbs" if con else THUMBS
     d = out / "sheets"; d.mkdir(exist_ok=True)
     font, small = ImageFont.load_default(size=24), ImageFont.load_default(size=18)
     below = 26 if con else 0
@@ -223,7 +224,7 @@ def sheets(out, per, k, con=None, cell=220):
             side = p["x"] if row == "X" else "AB".replace(p["x"], "")
             for c, u in enumerate(p[side][:k]):
                 x = 50 + c * (cell + 6)
-                im = Image.open(THUMBS / f"{u}.jpg"); im.thumbnail((cell, cell))
+                im = Image.open(thumbs / f"{u}.jpg"); im.thumbnail((cell, cell))
                 sheet.paste(im, (x + (cell - im.width) // 2, y + (cell - im.height) // 2))
                 draw.rectangle((x, y, x + 26, y + 24), fill="black")
                 draw.text((x + 7, y + 2), str(c + 1), fill="white", font=small)
@@ -394,6 +395,12 @@ def report(name):
 def cmd_eval(a):
     if a.what == "run":
         run(a.name, a.b, a.a, a.photos, a.seed, a.k, a.queries, a.speed)
+    elif a.what == "known-items":
+        from . import known_items
+        try:
+            print(json.dumps(known_items.report(a.tasks, a.trials, a.depth), indent=2))
+        except (OSError, ValueError) as ex:
+            sys.exit(str(ex))
     elif a.what == "score":
         score(a.name, a.n, a.x, a.y, a.first, a.judge)
     else:

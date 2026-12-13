@@ -21,7 +21,7 @@ from .config import DATA
 from .embed import VISION_TOKENS
 from .states import Machine
 from .shared import write_json
-from .store import db, library_uuids, video_counts
+from .store import db, library_changed, library_uuids, video_counts
 
 FIRST, EVERY = 60, 15 * 60  # seconds: a minute after `serve` starts, then every quarter of an hour
 INDEX = [sys.executable, "-m", "photosearch", "index"]
@@ -133,6 +133,8 @@ def job(con):
         have = known_photos(con)
         if lib != have:
             return "new", len(lib - have), COMMAND
+        if library_changed(con):
+            return "new", 0, COMMAND
     if n := con.execute("select count(*) from photos where quick").fetchone()[0]:
         return "redo", n, REDO
     return None

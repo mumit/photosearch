@@ -5,12 +5,14 @@ libraries the page loads), so it only runs when asked:
     uv run pytest -m browser                          # PHOTOSEARCH_SHOTS=dir also saves a screenshot of every step
 """
 import asyncio, base64, json, os, shutil, subprocess, tempfile, time, urllib.request
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from photosearch import evals, why
+from photosearch.search import search
 from library import axis, noise, unit
 from server import Server, free_port
 
@@ -46,6 +48,17 @@ STEPS = [
     ("why", "document.getElementById('lbwhy').click()", 2),
     ("why-shown", "if (!document.querySelector('#whypanel .wsees span') || !document.querySelector('#whypanel .wrow')) throw new Error('no why panel'); "
                   "if (!document.getElementById('lbimg').style.webkitMaskImage) throw new Error('no heat map')", 0),
+    ("around-open", "window.aroundY = window.scrollY; window.aroundHash = location.hash; "
+                    "window.aroundUuid = LB.list[LB.at].uuid; document.getElementById('lbaround').click()", 1),
+    ("around-widen", "if (!document.getElementById('arounddialog').open) throw new Error('no nearby dialog'); "
+                     "document.querySelector('#aroundranges [data-window=\"7d\"]').click()", 1),
+    ("around-neighbor", "document.querySelector('#aroundresults [data-neighbor]').click(); "
+                        "if (LB.list[LB.at].uuid === window.aroundUuid || document.getElementById('lbreturn').hidden) "
+                        "throw new Error('did not open a nearby photo')", 1),
+    ("around-back", "document.getElementById('lbreturn').click(); "
+                    "if (document.getElementById('arounddialog').open || !document.getElementById('lb').classList.contains('on') || "
+                    "window.scrollY !== window.aroundY || location.hash !== window.aroundHash || LB.list[LB.at].uuid !== window.aroundUuid) "
+                    "throw new Error('did not return to the original photo and search')", 1),
     ("wander", "document.querySelector('#lbsims img').click()", 3),
     ("wander-no-why", "if (!document.getElementById('lbwhy').hidden || !document.getElementById('whypanel').hidden) throw new Error('why on a look-alike')", 0),
     ("love-who", "localStorage.removeItem('who'); document.getElementById('lbpick').click()", 2),
@@ -198,12 +211,17 @@ def tour(url, width, height, phone, shots=None):
 
 
 @pytest.mark.parametrize("width, height, phone", [(1440, 900, False), (390, 844, True)], ids=["desktop", "phone"])
-def test_tour(monkeypatch, width, height, phone):
+def test_tour(monkeypatch, con, lib, width, height, phone):
     shots = os.environ.get("PHOTOSEARCH_SHOTS")
     if shots:
         Path(shots).mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(why, "tokens", beach_corner)
     monkeypatch.setattr(why, "COMMON", 0)  # the made-up library has too few labels to leave out the common ones
+    first = search(con, "sunset at the beach", 1)[0]["uuid"]
+    taken = con.execute("select date from photos where uuid=?", (first,)).fetchone()[0]
+    neighbor = datetime.fromisoformat(taken) + timedelta(minutes=5)
+    con.execute("update photos set date=? where uuid=?", (neighbor.isoformat(), lib["dog0"]))
+    con.commit()
     q = Path(tempfile.mkdtemp()) / "q.txt"; q.write_text("a beach at sunset\nsnow\n")
     evals.run("tour", "dims=64", n=500, k=3, queries=str(q))  # a test to judge
     s = Server(monkeypatch)

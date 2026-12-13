@@ -21,7 +21,7 @@ import numpy as np
 from . import embed
 from .config import DATA, DIM, THUMB_PX
 from .shared import held, user_held
-from .store import indexed, visible_asset
+from .store import indexed, media_root, visible_asset
 
 FRAMES = DATA / "frames"  # FRAMES/<uuid>/<seconds>.jpg, for showing the moment
 FRAME_EVERY = 3  # seconds between frames
@@ -37,12 +37,12 @@ def forget(con, uuid):
     """A video gone from the library: its moments go too."""
     con.execute("delete from clips where uuid=?", (uuid,))
     con.execute("delete from videos_done where uuid=?", (uuid,))
-    remove_frames(uuid)
+    remove_frames(con, uuid)
 
 
-def remove_frames(uuid):
+def remove_frames(con, uuid):
     try:
-        shutil.rmtree(FRAMES / uuid)
+        shutil.rmtree(media_root(con) / "frames" / uuid)
     except FileNotFoundError:
         pass
 
@@ -85,7 +85,7 @@ def embed_video(con, uuid, path):
     rows = []
     if fr:
         V = m.encode([im for _, im in fr], batch_size=8, normalize_embeddings=True).astype(np.float32)
-        d = FRAMES / uuid; d.mkdir(parents=True, exist_ok=True)
+        d = media_root(con) / "frames" / uuid; d.mkdir(parents=True, exist_ok=True)
         for (t, im), v in zip(fr, V):
             im.thumbnail((THUMB_PX, THUMB_PX)); im.save(d / f"{t}.jpg", quality=80)
             rows.append((uuid, "frame", t, v.tobytes()))
@@ -173,7 +173,7 @@ def embed_videos(con, pdb, icloud=False, limit=None, *, background=False):
         todo = todo[:limit]
     photos = {u: p for u in todo if (p := pdb.get_photo(u)) and visible_asset(p)}
     here = {u: f for u, p in photos.items() if (f := local_file(p))}
-    away = [u for u in photos if u not in here]
+    away = [u for u, p in photos.items() if u not in here and not p.hasadjustments]
     if background:
         here = dict(list(here.items())[:limit])
     print(f"videos: {done} done, {len(here) + (len(away) if icloud else 0)} to read", flush=True)
@@ -278,5 +278,6 @@ def frame_list(con, uuid):
     """The seconds at which a video has a kept frame, for flipping through it."""
     if not indexed(con, uuid):
         return []
+    frames = media_root(con) / "frames"
     return [int(r[0]) for r in con.execute("select t from clips where uuid=? and kind='frame' order by t", (uuid,))
-            if (FRAMES / uuid / f"{int(r[0])}.jpg").exists()]
+            if (frames / uuid / f"{int(r[0])}.jpg").exists()]
