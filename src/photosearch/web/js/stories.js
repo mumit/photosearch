@@ -254,6 +254,19 @@ async function mergeStoryDraft(latest, { base, draft }) {
   const photos = new Map(storyItems(latest).map(p => [p.id, p]));
   const basePhotos = new Map(storyItems(base).map(p => [p.id, p]));
   const draftPhotos = new Map(storyItems(draft).map(p => [p.id, p]));
+  const latestChapters = new Map(latest.chapters.map(c => [c.id, c]));
+  const desiredChapterIds = new Set(draft.chapters.map(c => c.id));
+  for (const c of base.chapters) {
+    const fresh = latestChapters.get(c.id);
+    if (!desiredChapterIds.has(c.id) && fresh && (fresh.title !== c.title || (fresh.text || "") !== c.text)) {
+      throw new Error("A chapter you removed was edited in the saved story.");
+    }
+  }
+  for (const [id, p] of basePhotos) {
+    if (!draftPhotos.has(id) && photos.has(id) && photos.get(id).caption !== p.caption) {
+      throw new Error("A photo you removed was edited in the saved story.");
+    }
+  }
   async function chapter(id, before, desired, fresh) {
     const c = mergeFields(["title", "text"], before, desired || before, fresh);
     c.id = id;

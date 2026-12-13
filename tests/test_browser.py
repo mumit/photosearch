@@ -330,6 +330,32 @@ def test_story_editor_serializes_saves_and_recovers_a_conflict(lib):
               if (document.getElementById('edstatus').textContent !== 'saved ✓'
                   || !document.getElementById('eddrafts').hidden) throw new Error('recovery was not saved');
             """, 0),
+            ("removed entries conflict with saved edits", """
+              (async () => {
+                const original = storyContents(E.story);
+                const changedText = structuredClone(E.story);
+                changedText.chapters[0].photos[0].caption = 'A newer caption';
+                changedText.chapters[0].title = 'A newer chapter title';
+                for (const remove of [
+                  draft => { draft.chapters[0].photos = []; },
+                  draft => { draft.chapters = []; },
+                ]) {
+                  const draft = structuredClone(original);
+                  remove(draft);
+                  try {
+                    await mergeStoryDraft(changedText, {base:original, draft});
+                  } catch (e) {
+                    if (e.message.includes('was edited')) continue;
+                    throw e;
+                  }
+                  throw new Error('recovery discarded a saved edit');
+                }
+                window.removalConflictChecked = true;
+              })();
+            """, 0),
+            ("checked both removal conflicts", """
+              if (!window.removalConflictChecked) throw new Error('removal conflict check did not finish');
+            """, 0),
         ]
         problems = tour(f"http://localhost:{s.port}/#edit/{rid}", 390, 844, True, steps=steps)
         assert not problems, "\n".join(problems)
