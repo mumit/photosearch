@@ -83,6 +83,8 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 
 Update this section when something finishes or starts.
 
+- **Around this photo:** built and tested on synthetic photos and videos. The large view shows the closest photos by capture time and keeps the original search in place.
+
 - **Photos automation locks:** built. Demo and real indexes, checkouts and installed copies share the same macOS user locks.
 
 

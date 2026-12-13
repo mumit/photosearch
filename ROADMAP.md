@@ -19,6 +19,9 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- Around this photo: from the large view on desktop or phone, browse photos and videos before, after, or at the
+  same capture time. Widen the window and return to the original photo without moving the search results.
+
 - Photos automation and PhotoKit operations share per-user locks across indexes. Registry updates lock beside the shared registry file.
 
 - Edits and crops refresh the search index and cached media under the same photo ID. Names and file moves update source paths, and an interrupted refresh carries on at the next index run.
