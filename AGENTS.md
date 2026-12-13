@@ -62,6 +62,7 @@ A game in the page has its own, `GAME` in play.js.
 - **Torch on MPS crashes the process if two threads encode at once.** Model startup and `embed.encoding` hold the same lock.
 - **My dates for undated photos live in the `redated` table.** `photosearch index` rewrites `photos.date` from Photos, then `dates.apply` puts mine back. Anything else that rewrites dates must do the same.
 - **`index` also reads new videos on the Mac** (videos.py), which loads the model's audio encoder. `--no-videos` skips that; `--limit` trials skip it too.
+- **`serve` reads local videos in its own low-priority process.** The watcher gives photo indexing priority. The worker holds the index lock, commits each video separately, and leaves iCloud downloads to `photosearch videos --icloud`.
 - **PhotoKit crashes (SIGSEGV, in pyobjc) exporting an edited video.** `videos --icloud` downloads originals, in a `photosearch download-videos` process, so a crash costs one video, not the run.
 - **Apple's Vision can stop answering mid-run,** inside its text recognizer, where even ^C can't reach. `text` reads in
   `photosearch read-text` processes and stops one that takes over 30 s on a photo, so a hang costs one photo.
@@ -84,6 +85,7 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 
 Update this section when something finishes or starts.
 
+- **Local video indexing while serving:** built. The page, CLI and MCP report coverage and missing ffmpeg. Tested with synthetic videos.
 - **Search startup progress:** built. Serve answers while it loads the model and prepares labels, with status and a local Retry.
 
 - **Around this photo:** built and tested on synthetic photos and videos. The large view shows the closest photos by capture time and keeps the original search in place.

@@ -19,6 +19,8 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- While serving, local videos get searchable sound and later frames in low-priority batches. Completed batches survive a restart, status reports coverage and missing ffmpeg, and iCloud downloads still need an explicit command.
+
 - Folder libraries use whole-file hashes to distinguish files with matching prefixes and suffixes. Copies and
   moves keep their ID, and old IDs are kept when their original file can be identified.
 

@@ -441,7 +441,15 @@ async function indexing() {
   const grew = IX.stage && IX.stage !== st && !IX_EMPTY.includes(st) && (IX_EMPTY.includes(IX.stage) || IX.stage === "first");
   if (grew && tab === "home" && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) location.reload();
   IX.stage = st;
-  if (st !== "ready") IX.timer = setTimeout(indexing, 5000);
+  const v = r.video;
+  const videoMessage = v.stage === "reading"
+    ? `Reading local videos for sound and later frames. ${v.read.toLocaleString()} of ${v.total.toLocaleString()} videos read.`
+    : v.stage === "missing-ffmpeg" && SERVER.local
+      ? "Install ffmpeg (brew install ffmpeg) on this Mac to search the remaining videos by sound and later frames."
+      : "";
+  $("videostatus").hidden = !videoMessage;
+  $("videostatus").textContent = videoMessage;
+  IX.timer = setTimeout(indexing, st === "ready" && v.stage !== "reading" ? 30000 : 5000);
 }
 
 let startupTimer;

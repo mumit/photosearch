@@ -7,8 +7,8 @@ newest first, so searches work on the newest photos within minutes and the page 
 (`progress`). Then it looks every quarter of an hour, comparing the library with the index (store.library_uuids,
 read again only when Photos' database changes): `index --only-new --no-videos` processes additions and removals, and
 then the quick ones are redone at full quality by a plain `index --no-videos`. Each runs in a process of its
-own at low priority, so searches stay quick and a crash can't take `serve` with it. New videos' sound waits for a
-plain `index`. Only one `index` runs on a data folder at a time.
+own at low priority, so searches stay quick and a crash can't take `serve` with it. Once photo membership is
+current, short batches of local videos are read for sound and later frames. Only one job writes an index at a time.
 
 What it's doing is the index job machine, and what the page and agents are told is the index stage machine
 (INDEX_JOB, STAGE). A first index that stopped part way (the model's download failed, or `serve` was
@@ -16,27 +16,31 @@ stopped) is carried on quick, as a first index, not redone slowly as new photos.
 indexing.json too, so an agent (photosearch-mcp, another process) can tell the user an index is running."""
 import json, os, re, subprocess, sys, threading, time
 
+from . import videos
 from .config import DATA
 from .embed import VISION_TOKENS
 from .states import Machine
 from .shared import write_json
-from .store import db, library_changed, library_uuids
+from .store import db, library_changed, library_uuids, video_counts
 
 FIRST, EVERY = 60, 15 * 60  # seconds: a minute after `serve` starts, then every quarter of an hour
 INDEX = [sys.executable, "-m", "photosearch", "index"]
 COMMAND = INDEX + ["--only-new", "--no-videos"]
 FIRST_INDEX = INDEX + ["--quick"]  # quick skips videos and the words in photos; the redo reads the words
 REDO = INDEX + ["--no-videos"]
+VIDEO_BATCH = 12
+VIDEO = [sys.executable, "-m", "photosearch", "videos", "--background", "--limit", str(VIDEO_BATCH)]
 NO_ACCESS = re.compile(r"permission|not permitted|unable to open|authoriz", re.I)
 STATE = DATA / "indexing.json"  # state, with serve's pid, for other processes (current)
 state: dict = dict(job=None, since=None, error=None)  # what's running now, and why the last run stopped, for the page
 
 # `serve` indexing the library by itself (watch.py). first: nothing indexed yet, so `index --quick`; new: photos
-# new in Photos; redo: quick first vectors redone at full quality. failed: the last run stopped; it's tried again.
-INDEX_JOB = Machine("index job", "watch.check", "idle", {
-    "idle": {"first": "first", "new": "new", "redo": "redo"},
-    "failed": {"first": "first", "new": "new", "redo": "redo"},
-    **{j: {"done": "idle", "fail": "failed"} for j in ("first", "new", "redo")},
+# new in Photos; redo: quick first vectors redone at full quality; videos: read local videos. A failure is tried again.
+JOBS = ("first", "new", "redo", "videos")
+INDEX_JOB = Machine("index job", "watch.check, watch.check_videos", "idle", {
+    "idle": {j: j for j in JOBS},
+    "failed": {j: j for j in JOBS},
+    **{j: {"done": "idle", "fail": "failed"} for j in JOBS},
 }, "what `serve`'s indexing is doing; shared with agents (watch.current)")
 
 # What the page's banner and an agent are told about the index (watch.stage), from the job, the photos indexed, and
@@ -62,7 +66,7 @@ def job_state(s=None):
 def move(event, **changes):
     """Move the index job machine on by event (refused if it has no such move), and tell other processes."""
     nxt = INDEX_JOB.next(job_state(), event)
-    state.update(changes, job=nxt if nxt in ("first", "new", "redo") else None)
+    state.update(changes, job=nxt if nxt in JOBS else None)
     try:
         write_json(STATE, dict(state, pid=os.getpid()))
     except OSError:
@@ -181,6 +185,44 @@ def check(con, log=print):
     return n if kind == "new" else 0
 
 
+def check_videos(con, log=print):
+    """Read a bounded batch of local videos after photo work. Return whether unfinished work made progress."""
+    pending = video_counts(con)["pending"]
+    if not pending or not videos.ffmpeg_available():
+        return False
+    todo = job(con)
+    if (todo and todo[0] != "redo") or library_uuids() is None:
+        return False
+    path = DATA / "videos.log"
+    move("videos", since=time.time(), error=None)
+    result = None
+    try:
+        with path.open("a") as out:
+            result = subprocess.run(VIDEO, stdout=out, stderr=subprocess.STDOUT,
+                                    env=dict(os.environ, PHOTOSEARCH_STOP_WITH=str(os.getpid())))
+    finally:
+        if result is not None and result.returncode == 0:
+            move("done")
+        else:
+            move("fail", error="Couldn't read local videos. See videos.log.")
+            log(f"reading local videos stopped, tried again later; see {path}")
+    remaining = video_counts(con)["pending"]
+    return 0 < remaining < pending
+
+
+def video_progress(con, now=None):
+    v = video_counts(con)
+    if (current() if now is None else now)["job"] == "videos":
+        stage = "reading"
+    elif not v["pending"]:
+        stage = "ready"
+    elif not videos.ffmpeg_available():
+        stage = "missing-ffmpeg"
+    else:
+        stage = "waiting"
+    return dict(v, stage=stage)
+
+
 def stage(job, photos, error, left, indexed=False):
     """Where the index stage machine is (STAGE), for the page's banner and agents. left: what a first index
     that stopped part way has left (unfinished)."""
@@ -190,15 +232,16 @@ def stage(job, photos, error, left, indexed=False):
 
 
 def progress(con):
-    """For the page and agents: how far indexing has got. stage: see STAGE; job: "first", "new", "redo" or
-    None; library: how many photos and videos Photos has (None until it can be read); error: why the last run
+    """For the page and agents: how far indexing has got. stage: see STAGE; job: see INDEX_JOB.
+    library: how many photos and videos Photos has (None until it can be read); error: why the last run
     stopped, with hint "access" if it couldn't read Photos."""
     one = lambda sql: con.execute(sql).fetchone()[0]
     lib, now = library_uuids(), current()
     err, photos = now["error"], one("select count(*) from photos")
     return dict(stage=STAGE.check(stage(now["job"], photos, err, photos and unfinished(con), complete(con))),
                 job=now["job"], since=now["since"], photos=photos, quick=one("select count(*) from photos where quick"),
-                library=len(lib) if lib is not None else None, error=err, hint="access" if err and NO_ACCESS.search(err) else None)
+                library=len(lib) if lib is not None else None, error=err, hint="access" if err and NO_ACCESS.search(err) else None,
+                video=video_progress(con, now))
 
 
 def start(log=print):
@@ -213,11 +256,13 @@ def start(log=print):
         con = db()
         time.sleep(0 if urgent(con) else FIRST)
         while True:
+            more_videos = False
             try:
                 check(con, log)
+                more_videos = check_videos(con, log)
             except Exception as ex:  # an unreadable library, say: try again next time
                 log(f"looking for new photos: {ex.__class__.__name__}: {ex}")
             # a first index that couldn't start or stopped (no access to Photos yet, say) is tried again soon, not in
             # 15 minutes
-            time.sleep(FIRST if state["error"] and urgent(con) else EVERY)
+            time.sleep(FIRST if more_videos or state["error"] and urgent(con) else EVERY)
     threading.Thread(target=loop, daemon=True, name="new photos").start()
