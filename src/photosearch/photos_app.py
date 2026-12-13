@@ -71,7 +71,7 @@ def cmd_add_to_album(a):
     print(f"added {add_now(a.name, a.uuids)} photos to album '{a.name}'")
 
 
-_fetch_lock, _pdb = threading.Lock(), None
+_fetch_lock = threading.Lock()
 
 
 def needs_fetch(con, uuid):
@@ -95,19 +95,20 @@ def fetch_large(con, uuids, log=None, locked=False):
     PhotoKit (~1 s each), into data/large/ at DISPLAY_PX, and rebuild their thumbnails from them. One fetch at a
     time across threads and processes (locked: the process that started this one holds the photokit lock).
     Returns how many were fetched. Nothing in the Photos library changes."""
-    global _pdb
     import tempfile
     from contextlib import nullcontext
     from osxphotos import ExportOptions, PhotoExporter
-    n = 0
+    n, pdb = 0, None
+    query = "select revision from photos where uuid=?"
     for u in dict.fromkeys(uuids):
         # and across processes: the page's fetches, an agent's, an export's
         with _fetch_lock, nullcontext() if locked else held("photokit"):
             if not needs_fetch(con, u):
                 continue
-            if _pdb is None or _pdb.get_photo(u) is None:  # opened once; again if the photo is newer than that
-                _pdb = photos_db()
-            p = _pdb.get_photo(u)
+            revision = con.execute(query, (u,)).fetchone()
+            if pdb is None or pdb.get_photo(u) is None:  # opened once per fetch; again if the photo is newer
+                pdb = photos_db()
+            p = pdb.get_photo(u)
             if not p or not visible_asset(p):
                 continue
             with tempfile.TemporaryDirectory() as tmp:
@@ -123,8 +124,8 @@ def fetch_large(con, uuids, log=None, locked=False):
                         log(f"  couldn't fetch {u}: {ex.__class__.__name__}: {ex}")
                     continue
             with held("asset-media"):
-                # A scan may have removed this photo while PhotoKit was downloading it.
-                if not indexed(con, u):
+                # A scan may have removed or rebuilt this photo during the download.
+                if revision is None or con.execute(query, (u,)).fetchone() != revision:
                     continue
                 LARGE.mkdir(parents=True, exist_ok=True)
                 tmp_jpg = LARGE / f"{u}.part"

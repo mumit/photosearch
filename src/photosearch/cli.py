@@ -131,7 +131,7 @@ def main():
 
     p = sub.add_parser("index"); p.add_argument("--limit", type=int)
     p.add_argument("--library", help="a Photos library, or a folder of photos (and the folders in it), instead of the system library")
-    p.add_argument("--only-new", action="store_true", help="only photos new to the index, not quick ones to redo "
+    p.add_argument("--only-new", action="store_true", help="refresh new and edited photos and skip quick redos "
                    "(what `serve` runs)")
     p.add_argument("--here", action="store_true", help="start an index in this data folder even if this Mac has another "
                    "of the same library")

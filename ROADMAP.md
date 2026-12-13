@@ -19,6 +19,8 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- Edits and crops refresh the search index and cached media under the same photo ID. Names and file moves update source paths, and an interrupted refresh carries on at the next index run.
+
 - Known-item search evaluation: `photosearch eval known-items` reports exact photo and video-moment rank and
   success@10. Its paired trial report compares time to open and reformulations across tools. The repo tests use
   synthetic targets and observations. See [the protocol](docs/known-item-evaluation.md).

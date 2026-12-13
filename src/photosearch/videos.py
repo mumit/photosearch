@@ -99,10 +99,8 @@ def embed_video(con, uuid, path):
 
 def local_file(p):
     """The video as shown in Photos (edited if it was), if it's on this Mac."""
-    for f in ([p.path_edited] if p.hasadjustments else []) + [p.path]:
-        if f and Path(f).exists():
-            return f
-    return None
+    f = p.path_edited if p.hasadjustments else p.path
+    return f if f and Path(f).is_file() else None
 
 
 VIDEO_FILES = (".mov", ".mp4", ".m4v", ".3gp", ".3g2", ".avi", ".mpg", ".mts")  # 3gp: 2010 phones
@@ -182,7 +180,7 @@ def embed_videos(con, pdb, icloud=False, limit=None):
     here = {u: f for u, p in photos.items() if (f := local_file(p))}
     for u, f in here.items():
         read(u, f, None)
-    away = [u for u in photos if u not in here]
+    away = [u for u, p in photos.items() if u not in here and not p.hasadjustments]
     if icloud and away:
         with tempfile.TemporaryDirectory() as tmp:
             for u, f, err in downloads(away, tmp):
