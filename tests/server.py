@@ -1,6 +1,7 @@
 """Runs `photosearch serve` in this process, so it sees the made-up library and the fake model, and talks to it over HTTP."""
 import http.client, json, socket, threading, time
 from argparse import Namespace
+from unittest.mock import patch
 
 from photosearch import server
 
@@ -13,7 +14,11 @@ def free_port():
 class Server:
     def __init__(self, monkeypatch=None, lan=False, host="127.0.0.1", demo=False, *, local_only=False, wait=True, on_ready=None, publish=False, **options):
         self.port, self.host = free_port(), host
-        self.httpd = server.make_server(Namespace(port=self.port, lan=lan, new_passcode=False, demo=demo, local_only=local_only, **options), on_ready=on_ready, publish=publish)
+        args = Namespace(port=self.port, lan=lan, new_passcode=False, demo=demo, local_only=local_only, **options)
+        # HTTPServer resolves the bind address to fill its unused server_name. A wildcard bind
+        # can wait on the runner's DNS resolver even though these tests use numeric endpoints.
+        with patch.object(socket, "getfqdn", new=lambda address: address):
+            self.httpd = server.make_server(args, on_ready=on_ready, publish=publish)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         if wait:
             self.wait_for_startup("ready")
