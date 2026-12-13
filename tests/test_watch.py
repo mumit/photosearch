@@ -3,7 +3,7 @@ import os, subprocess
 
 import pytest
 
-from photosearch import index, store, watch
+from photosearch import index, store, videos, watch
 
 
 @pytest.fixture
@@ -51,7 +51,8 @@ def test_a_fresh_install_starts_its_first_index_quick(lib, con, monkeypatch, run
     watch.check(con, said.append)
     assert runs[0][0] == watch.FIRST_INDEX and runs[0][0][-2:] == ["index", "--quick"]
     assert said[0].startswith("nothing indexed yet") and said[1].startswith("the first index is done")
-    assert watch.progress(con) == dict(stage="empty", job=None, since=watch.state["since"], photos=0, quick=0, library=None, error=None, hint=None)
+    assert watch.progress(con) == dict(stage="empty", job=None, since=watch.state["since"], photos=0, quick=0, library=None,
+                                       error=None, hint=None, video=dict(stage="ready", total=0, read=0, pending=0, failed=0))
 
 
 def test_quick_photos_are_redone_once_nothings_new(lib, con, monkeypatch, runs):
@@ -82,3 +83,35 @@ def test_an_index_serve_started_stops_when_serve_goes(monkeypatch):
     monkeypatch.setattr(os, "_exit", gone.append)
     index.stop_with(4321, every=0)
     assert gone == [1]
+
+
+def test_local_video_job_waits_for_photo_work_and_reports_coverage(lib, con, monkeypatch):
+    have = watch.known_photos(con)
+    monkeypatch.setattr(videos, "ffmpeg_available", lambda: True)
+    monkeypatch.setattr(watch, "library_uuids", lambda: have | {"NEW-1"})
+    con.execute("update photos set kind='video' where uuid=?", (lib["beach0"],)); con.commit()
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append((cmd, kw["env"]))
+        assert watch.video_progress(con) == dict(stage="reading", total=2, pending=2, read=0, failed=0)
+        con.execute("insert into videos_done values(?, 2, 1, null, '')", (lib["video"],)); con.commit()
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(watch.subprocess, "run", run)
+    assert not watch.check_videos(con) and calls == []
+    monkeypatch.setattr(watch, "library_uuids", lambda: have)
+    assert watch.check_videos(con)  # another pass soon, because there was progress
+    assert calls == [(watch.VIDEO, dict(os.environ, PHOTOSEARCH_STOP_WITH=str(os.getpid())))]
+    assert "--icloud" not in watch.VIDEO
+    assert watch.progress(con)["video"] == dict(stage="waiting", total=2, pending=1, read=1, failed=0)
+
+
+def test_missing_ffmpeg_keeps_posters_searchable_and_has_a_status(lib, con, monkeypatch, runs):
+    monkeypatch.setattr(videos, "ffmpeg_available", lambda: False)
+    monkeypatch.setattr(watch, "library_uuids", lambda: watch.known_photos(con))
+    monkeypatch.setattr(store, "library_uuids", lambda: watch.known_photos(con))
+    assert not watch.check_videos(con) and runs == []
+    assert watch.progress(con)["video"] == dict(stage="missing-ffmpeg", total=1, pending=1, read=0, failed=0)
+    gap = next(g for g in store.coverage(con)["gaps"] if g["gap"].startswith("videos not searchable"))
+    assert gap["n"] == 1 and "brew install ffmpeg" in gap["fix"]

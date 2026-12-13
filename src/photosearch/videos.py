@@ -11,7 +11,8 @@ searches were 19 right and 6 wrong, all 6 "a dog barking" (kids shouting). At 0.
 Most videos live only in iCloud. With --icloud they're downloaded through PhotoKit (~2 s each), which leaves the
 original in the Photos library as `photosearch fetch` does; nothing in the library changes. Only frames are kept here.
 """
-import shutil, subprocess, tempfile, time
+import os, shutil, subprocess, tempfile, threading, time
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
@@ -99,10 +100,8 @@ def embed_video(con, uuid, path):
 
 def local_file(p):
     """The video as shown in Photos (edited if it was), if it's on this Mac."""
-    for f in ([p.path_edited] if p.hasadjustments else []) + [p.path]:
-        if f and Path(f).exists():
-            return f
-    return None
+    f = p.path_edited if p.hasadjustments else p.path
+    return f if f and Path(f).is_file() else None
 
 
 VIDEO_FILES = (".mov", ".mp4", ".m4v", ".3gp", ".3g2", ".avi", ".mpg", ".mts")  # 3gp: 2010 phones
@@ -152,16 +151,32 @@ def cmd_download_videos(a):
             print(f"{u} {ex.__class__.__name__}: {ex}"[:300], flush=True)
 
 
-def embed_videos(con, pdb, icloud=False, limit=None):
+def ffmpeg_available():
+    return shutil.which("ffmpeg") is not None
+
+
+def embed_videos(con, pdb, icloud=False, limit=None, *, background=False):
     """Reads every video not done yet, newest first. Without icloud, only those already on this Mac; the rest wait
     for `photosearch videos --icloud`. A video that couldn't be read is tried again next time."""
-    if not shutil.which("ffmpeg"):
+    if not ffmpeg_available():
         print("videos: skipped, ffmpeg isn't installed (brew install ffmpeg)")
         return
-    done = {r[0] for r in con.execute("select uuid from videos_done where error is null")}
-    todo = [r[0] for r in con.execute("select uuid from photos where kind='video' order by date desc") if r[0] not in done]
-    todo = todo[:limit] if limit else todo
-    print(f"videos: {len(done)} done, {len(todo)} to go", flush=True)
+    icloud = icloud and not background
+    done = con.execute("select count(*) from videos_done where error is null").fetchone()[0]
+    order = "d.at asc, " if background else ""
+    todo = [u for (u,) in con.execute(f"""
+        select p.uuid from photos p left join videos_done d using (uuid)
+        where p.kind='video' and (d.uuid is null or d.error is not null)
+        order by {order}p.date desc, p.uuid
+    """)]
+    if limit and not background:
+        todo = todo[:limit]
+    photos = {u: p for u in todo if (p := pdb.get_photo(u)) and visible_asset(p)}
+    here = {u: f for u, p in photos.items() if (f := local_file(p))}
+    away = [u for u in photos if u not in here]
+    if background:
+        here = dict(list(here.items())[:limit])
+    print(f"videos: {done} done, {len(here) + (len(away) if icloud else 0)} to read", flush=True)
     t0, n = time.time(), 0
 
     def read(u, f, err):
@@ -169,20 +184,22 @@ def embed_videos(con, pdb, icloud=False, limit=None):
         nf = ns = 0
         if f:
             try:
-                nf, ns = embed_video(con, u, f)
+                with con:
+                    nf, ns = embed_video(con, u, f)
+                    con.execute("insert or replace into videos_done values(?,?,?,?,?)",
+                                (u, nf, ns, None, datetime.now().isoformat()))
             except Exception as ex:  # ffmpeg can't read it: try again next time
                 err = f"{ex.__class__.__name__}: {ex}"[:300]
         if err:
             print(f"\n  couldn't read {u}: {err}")
-        con.execute("insert or replace into videos_done values(?,?,?,?,?)", (u, nf, ns, err, datetime.now().isoformat()))
-        con.commit(); n += 1
+            with con:
+                con.execute("insert or replace into videos_done values(?,?,?,?,?)",
+                            (u, 0, 0, err, datetime.now().isoformat()))
+        n += 1
         print(f"\r{n} read  {(time.time() - t0) / n:.1f} s each   ", end="", flush=True)
 
-    photos = {u: p for u in todo if (p := pdb.get_photo(u)) and visible_asset(p)}
-    here = {u: f for u, p in photos.items() if (f := local_file(p))}
     for u, f in here.items():
         read(u, f, None)
-    away = [u for u in photos if u not in here]
     if icloud and away:
         with tempfile.TemporaryDirectory() as tmp:
             for u, f, err in downloads(away, tmp):
@@ -194,11 +211,27 @@ def embed_videos(con, pdb, icloud=False, limit=None):
 
 
 def cmd_videos(a):
-    from .index import check_settings
+    from .index import check_settings, stop_with
     from .store import db, photos_db
-    with held("index"):
-        con = db(); check_settings(con)
-        embed_videos(con, photos_db(), a.icloud, a.limit)
+    background = getattr(a, "background", False)
+    if not ffmpeg_available():
+        print("videos: skipped, ffmpeg isn't installed (brew install ffmpeg)")
+        return
+    if background:
+        os.nice(10)
+        if pid := os.environ.get("PHOTOSEARCH_STOP_WITH"):
+            threading.Thread(target=stop_with, args=(int(pid),), daemon=True).start()
+    try:
+        with held("index", wait=not background), closing(db()) as con:
+            tokens = con.execute("select value from meta where key='vision_tokens'").fetchone()
+            if tokens:
+                embed.VISION_TOKENS = int(tokens[0])
+            check_settings(con)
+            embed_videos(con, photos_db(), a.icloud, a.limit, background=background)
+    except BlockingIOError:
+        if not background:
+            raise
+        print("videos: another index job is running, trying again later")
 
 
 _clips = (None,)

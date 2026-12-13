@@ -23,7 +23,7 @@ Only `videos --icloud` downloads (videos), and `fetch` (full-size photos).
 import argparse, json, sys
 from pathlib import Path
 
-from . import embed, startup, states
+from . import embed, startup, states, watch
 from .config import DATA
 from .store import coverage, db, index_library, other_indexes, photos_db, register, visible_photos
 from .index import cmd_index, cmd_thumbs
@@ -101,6 +101,10 @@ def cmd_status(a):
         print(f"- search startup: {model['error']} Choose Retry on the web page on this Mac.")
     elif model["stage"] == "ready":
         print("- search startup: ready")
+    video = watch.video_progress(con)
+    if video["total"]:
+        print(f"- video sound and later frames: {video['read']:,} of {video['total']:,} videos read"
+              + (" (reading local videos)" if video["stage"] == "reading" else ""))
     for folder, n in other_indexes(index_library()) if index_library() else []:
         print(f"- another index of this library, of {n:,} items, is in {folder} (PHOTOSEARCH_DATA picks one)")
     for g in c["gaps"]:
@@ -161,7 +165,7 @@ def main():
     p.add_argument("--new-passcode", action="store_true", help="with --lan: a new passcode, and every device signs in again")
     p.add_argument("--demo", action="store_true", help="presenter mode, for recording: only a demo's index (PHOTOSEARCH_DATA), "
                    "nothing about this Mac or how phones get in")
-    p.add_argument("--no-index", action="store_true", help="don't index new photos from Photos while serving")
+    p.add_argument("--no-index", action="store_true", help="don't index the library or read local videos while serving")
     p.set_defaults(fn=cmd_serve)
     p = sub.add_parser("demo-check", help="before showing a demo (PHOTOSEARCH_DATA): nothing in it from your own library")
     p.add_argument("real", help="your own library's data folder, e.g. data"); p.set_defaults(fn=cmd_demo_check)
@@ -219,6 +223,7 @@ def main():
     p.add_argument("--limit", type=int, default=40); p.set_defaults(fn=cmd_dates)
     p = sub.add_parser("videos", help="embed each video's sound and a frame every 3 s, so searches find what's heard and when")
     p.add_argument("--icloud", action="store_true", help="also download videos only in iCloud (~2 s each; Photos keeps the original)")
+    p.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--limit", type=int); p.set_defaults(fn=cmd_videos)
     p = sub.add_parser("why", help="why a photo matches a search: where in it (a lit copy), which words, what it sees")
     p.add_argument("query"); p.add_argument("uuid", help="the photo's uuid, or its first few characters")

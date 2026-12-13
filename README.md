@@ -161,7 +161,7 @@ uv run photosearch index --quick
 
 The next plain `photosearch index` redoes those photos at full quality, newest first, and you can stop and restart it
 like any other run. Search keeps working throughout: photos still waiting are adjusted so they don't crowd out the
-redone ones (see [FINDINGS.md](FINDINGS.md)). Videos' sound and frames wait for the plain run.
+redone ones (see [FINDINGS.md](FINDINGS.md)). For sound and later frames, use `photosearch videos` or leave `serve` running.
 
 - Indexing is **incremental**: you can stop it (Ctrl-C) and re-run it later, and it continues where it left off.
   Run it again any time to add new photos, or leave `serve` running: it adds them by itself (see below).
@@ -193,8 +193,10 @@ every 3 seconds. Then "people singing Happy Birthday" or "a crowd cheering" find
 can find something that happens halfway through. A video found this way shows that moment and says when, such as
 **🔊 heard at 0:10** or **▶ at 0:42**. Hover over a video to flip through its frames.
 
-`index` reads new videos that are already on this Mac. With "Optimize Mac Storage", most videos live only in iCloud,
-and those wait for `--icloud`:
+`index` reads new videos that are already on this Mac. While `serve` is running, it reads local videos in small
+batches in a low-priority process after the photo index is current. Completed videos stay searchable if you stop
+`serve`. The page, `photosearch status` and MCP report coverage. With "Optimize Mac Storage", videos whose source
+is available only in iCloud need an explicit command:
 
 ```bash
 uv run photosearch videos --icloud    # download the videos only in iCloud, and read them
@@ -231,9 +233,9 @@ While it runs, it checks for additions and removals a minute after it starts, th
 index gets its first visibility check at startup. If a scan cannot finish, the last successful index stays available
 and the next check tries again. For an older index whose source cannot be determined, run
 `photosearch index --library PATH` with its original library. The details go to `data/index.log`. Once the index is
-current, photos from a `--quick` index are redone at full quality. New and restored videos' sound and frames wait
-for a plain `photosearch index` or `photosearch videos`. `serve --no-index` turns off these checks. The indexing
-process stops when `serve` stops.
+current, photos from a `--quick` index are redone at full quality. Local videos' sound and frames are read in
+the background as well, with logs in `data/videos.log`. `serve --no-index` turns off both kinds of indexing.
+Indexing processes stop when `serve` stops.
 Stop the server with Ctrl-C; it runs only while that terminal window is open.
 
 One search box at the top works everywhere (press **/** or **⌘K** to jump to it). As you type, it suggests the

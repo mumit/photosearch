@@ -19,6 +19,8 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- While serving, local videos get searchable sound and later frames in low-priority batches. Completed batches survive a restart, status reports coverage and missing ffmpeg, and iCloud downloads still need an explicit command.
+
 - The page opens during model startup and label preparation. Startup progress and failures are visible on the page, in `status`, and through MCP. Retry from the Mac's page.
 
 - Photos automation and PhotoKit operations share per-user locks across indexes. Registry updates lock beside the shared registry file.
