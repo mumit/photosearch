@@ -19,6 +19,9 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- Tidy up refreshes duplicate groups when a date or a thumbnail changes. The cold scan uses about half the time
+  and memory at 100,000 synthetic photos (FINDINGS.md, Cold duplicate scans).
+
 - Scoped family sharing: share one Apple Photos album, Photosearch smart album, or saved story on home Wi-Fi.
   Guests browse, search, and love photos in that collection. Changing the scope signs guests out.
 

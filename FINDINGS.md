@@ -3,7 +3,7 @@
 What the experiments on photosearch found, how each setting in the code was chosen, and when to measure again.
 [README.md](README.md) says how to use the app; this file says why it works the way it does.
 
-Everything here was measured on one library: about 17,000 items (16,200 photos, 750 videos), on an M3 MacBook. Most
+Unless a section specifies a different dataset, measurements used about 17,000 items (16,200 photos, 750 videos) on an M3 MacBook. Most
 judging by eye was done blind by one judge (Claude), so small differences are within what a second judging would
 move. New experiments go through `photosearch eval` (README → Experiments) and get a section here. A second judge
 can now judge the same sheets in the page (Play → Judge a Test), and the report says how often two judges agree.
@@ -526,3 +526,34 @@ pixels. Over the 50 built-in searches (`photosearch eval run folder index=…`),
 folder and 67 from Photos; where the first photo differed (19 searches), Photos' was better in 4, the folder's in
 none, and they were about as good in 15. Within what a second judging would move. A book and a calendar print from
 the folder with no photo soft, since its files are full size.
+
+## Known-item search pilot
+
+On a scratch copy of the 401-item demo index, I sampled eight photo IDs from the sorted list with
+`random.Random(47).sample(ids, 8)`. An AI reviewer looked at each target thumbnail and wrote a descriptive
+query before running `photosearch eval known-items` with the local model. The targets ranked 1, 5, 1, 1,
+1, 1, 1 and 2. Six came first and all eight appeared in the first ten.
+
+Seeing each thumbnail makes this easier than finding a photo from memory. The pilot checks the ranking report
+on a small library. Comparing tools still needs [paired trials](docs/known-item-evaluation.md) with people
+searching from memory, including video moments, elapsed time and query changes.
+
+## Cold duplicate scans
+
+On an Apple M3 Pro with NumPy 2.5.4 and Accelerate, a new Python process ran `dupe_groups` against a prebuilt
+SQLite fixture. It used 768-dimensional float32 vectors drawn from a standard normal distribution (NumPy seed
+100), normalized to unit length, with photo dates one second apart and a stand-in text encoder. Both
+implementations found zero groups. Time includes loading the vectors and grouping. Peak RSS covers the Python
+process. These fixtures measure the vector scan without thumbnail decoding.
+
+| Photos | Previous time (`93c95c8`) | Tiled time | Previous peak RSS | Tiled peak RSS |
+|---:|---:|---:|---:|---:|
+| 17,000 | 1.22 s | 0.82 s | 546 MiB | 242 MiB |
+| 100,000 | 36.57 s | 18.49 s | 2,559 MiB | 1,096 MiB |
+
+The scan compares 2,048 × 2,048 tiles, visiting each pair of blocks once and using the upper triangle inside
+each diagonal block. The number of comparisons still grows quadratically with the library size. A float32 score
+tile takes at most 16 MiB. The scan reuses the vector matrix if its order
+already matches the photo dates. Cutoffs, the chronological burst window, and image checks use the same values
+as before. Synthetic regression cases compare the pairs against a dense upper triangle and cover date edits,
+thumbnail replacements, missing thumbnails, and existing duplicate choices.

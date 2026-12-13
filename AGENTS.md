@@ -85,6 +85,8 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 
 Update this section when something finishes or starts.
 
+- **Duplicate review:** built. Corrected dates and replaced thumbnails invalidate cached groups. See FINDINGS.md
+  for the synthetic scan benchmark and the separate known-item evaluation pilot.
 - **Scoped family sharing:** built and tested on synthetic collections. `serve --lan` can limit guests to one Apple Photos album, smart album, or saved story while the Mac keeps its normal views.
 
 - **Local video indexing while serving:** built. The page, CLI and MCP report coverage and missing ffmpeg. Tested with synthetic videos.
