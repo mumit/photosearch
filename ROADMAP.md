@@ -24,7 +24,18 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 - `photosearch index --rebuild` builds and checks a replacement before publishing it, with saved dates, stories, picks and other choices kept in place.
 
+- The page opens during model startup and label preparation. Startup progress and failures are visible on the page, in `status`, and through MCP. Retry from the Mac's page.
+
+- Around this photo: from the large view on desktop or phone, browse photos and videos before, after, or at the
+  same capture time. Widen the window and return to the original photo without moving the search results.
+
+- Photos automation and PhotoKit operations share per-user locks across indexes. Registry updates lock beside the shared registry file.
+
 - Edits and crops refresh the search index and cached media under the same photo ID. Names and file moves update source paths, and an interrupted refresh carries on at the next index run.
+
+- Known-item search evaluation: `photosearch eval known-items` reports exact photo and video-moment rank and
+  success@10. Its paired trial report compares time to open and reformulations across tools. The repo tests use
+  synthetic targets and observations. See [the protocol](docs/known-item-evaluation.md).
 
 - Folders of photos, not just Apple Photos: `photosearch index --library FOLDER` indexes every photo and video under a folder, read like Photos (`folders.py`): EXIF dates, time zones and GPS, places named on the Mac from GeoNames (`geonames.py`), labels from Apple's Vision, albums from subfolders, RAW through ImageIO. Albums and Tidy up make folders of links, and the page hides what needs names. Measured against Photos on the demo: the same town for 87% of photos, about as many labels, and search as good, judged blind (FINDINGS.md, Folders of photos).
 
@@ -33,6 +44,7 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 - Gifts an AI agent makes: a story of any photos from any years (`story-grandma-at-80`, under Your stories), printed as a photo book by the agent (`make_book`, into `~/Downloads`), and wall calendars of a photo a month (`photosearch calendar`, 📅 on a year, `make_calendar`), each month's photo from that month a year earlier unless the agent picks.
 
 - Photo book: 📖 on a story, or `photosearch book`, makes a print-ready PDF (`book.py`): 300 dpi, A4 or Letter landscape, a cover, chapters opening on their first photo and the rest two to a page, photos fitted not cropped, soft photos listed, an optional bleed.
+- ✨ local-only smart search keeps both steps on the Mac with a key present. The filters identify the provider and disclose what Jev receives.
 - ✨ smart search without a key: keyword rules read the search box on the Mac when there's no Jev key, close to Jev on searches they never saw (FINDINGS.md); `photosearch eval` compares them (`search=rules`, `search=jev`).
 - `serve` indexes new photos while it runs (`watch.py`): it looks a minute after starting and every 15 minutes, and indexes what's new in its own low-priority process, so new photos are in searches without running `index`.
 - CI on GitHub Actions: the fast tests on every push to main and pull request (`.github/workflows/tests.yml`).

@@ -40,7 +40,7 @@ PHOTOSEARCH_DATA=data-demo uv run photosearch serve --demo --port 8766   # prese
 
 Things that several parties move (an index job, what the page says about the index, a fetch, a recreation, a
 story's author) each have a machine (`states.Machine`) in the module that moves them: `watch.INDEX_JOB` and
-`watch.STAGE`, `photos_app.FETCH`, `recreate.RECREATE`, `stories.AUTHOR`. `photosearch states` prints them all.
+`watch.STAGE`, `startup.STARTUP`, `photos_app.FETCH`, `recreate.RECREATE`, `stories.AUTHOR`. `photosearch states` prints them all.
 A game in the page has its own, `GAME` in play.js.
 
 - **Move a state with its machine** (`Machine.next(state, event)`), not by writing the new value: a move the machine
@@ -54,12 +54,12 @@ A game in the page has its own, `GAME` in play.js.
 
 - **Photos and AppleScript hang when called from a worker thread** (the MCP server, the web server). Run them in a subprocess: `make_album` calls `photosearch add-to-album`, and full-size fetches call `photosearch fetch`. A regression once made `make_album` hang for 120 s.
 - **Tests must not start Photos-touching subprocesses.** The subprocess escapes the tests' fakes and reaches the real library. `serve` starts `photosearch index` for new photos (`watch.py`): the tests replace `watch.start`, and start servers with `make_server`, not `cmd_serve`.
-- **Two scripts driving Photos at once can stall it** until it's force-quit. `add_to_photos_album` (and `album` from the terminal) hold the `photos-app` lock and PhotoKit
-  work holds `photokit` (`shared.held`), across processes; anything new that drives Photos should too. Take a lock
+- **Two scripts driving Photos at once can stall it** until it's force-quit. Album adds and Spotlight hold the
+  `photos-app` lock and PhotoKit work holds `photokit` (`shared.user_held`), across processes and data folders. Take a lock
   before starting a time limit, in the parent, as `fetch_in_subprocess` does: waiting for it isn't the child's time.
 - **`serve`, `photosearch-mcp` and the commands write the same files.** Change a JSON file in `data/` with
   `shared.updating` (read, change, write back, under a lock) or `shared.write_json`, never `write_text`.
-- **Torch on MPS crashes the process if two threads encode at once.** `embed_query` holds a lock.
+- **Torch on MPS crashes the process if two threads encode at once.** Model startup and `embed.encoding` hold the same lock.
 - **My dates for undated photos live in the `redated` table.** `photosearch index` rewrites `photos.date` from Photos, then `dates.apply` puts mine back. Anything else that rewrites dates must do the same.
 - **`index` also reads new videos on the Mac** (videos.py), which loads the model's audio encoder. `--no-videos` skips that; `--limit` trials skip it too.
 - **PhotoKit crashes (SIGSEGV, in pyobjc) exporting an edited video.** `videos --icloud` downloads originals, in a `photosearch download-videos` process, so a crash costs one video, not the run.
@@ -84,6 +84,14 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 
 Update this section when something finishes or starts.
 
+- **Search startup progress:** built. Serve answers while it loads the model and prepares labels, with status and a local Retry.
+
+- **Around this photo:** built and tested on synthetic photos and videos. The large view shows the closest photos by capture time and keeps the original search in place.
+
+- **Photos automation locks:** built. Demo and real indexes, checkouts and installed copies share the same macOS user locks.
+
+
+- **Known-item search evaluation:** built and tested on synthetic targets. The [protocol](docs/known-item-evaluation.md) covers matched timed comparisons across tools. A human trial has yet to run.
 - **Launch posts:** Highlight important changes so I can post those to X/LinkedIn.
 - **PyPI package:** done. 0.3.0 is on PyPI (tag `v0.3.0`; 0.1.0 was the first); `uv tool install photosearch`, then `photosearch update`. An installed copy keeps its index in `~/Library/Application Support/photosearch/`. Each release: README → Releasing, with the token in `.env` (`UV_PUBLISH_TOKEN`; don't print it).
 - **Launch video with reshoot:** done. `demo/` records the Oct 15 video again, with ? Why and Then and Now added, and replaces `tools/launch` and `tools/director`. I accepted the final on Oct 28. Posts for it and the short cut of what's new are drafted in my launch folder (`whats-new.md`), not posted yet.
@@ -111,6 +119,7 @@ Update this section when something finishes or starts.
   the same ID. Tested with synthetic Photos assets, including an interrupted refresh.
 - **Explicit state machines:** done (`states.py`, `photosearch states`). The index job, recreation, story author and
   game are moved only through their machines; the index stage and fetches are checked by name.
+- **Local-only smart search:** built. The browser, `serve --local-only` and `PHOTOSEARCH_LOCAL_ONLY=1` can use keyword rules and skip Jev checks with a key present.
 - **Smart search without a key:** done. Keyword rules read the search box on the Mac when there's no Jev key, close
   to Jev (FINDINGS.md, Smart search without Jev); Jev still reads it with a key, and checking the results still
   needs Jev. Never train a model on Jev's answers (TypeSafe's terms). The `box` and `box-jev` evals in `data/eval/`

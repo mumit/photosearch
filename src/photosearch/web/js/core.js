@@ -51,6 +51,7 @@ new ResizeObserver(([e]) => document.documentElement.style.setProperty("--hh", e
 /* ---------- routing: #mode or #mode/argument, so back and forward work everywhere ---------- */
 const views = {}, leave = {};
 let tab = null;
+let modelStage = SERVER.startup.stage;
 function route() {
   const h = location.hash.slice(1) || "home", k = h.indexOf("/");
   const next = k < 0 ? h : h.slice(0, k), arg = k < 0 ? "" : h.slice(k + 1);
@@ -65,7 +66,7 @@ function route() {
   if (tab !== "frame") { frameOff(); lastHash = "#" + h; }
   $("omni").classList.toggle("bare", tab === "galaxy" || tab === "time");
   if (tab !== "search" && FIELDS.some(k => F[k])) { for (const k of FIELDS) F[k] = ""; AUTO = new Set(); renderChips(); }  // chips describe the results on show
-  views[tab](arg);
+  if (modelStage === "ready") views[tab](arg);
 }
 // modes cross-fade where the browser can (the header stays put); the photo views need no help
 addEventListener("hashchange", () => document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -74,11 +75,13 @@ const go = h => { if (location.hash !== "#" + h) location.hash = h; else route()
 const PLACEHOLDER = { home: "Search your photos… e.g. “kids in the snow”", galaxy: "Light up the galaxy… e.g. beach",
                       time: "Something that happens every year… e.g. birthday cake" };
 addEventListener("keydown", e => {  // "?": the shortcuts
+  if ($("arounddialog").open) return;
   if (e.key === "?" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) $("keys").hidden = !$("keys").hidden;
   else if (e.key === "Escape") $("keys").hidden = true;
 });
 $("keys").onclick = () => { $("keys").hidden = true; };
 addEventListener("keydown", e => {  // "/" or ⌘K: to the search box from anywhere
+  if ($("arounddialog").open) return;
   if ((e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) || ((e.metaKey || e.ctrlKey) && e.key === "k")) {
     e.preventDefault(); lbOff(); $("q").focus(); $("q").select();
   }
@@ -146,6 +149,7 @@ const skeleton = (n, w = 1.3) => Array.from({ length: n }, () => `<div class="ti
 /* ---------- lightbox ---------- */
 const LB = { list: [], at: 0, trail: [], simsFor: null, timer: 0 };
 function lightbox(list, i, keepTrail = false) {
+  if (LB.aroundReturn?.results !== list) LB.aroundReturn = null;
   if (!keepTrail) LB.trail = [];
   LB.list = list; LB.at = i;
   const x = list[i];
@@ -155,6 +159,8 @@ function lightbox(list, i, keepTrail = false) {
   $("lbdate").textContent = x.undated ? "Date unknown" : photoDate(x);
   $("lbplace").innerHTML = x.place ? `<a data-place="${esc(short(x.place))}" title="more from here">${esc(x.place)}</a>` : "";
   $("lbppl").innerHTML = (x.persons || []).map(p => `<a data-person="${esc(p)}" title="${esc(p)}'s page">${esc(p)}</a>`).join("");
+  $("lbaround").textContent = x.kind === "video" ? "Around this video" : "Around this photo";
+  $("lbreturn").hidden = !LB.aroundReturn;
   $("lbday").hidden = !!(x.undated || x.approx);
   filmstrip(x);
   $("lbprev").style.visibility = i > 0 ? "" : "hidden"; $("lbnext").style.visibility = i < list.length - 1 ? "" : "hidden";
@@ -203,7 +209,10 @@ $("lbfilm").onclick = e => {
   $("lbfilm").querySelectorAll("img").forEach(i => i.classList.toggle("on", i === im));
   $("lbimg").src = im.src;
 };
-function lbOff() { $("lb").classList.remove("on"); LB.simsFor = null; WHY.on = false; whyClear(); $("lbwho").hidden = true; }
+function lbOff() {
+  $("arounddialog").close(); LB.aroundReturn = null;
+  $("lb").classList.remove("on"); LB.simsFor = null; WHY.on = false; whyClear(); $("lbwho").hidden = true;
+}
 
 /* ---------- family picks: ♡ a photo under your own name (each device remembers who's picking) ---------- */
 const picker = () => store.get("who", "");
@@ -315,7 +324,7 @@ $("lbmath").onclick = () => { setMathBase(LB.list[LB.at]); go("math"); };
 $("lbopen").hidden = !SERVER.local || SERVER.demo;  // it opens Photos on the Mac's screen
 $("lbopen").onclick = () => fetch("/api/open?uuid=" + LB.list[LB.at].uuid);
 addEventListener("keydown", e => {
-  if (!$("lb").classList.contains("on")) return;
+  if (!$("lb").classList.contains("on") || $("arounddialog").open) return;
   if (e.key === "Escape") lbOff();
   if (e.key === "ArrowRight") $("lbnext").click();
   if (e.key === "ArrowLeft") $("lbprev").click();
@@ -329,6 +338,74 @@ addEventListener("keydown", e => {
     else if (dy > 90) lbOff();
   });
 }
+
+/* ---------- photos and videos taken around the open item ---------- */
+let aroundRequest;
+let aroundList = [];
+async function loadAround(window) {
+  const x = LB.list[LB.at], dialog = $("arounddialog"), status = $("aroundstatus"), results = $("aroundresults");
+  const request = {}; aroundRequest = request;
+  aroundList = [];
+  results.replaceChildren();
+  for (const button of $("aroundranges").querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", button.dataset.window === window);
+  }
+  status.textContent = "Loading nearby photos and videos…";
+  try {
+    const { results: nearby } = await api("/api/around", { uuid: x.uuid, window });
+    if (!dialog.open || aroundRequest !== request) return;
+    if (nearby.status === "undated") {
+      $("aroundranges").hidden = true;
+      status.textContent = "This item needs a known date to find what was taken around it.";
+      return;
+    }
+    const headings = { before: "Before", same: "At the same time", after: "After" };
+    results.innerHTML = Object.entries(headings).map(([side, title]) => {
+      const { items, more } = nearby[side];
+      if (!items.length) return "";
+      const tiles = items.map(item => {
+        const date = photoDate(item, { month: "short", day: "numeric", year: "numeric" });
+        const time = item.taken.slice(11, 16), kind = item.kind === "video" ? "Video" : "Photo";
+        const index = aroundList.push(item) - 1;
+        return `<button type="button" data-neighbor="${index}" aria-label="${kind}, ${esc(date)} ${esc(time)}">
+          <img src="${tileSrc(item)}" alt="" loading="lazy">
+          <span>${item.kind === "video" ? "▶ " : ""}${esc(date)} ${esc(time)}</span>
+        </button>`;
+      }).join("");
+      return `<div><h3>${title}</h3><div class="aroundtiles">${tiles}</div>
+        ${more ? '<p class="status">Showing the closest 24.</p>' : ""}</div>`;
+    }).join("");
+    status.textContent = aroundList.length ? `${aroundList.length} nearby ${aroundList.length === 1 ? "item" : "items"}`
+      : "No other photos or videos in this time range.";
+  } catch (e) {
+    if (dialog.open && aroundRequest === request) status.textContent = e.message;
+  }
+}
+$("lbaround").onclick = () => {
+  $("aroundtitle").textContent = $("lbaround").textContent;
+  $("arounddate").textContent = $("lbdate").textContent;
+  $("aroundranges").hidden = false;
+  $("arounddialog").showModal();
+  loadAround("2h");
+};
+$("aroundranges").onclick = e => {
+  const window = e.target.dataset.window;
+  if (window) loadAround(window);
+};
+$("aroundresults").onclick = e => {
+  const index = e.target.closest("[data-neighbor]")?.dataset.neighbor;
+  if (index == null) return;
+  LB.aroundReturn = { ...(LB.aroundReturn || { list: LB.list, at: LB.at, trail: [...LB.trail] }), results: aroundList };
+  $("arounddialog").close();
+  lightbox(aroundList, Number(index));
+  $("lbreturn").focus({ preventScroll: true });
+};
+$("lbreturn").onclick = () => {
+  const original = LB.aroundReturn;
+  LB.trail = original.trail;
+  lightbox(original.list, original.at, true);
+  $("lbaround").focus({ preventScroll: true });
+};
 
 /* ---------- indexing: how far a first index has got, while `serve` runs it (watch.py) ---------- */
 // the index stage machine (watch.STAGE, worked out by the server): the banner shows until it's ready
@@ -344,7 +421,7 @@ async function indexing() {
   const of = r.library ? ` of ${r.library.toLocaleString()}` : "", n = r.photos.toLocaleString();
   if (st === "starting")
     [$("ixhead").textContent, $("ixsub").textContent] = ["Getting ready to index your library.",
-      "The first time, the search model downloads (about 1.5 GB). Then photos appear here as they're read, newest first."];
+      "Photos appear here as they're read, newest first."];
   else if (st === "first")
     [$("ixhead").textContent, $("ixsub").textContent] = [`Indexing your library: ${n}${of} photos so far, newest first.`,
       "Search works on those already, and the rest join as they're read. Later, they're redone at full quality, in the background."];
@@ -366,4 +443,39 @@ async function indexing() {
   IX.stage = st;
   if (st !== "ready") IX.timer = setTimeout(indexing, 5000);
 }
-indexing();
+
+let startupTimer;
+function showStartup(s) {
+  const wasReady = modelStage === "ready";
+  modelStage = s.stage;
+  $("startup").hidden = modelStage === "ready";
+  $("startretry").hidden = modelStage !== "failed" || !SERVER.local;
+  $("starthead").textContent = {
+    loading: "Loading the search model.",
+    labels: "Preparing search labels.",
+    failed: "Search couldn't start.",
+  }[modelStage] || "Getting search ready.";
+  $("startdetail").textContent = s.error ? s.error + (SERVER.local ? "" : " Retry on the Mac running Photosearch.")
+    : modelStage === "loading" ? "The first run downloads about 1.5 GB." : "";
+  if (modelStage === "ready" && !wasReady) {
+    const draft = $("q").value;
+    route();
+    if (document.activeElement === $("q") && draft) $("q").value = draft;
+    indexing();
+  }
+}
+async function pollStartup() {
+  try { showStartup((await api("/api/startup")).results); } catch {}
+  if (modelStage !== "ready") startupTimer = setTimeout(pollStartup, 2000);
+}
+$("startretry").onclick = async () => {
+  clearTimeout(startupTimer);
+  $("startretry").disabled = true;
+  try { showStartup(await post("/api/startup", {})); }
+  catch (e) { $("startdetail").textContent = e.message; }
+  finally { $("startretry").disabled = false; }
+  if (modelStage !== "ready") startupTimer = setTimeout(pollStartup, 1000);
+};
+showStartup(SERVER.startup);
+if (modelStage === "ready") indexing();
+else startupTimer = setTimeout(pollStartup, 1000);

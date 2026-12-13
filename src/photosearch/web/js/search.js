@@ -5,10 +5,28 @@
 const FIELDS = ["person", "place", "after", "before", "season", "kind", "exclude"];
 const F = Object.fromEntries(FIELDS.map(k => [k, ""]));
 let AUTO = new Set();  // filters read out of the description: dropped again on the next search
-const SMART = { enabled: false };
+const SMART = { enabled: false, jev: false };
+$("smartlocal").checked = store.get("smartLocalOnly", false);
+function showSmartProvider() {
+  $("smartbox").hidden = $("smartprovider").hidden = !SMART.enabled;
+  $("smartlocal-option").hidden = !SMART.jev;
+  $("smartprovider").textContent = !$("smart").checked ? "Smart search off"
+    : SMART.jev && !$("smartlocal").checked
+    ? "TypeSafe Jev receives your query with indexed names masked and text descriptions of the top photos."
+    : "On this Mac · Smart search sends no data to Jev.";
+}
+$("smart").onchange = showSmartProvider;
+$("smartlocal").onchange = () => {
+  store.set("smartLocalOnly", $("smartlocal").checked);
+  showSmartProvider();
+};
+const smartPrivacy = () => $("smartlocal").checked ? { local_only: 1 } : {};
+function smartResultOptions(q, like) {
+  return q && !like && SMART.jev && $("smart").checked && !$("smartlocal").checked ? { check: 1 } : smartPrivacy();
+}
 api("/api/parse").then(r => {
-  SMART.enabled = r.results.enabled; $("smartbox").hidden = !SMART.enabled;
-  if (!r.results.jev) $("smartbox").title = "Fill in filters from your words (photos or videos, a season, when, no people, no selfies). Read on the Mac: nothing is sent anywhere";
+  Object.assign(SMART, r.results);
+  showSmartProvider();
 }).catch(() => {});
 const CHIP = { person: v => "👤 " + v, place: v => "📍 " + v, after: v => "after " + v, before: v => "before " + v,
                season: v => ({ spring:"🌱", summer:"☀️", autumn:"🍂", winter:"❄️" }[v] || "") + " " + v, kind: v => v === "video" ? "🎞 videos" : "📷 photos only",
@@ -64,7 +82,7 @@ async function submit(how) {
   if (q && SMART.enabled && $("smart").checked) {
     $("status").textContent = "understanding…"; $("f").classList.add("busy");
     try {
-      const r = (await api("/api/parse", { q })).results;
+      const r = (await api("/api/parse", { q, ...smartPrivacy() })).results;
       if (seq !== submits || tab !== from) return;  // searched again, or moved on, meanwhile
       for (const [k, v] of Object.entries(r.filters || {})) if (v && FIELDS.includes(k) && !F[k]) { F[k] = v; AUTO.add(k); }
     } catch {}  // search still works without it
@@ -137,15 +155,14 @@ views.search = async arg => {
   AUTO = new Set((p.get("auto") || "").split(",").filter(k => F[k]));
   $("q").value = q;
   renderChips();
-  const like = p.get("like"), key = arg;
+  const like = p.get("like"), key = JSON.stringify([arg, $("smartlocal").checked, $("smart").checked]);
   if (key === R.key) return showResults();
   R.key = key; R.q = q; R.like = like; R.k = 48;
   const params = R.params = { ...(like ? { like } : { q }), ...Object.fromEntries(FIELDS.filter(k => F[k]).map(k => [k, F[k]])) };
-  if (q && !like && SMART.enabled && $("smart").checked) params.check = 1;  // ✨: Jev checks the first photos too
   $("rtitle").innerHTML = title(); $("status").textContent = "searching…"; $("racts").innerHTML = ""; $("grid").innerHTML = ""; $("more").innerHTML = "";
   $("grid").setAttribute("aria-busy", "true");  // until these results, or an error, are on show
   try {
-    const r = await api("/api/search", params);
+    const r = await api("/api/search", { ...params, ...smartResultOptions(q, like) });
     if (R.key !== key) return;
     R.results = r.results; R.meta = r;
   } catch (e) { if (R.key === key) { R.key = null; $("status").textContent = e.message; $("grid").removeAttribute("aria-busy"); } return; }  // null: asking again tries again
@@ -154,7 +171,7 @@ views.search = async arg => {
 async function moreResults() {
   const key = R.key; R.k += 48;
   $("more").innerHTML = `<span class="status">finding more…</span>`;
-  try { const r = await api("/api/search", { ...R.params, k: R.k }); if (R.key !== key) return; R.results = r.results; R.meta = r; }
+  try { const r = await api("/api/search", { ...R.params, k: R.k, ...smartResultOptions(R.q, R.like) }); if (R.key !== key) return; R.results = r.results; R.meta = r; }
   catch (e) { $("more").innerHTML = `<span class="status">${esc(e.message)}</span>`; return; }
   showResults();
 }
@@ -173,7 +190,7 @@ function showResults() {
   $("rtitle").innerHTML = title();
   const oneDay = !R.q && !R.like && F.after && nextDay(F.after) === F.before;
   $("status").textContent = `${r.results.length} ${R.q || R.like ? "best matches" : oneDay ? `photo${r.results.length > 1 ? "s" : ""} from this day` : "favourites, by how interesting they look"} · from ${r.total.toLocaleString()} photos · ${r.ms} ms`
-    + (auto ? ` · ✨ ${auto}` : "") + (r.checked ? " · ✨ checked" : "");
+    + (auto ? ` · ✨ ${auto}` : "") + (r.checked ? " · ✨ checked by Jev" : "");
   const albumHash = "#album/new?" + new URLSearchParams({ ...(R.q ? { q: R.q } : {}), ...Object.fromEntries(FIELDS.filter(k => F[k]).map(k => [k, F[k]])) });
   $("racts").innerHTML = `${R.like ? "" : `<a class="pill" href="${albumHash}" title="save as an album that keeps itself up to date">＋ Album</a>`}<button class="pill" id="rshow">▶ Slideshow</button>${F.person && !F.person.includes(",") ? `<a class="pill" href="#person/${encodeURIComponent(F.person)}">👤 ${esc(firstName(F.person))}'s page</a>` : ""}${R.q ? `<a class="pill" href="#time/${encodeURIComponent(R.q)}">⏳ Through the years</a><a class="pill" href="#galaxy/${encodeURIComponent(R.q)}">✦ In the galaxy</a>` : ""}
     <div class="seg"><button data-s="best" class="${R.sort === "best" ? "on" : ""}">Best match</button><button data-s="date" class="${R.sort === "date" ? "on" : ""}">By date</button></div>`;

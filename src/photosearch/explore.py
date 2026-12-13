@@ -13,6 +13,47 @@ from .stories import highlights
 from .shared import write_json
 
 
+AROUND_HOURS = {"2h": 2, "24h": 24, "7d": 168}
+AROUND_LIMIT = 24
+
+
+def around(con, uuid, window="2h"):
+    """Captured photos and videos nearest a dated anchor, grouped by their relation to it."""
+    if window not in AROUND_HOURS:
+        raise LookupError("unknown time range")
+    anchor = con.execute(f"select date, ({DATED}), (select precision from redated where redated.uuid = photos.uuid) "
+                         "from photos where uuid = ?", (uuid,)).fetchone()
+    if anchor is None:
+        raise LookupError(uuid)
+    taken, dated, precision = anchor
+    if not dated or precision in ("month", "year") or not taken:
+        return dict(status="undated")
+    hours = AROUND_HOURS[window]
+    candidates = con.execute(f"""
+        with nearby as (
+            select uuid, photos.date as taken, julianday(photos.date) - julianday(?) as distance
+              from photos
+             where uuid != ? and {DATED}
+               and not exists (select 1 from redated where redated.uuid = photos.uuid and precision in ('month','year'))
+               and julianday(photos.date) between julianday(?, ?) and julianday(?, ?)
+        ), ranked as (
+            select uuid, taken, sign(distance) as side,
+                   row_number() over (partition by sign(distance) order by abs(distance), uuid) as rank
+              from nearby
+        )
+        select uuid, taken, side, rank from ranked where rank <= ? order by side, rank
+    """, (taken, uuid, taken, f"-{hours} hours", taken, f"+{hours} hours", AROUND_LIMIT + 1)).fetchall()
+    info = photo_info(con, [u for u, _, _, rank in candidates if rank <= AROUND_LIMIT])
+    groups = {side: dict(items=[], more=False) for side in ("before", "same", "after")}
+    for u, captured, side, rank in candidates:
+        group = groups[{-1: "before", 0: "same", 1: "after"}[side]]
+        if rank > AROUND_LIMIT:
+            group["more"] = True
+        elif u in info:
+            group["items"].append(dict(info[u], taken=captured))
+    return dict(status="dated", **groups)
+
+
 GALAXY_MIN = 50
 
 
