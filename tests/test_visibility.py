@@ -237,6 +237,42 @@ def test_an_unreadable_folder_is_distinct_from_an_empty_one(con, monkeypatch, tm
     assert watch.progress(con)["stage"] == "ready" and watch.job(con) is None
 
 
+def test_broken_media_links_index_neighbors_without_authorizing_removals(con, monkeypatch, tmp_path, capsys):
+    from PIL import Image
+
+    root = tmp_path / "scans"
+    root.mkdir()
+    target = tmp_path / "offline.jpg"
+    Image.new("RGB", (45, 90), "red").save(target)
+    link = root / target.name
+    link.symlink_to(target)
+    con.execute("delete from photos"); con.commit()
+    model = Model(); model.proc.image_seq_length = 280
+    monkeypatch.setattr(index.embed, "model", lambda: model)
+    run(library=str(root))
+    (original,) = store.library_uuids()
+    thumb = config.THUMBS / f"{original}.jpg"
+    assert thumb.exists()
+    checked = con.execute("select value from meta where key='library_scan'").fetchone()
+
+    target.unlink()
+    Image.new("RGB", (90, 45), "green").save(root / "neighbor.jpg")
+    run()
+    assert str(link) in capsys.readouterr().out
+    assert store.library_uuids() is None
+    assert con.execute("select value from meta where key='library_scan'").fetchone() == checked
+    assert con.execute("select count(*) from photos").fetchone() == (2,)
+    assert store.indexed(con, original) and thumb.exists()
+    from test_rebuild import run as rebuild
+    with pytest.raises(LookupError, match="Folder scan incomplete"):
+        rebuild()
+
+    link.unlink()
+    run()
+    assert len(store.library_uuids()) == 1
+    assert not store.indexed(con, original) and not thumb.exists()
+
+
 def test_a_populated_unbound_index_requires_its_real_source(con):
     before = len(store.vectors(con)[0])
     with pytest.raises(SystemExit, match="original library"):

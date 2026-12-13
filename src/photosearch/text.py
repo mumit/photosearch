@@ -4,7 +4,7 @@ import json, os, re, selectors, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
 
-from .store import media_root
+from .store import bump_generation, media_root
 
 MIN_CONF = 0.5  # Vision's confidence in a line; below it, most lines are a guess at a texture
 READER = [sys.executable, "-m", "photosearch", "read-text"]
@@ -14,15 +14,17 @@ STUCK = 3  # stuck readers in a row before giving up for this run
 
 
 def read(path):
-    """The lines of text Vision finds in an image file, in reading order."""
+    """The lines Vision finds, in reading order, or None if recognition failed."""
     import Vision
     from Foundation import NSURL
     req = Vision.VNRecognizeTextRequest.alloc().init()
     req.setRecognitionLevel_(Vision.VNRequestTextRecognitionLevelAccurate)  # 0.05 s a photo; the fast level misreads most
     h = Vision.VNImageRequestHandler.alloc().initWithURL_options_(NSURL.fileURLWithPath_(str(path)), None)
     ok, _ = h.performRequests_error_([req], None)
+    if not ok:
+        return None
     lines = []
-    for o in (req.results() or []) if ok else []:
+    for o in req.results() or []:
         c = o.topCandidates_(1)
         if c and c[0].confidence() >= MIN_CONF:
             lines.append(str(c[0].string()))
@@ -60,31 +62,44 @@ def readings(jobs):
             queue = batch[done + 1:] + queue
 
 
-def read_all(con, limit=None):
-    """Reads every photo not read yet, newest first: its local preview, else its thumbnail."""
+def read_all(con, limit=None, *, uuids=None):
+    """Read pending photos, newest first, optionally restricted to the supplied IDs."""
     todo = con.execute("select uuid, src from photos where kind='photo' and uuid not in (select uuid from texts) "
                        "order by date desc").fetchall()
+    if uuids is not None:
+        todo = [(u, src) for u, src in todo if u in uuids]
     todo = todo[:limit] if limit else todo
     print(f"text: {con.execute('select count(*) from texts').fetchone()[0]} read, {len(todo)} to go", flush=True)
-    t0, n, found = time.time(), 0, 0
+    t0, n, found, searchable = time.time(), 0, 0, False
     thumbs = media_root(con) / "thumbs"
-    jobs = [(u, src if src and Path(src).exists() else thumbs / f"{u}.jpg") for u, src in todo]
-    gone = [u for u, f in jobs if not Path(f).exists()]  # nothing to read: no words
-    con.executemany("insert or replace into texts values(?,'',?)", [(u, datetime.now().isoformat()) for u in gone])
-    n, jobs = len(gone), [(u, f) for u, f in jobs if Path(f).exists()]
+    jobs = []
+    for u, src in todo:
+        path = Path(src) if src else None
+        if not path or not path.is_file():
+            path = thumbs / f"{u}.jpg"
+        if path.is_file():
+            jobs.append((u, path))
+    if missing := len(todo) - len(jobs):
+        print(f"text: no local image for {missing:,} photos; `photosearch text` will retry them")
     try:
         for u, lines in readings(jobs):
             if lines is None:  # Vision couldn't open it, or got stuck on it: next time
                 print(f"\n  couldn't read {u}; it's tried again next time"); continue
             con.execute("insert or replace into texts values(?,?,?)", (u, "\n".join(lines), datetime.now().isoformat()))
             n += 1; found += bool(lines)
-            if n % 50 == 0 or n == len(todo):
+            searchable |= bool(lines)
+            if n % 50 == 0 or n == len(jobs):
+                if searchable:
+                    bump_generation(con)
+                    searchable = False
                 con.commit()
                 rate = n / (time.time() - t0)
-                print(f"\r{n}/{len(todo)}  {rate:.0f}/s  eta {(len(todo) - n) / rate / 60:.0f} min  with text {found}   ",
+                print(f"\r{n}/{len(jobs)}  {rate:.0f}/s  eta {(len(jobs) - n) / rate / 60:.0f} min  with text {found}   ",
                       end="", flush=True)
     except TimeoutError:
-        print(f"\ntext: Apple's Vision stopped answering; `photosearch text` reads the other {len(todo) - n} later")
+        print(f"\ntext: Apple's Vision stopped answering; `photosearch text` reads the other {len(jobs) - n} later")
+    if searchable:
+        bump_generation(con)
     con.commit()
     if todo:
         print(f"\ntext: read {n} in {(time.time() - t0) / 60:.1f} min, {found} with words in them")

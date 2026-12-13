@@ -113,7 +113,8 @@ def library_overview() -> dict:
     return dict(indexed=len(rows), kinds=Counter(r[0] for r in rows), first=dates[0] if dates else None,
                 last=dates[-1] if dates else None, people=dict(people.most_common()), places=dict(places.most_common(40)),
                 coverage=store.coverage(con)["gaps"], data_folder=str(config.DATA), startup=startup.current(),
-                indexing={k: v for k, v in watch.progress(con).items() if k in ("stage", "job", "photos", "library", "error", "video")})
+                indexing={k: v for k, v in watch.progress(con).items()
+                          if k in ("stage", "job", "photos", "library", "error", "video", "source", "generation")})
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))

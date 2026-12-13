@@ -10,6 +10,7 @@ from PIL import Image, ImageFilter
 
 from . import smartbox
 from .store import media_root, vectors
+from .text import quoted
 from .why import vocab
 
 # Judged blind (FINDINGS.md → Checking the first results with Jev): on 16 of the weakest searches the first 10s held
@@ -67,7 +68,8 @@ def ask(query, descriptions):
 def check(con, query, results, local=False):
     """results, with the first CHECK_N photos reordered by score + CHECK_W × Jev's yes. Unchanged if Jev can't answer
     (no key, offline, slow): search works without it. Videos keep their place: it was measured on photos."""
-    if not smartbox.jev_enabled(local) or not query.strip():
+    _, query = quoted(query)
+    if not query or not smartbox.jev_enabled(local):
         return results, False
     head = results[:CHECK_N]
     photos = [r for r in head if r.get("kind") == "photo"]

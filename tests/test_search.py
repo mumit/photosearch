@@ -61,6 +61,25 @@ def test_filters(con, filters, check):
     assert res and all(check(p) for p in res)
 
 
+def test_person_and_place_filters_use_literal_unicode_substrings(con, lib):
+    photos = [("beach0", ["Élodie Legrand", "Straße"], "Évian_100%"),
+              ("beach1", ["E\u0301lodie Roy", "SamXY"], "E\u0301vianX100Z"),
+              ("beach2", ["Sam_%"], "Other")]
+    con.executemany("update photos set persons=?, place=? where uuid=?",
+                    [(json.dumps(people, ensure_ascii=False), place, lib[key]) for key, people, place in photos])
+    con.commit()
+
+    def found(**filters):
+        return set(names(lib, search.best_of(con, 100, **filters)))
+
+    assert found(person="E\u0301LODIE") == {"beach0", "beach1"}
+    assert found(person="élodie roy") == {"beach1"}
+    assert found(person=["Élodie", "STRASSE"]) == {"beach0"}
+    assert found(person="Sam_%") == {"beach2"}
+    assert found(place="éVIAN") == {"beach0", "beach1"}
+    assert found(place="E\u0301vian_100%") == {"beach0"}
+
+
 def test_similar_finds_its_own_kind_but_not_itself(lib, con):
     res = names(lib, search.similar(con, lib["cake0"], 4))
     assert sorted(res) == ["cake1", "cake2", "cake3", "cake4"]

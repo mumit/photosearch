@@ -1,7 +1,7 @@
 """`photosearch index`: read the Photos library and embed what's new."""
 import json, os, re, sys, threading, time
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 
@@ -11,10 +11,23 @@ from . import embed, folders
 from .config import DIM, MODEL, THUMB_PX
 from .dates import apply as apply_dates
 from .shared import held
-from .store import db, default_library, index_library, library_stamp, media_root, other_indexes, register, scan_library, stamp_key
-from .images import open_image
+from .store import (bump_generation, db, default_library, index_library, library_stamp, media_root, other_indexes,
+                    record_library_scan, register, scan_library)
+from .images import open_image, verify_jpeg
 from .text import read_all as read_text
 from .videos import embed_videos, remove_frames
+
+
+UNAVAILABLE = "no preview on this Mac"
+RETRY_BATCH = 12
+RETRY_BACKOFF = timedelta(hours=1)
+
+
+def due_skips(con, now=None):
+    """Oldest unavailable previews first. Decode failures require an explicit retry."""
+    cutoff = ((now or datetime.now()) - RETRY_BACKOFF).isoformat(timespec="seconds")
+    return {u for (u,) in con.execute("select uuid from skipped where reason=? and coalesce(at, '') <= ? "
+                                      "order by at, uuid limit ?", (UNAVAILABLE, cutoff, RETRY_BATCH))}
 
 
 def check_settings(con):
@@ -179,11 +192,13 @@ def cached_assets(media):
     return {u for u in names if re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", u)}
 
 
-def reconcile(con, pdb, library, stamp, lib, sources, done):
+def reconcile(con, pdb, library, stamp, lib, sources, done, *, retry_only=False):
     """Publish the visible membership and clear its expired derived data. User decisions live outside these tables."""
     keep = done & lib.keys()
-    refreshed, changed = [], set()
-    for u, prior in con.execute("select uuid, revision from photos"):
+    refreshed, changed, metadata_changed = [], set(), False
+    columns = ", ".join(f"p.{col}" for col in META_COLS.split(", "))
+    for u, prior, old_src, correction, *old in con.execute(
+            f"select p.uuid, p.revision, p.src, r.date, {columns} from photos p left join redated r using(uuid)"):
         if u not in keep:
             continue
         source, src, observed = sources[u]
@@ -194,16 +209,21 @@ def reconcile(con, pdb, library, stamp, lib, sources, done):
             continue
         if isinstance(lib[u], folders.File) and Path(lib[u].path).suffix.lower() in folders.PILLOW:
             src = lib[u].path
-        refreshed.append(meta(lib[u]) + (src, source, revision, u))
+        current_meta = meta(lib[u])
+        metadata_changed |= (src is not None and src != old_src) or (correction or current_meta[0], *current_meta[1:]) != tuple(old)
+        refreshed.append(current_meta + (src, source, revision, u))
     with held("asset-media"):
         if library_stamp(library) != stamp:
             raise OSError("the library changed during the scan; try again")
         media = media_root(con)
-        gone = (cached_assets(media) | {u for (u,) in con.execute(
-            "select uuid from photos union select uuid from texts union select uuid from skipped "
-            "union select uuid from clips union select uuid from videos_done")}) - lib.keys()
+        gone = set()
+        if not folders.unavailable_links(stamp):
+            gone = (cached_assets(media) | {u for (u,) in con.execute(
+                "select uuid from photos union select uuid from texts union select uuid from skipped "
+                "union select uuid from clips union select uuid from videos_done")}) - lib.keys()
         row = con.execute("select value from meta where key='visibility_cleanup'").fetchone()
-        expired = gone | changed
+        # A targeted retry leaves an edit and its prior revision for the next ordinary scan.
+        expired = gone if retry_only else gone | changed
         expired_media = expired | set(json.loads(row[0]) if row else [])
         if any(Path(u).name != u or u in ("", ".", "..") for u in expired_media):
             raise ValueError("invalid photo ID in index")
@@ -217,6 +237,8 @@ def reconcile(con, pdb, library, stamp, lib, sources, done):
             if expired_media:
                 con.execute("insert or replace into meta values('visibility_cleanup', ?)",
                             (json.dumps(sorted(expired_media)),))
+            if metadata_changed or expired & done:
+                bump_generation(con)
             apply_dates(con)  # keep my dates in the same commit, so no reader sees the placeholders
         # The new membership is already in effect if clearing the files fails. The next scan retries cleanup.
         for u in expired_media:
@@ -228,9 +250,9 @@ def reconcile(con, pdb, library, stamp, lib, sources, done):
             remove_frames(con, u)
         with con:
             con.execute("delete from meta where key='visibility_cleanup'")
-    print(f"refreshed {len(keep) - len(changed)}, removed {len(done - keep)} hidden or removed from the library, "
+    print(f"refreshed {len(keep) - len(changed)}, removed {len(done & gone)} hidden or removed from the library, "
           f"{len(changed)} edits to re-index")
-    return keep - changed
+    return done - expired
 
 
 def index_source(con, a):
@@ -255,7 +277,12 @@ def index(con, a, *, staging=False):
     library, have, done = index_source(con, a)
     print("opening the library…", flush=True)
     stamp = library_stamp(library)
-    pdb, lib = scan_library(library, stamp)
+    unavailable = folders.unavailable_links(stamp)
+    if unavailable:
+        for path in unavailable:
+            print(f"  skip unavailable media link: {path}")
+        print(folders.incomplete_message(unavailable))
+    pdb, lib = scan_library(library, stamp, allow_partial=not staging)
     print(f"library: {pdb.library_path}")
     if have and Path(have).resolve() != Path(pdb.library_path).resolve():
         sys.exit(f"this index is of {have}, not {pdb.library_path}; for another library, use another data folder "
@@ -267,6 +294,8 @@ def index(con, a, *, staging=False):
                  f"command uses it).\nTo start another one here anyway: photosearch index --here")
     check_settings(con)
     quick = getattr(a, "quick", False)
+    skipped_mode = getattr(a, "skipped", None)
+    retry = skipped_mode in ("only", "due")
     if quick and embed.VISION_TOKENS != 280:
         sys.exit("--quick is for an index at the default 280 vision tokens")
     media = media_root(con)
@@ -275,11 +304,16 @@ def index(con, a, *, staging=False):
         if isinstance(p, folders.File):
             p.preview_dir = previews
     sources = {u: asset_source(p) for u, p in lib.items()}
-    done = reconcile(con, pdb, library, stamp, lib, sources, done)
+    done = reconcile(con, pdb, library, stamp, lib, sources, done, retry_only=retry)
     thumbs.mkdir(parents=True, exist_ok=True)
-    todo = [p for u, p in lib.items() if u not in done]
+    pending = lib.keys() - done
+    if skipped_mode:
+        skipped_ids = due_skips(con) if skipped_mode == "due" else {
+            u for (u,) in con.execute("select uuid from skipped")}
+        pending = pending & skipped_ids if retry else pending - skipped_ids
+    todo = [p for u, p in lib.items() if u in pending]
     todo.sort(key=lambda p: p.date, reverse=True)
-    redo = [] if quick or getattr(a, "only_new", False) or embed.VISION_TOKENS != 280 else \
+    redo = [] if retry or quick or getattr(a, "only_new", False) or embed.VISION_TOKENS != 280 else \
         sorted((lib[u] for (u,) in con.execute("select uuid from photos where quick") if u in lib), key=lambda p: p.date, reverse=True)
     todo += redo
     if a.limit:
@@ -317,6 +351,7 @@ def index(con, a, *, staging=False):
                             f"values ({','.join('?' * (N_META + 6))})",
                             (p.uuid, *meta(p), src, v.tobytes(), 1 if quick else None, source, revision))
                 con.execute("delete from skipped where uuid=?", (p.uuid,))
+            bump_generation(con)
             apply_dates(con, [p.uuid for p, _, _ in batch])  # a restored photo may already have a date I chose
         n += len(batch); batch.clear()
         rate = n / (time.time() - t0)
@@ -335,15 +370,17 @@ def index(con, a, *, staging=False):
         if not src and getattr(p, "ismovie", False) and getattr(p, "hasadjustments", False) and sources[p.uuid][0]:
             src = folders.preview(sources[p.uuid][0], p.uuid, video=True, directory=previews)
         if not src:
-            skip(p, "no preview on this Mac"); continue
+            skip(p, UNAVAILABLE); continue
         try:
             batch.append((p, open_image(src), src))
+        except (FileNotFoundError, PermissionError):
+            skip(p, UNAVAILABLE); continue
         except Exception as ex:
             skip(p, "unreadable"); print(f"\n  skip {p.uuid} ({ex.__class__.__name__}: {ex})"); continue
         if len(batch) >= a.batch:
             flush()
     flush()
-    if not a.limit:  # the whole library has been through: a first index that stops before this is carried on (watch)
+    if not a.limit and not unavailable and not retry:  # a first index that stops before this is carried on by the watcher
         con.execute("insert or replace into meta values('indexed', ?)", (datetime.now().isoformat(timespec="seconds"),))
     con.commit()
     if not staging:
@@ -352,37 +389,72 @@ def index(con, a, *, staging=False):
     if quick and todo:
         embed.set_vision_tokens(m, embed.VISION_TOKENS)
         print("search works now; a plain `photosearch index` later redoes these at full quality, newest first")
-    if not a.limit and not a.no_videos and not quick:  # new videos already on this Mac: their sound and frames (videos.py)
+    if not a.limit and not a.no_videos and not quick and not retry:  # read local videos' sound and frames (videos.py)
         embed_videos(con, pdb)
     if not a.limit and not quick:  # the words in new photos (text.py), about 20 a second
-        read_text(con)
-    if not a.limit:
+        read_text(con, uuids={p.uuid for p in todo} if retry else None)
+    if not a.limit and not unavailable and not retry:
         with con:
-            con.execute("insert or replace into meta values('library_scan', ?)", (stamp_key(stamp),))
+            record_library_scan(con, stamp)
     return library, stamp, lib.keys()
 
 
 def cmd_thumbs(a):
     with held("index"):
-        rebuild_thumbs()
+        with closing(db()) as con:
+            rebuild_thumbs(con)
 
 
-def rebuild_thumbs():
-    """Rebuild thumbnails at THUMB_PX where the photo's source is bigger than its current thumbnail."""
-    from PIL import Image
-    con, n, t0 = db(), 0, time.time()
+def rebuild_thumbs(con):
+    """Repair absent or corrupt JPEGs and resize smaller ones when a better source is available."""
+    rebuilt, failed, t0 = 0, 0, time.time()
     rows = con.execute("select uuid, src from photos").fetchall()
     media = media_root(con)
-    for i, (u, src) in enumerate(rows):
-        th, big = media / "thumbs" / f"{u}.jpg", media / "large" / f"{u}.jpg"
+    thumbs = media / "thumbs"
+    thumbs.mkdir(parents=True, exist_ok=True)
+    for i, (u, src) in enumerate(rows, 1):
+        th = thumbs / f"{u}.jpg"
         try:
-            have = max(Image.open(th).size) if th.exists() else 0
-            source = big if big.exists() else src
-            if have >= THUMB_PX or (have and max(Image.open(source).size) <= have):
+            have = max(verify_jpeg(th))
+        except (OSError, ValueError):
+            have = 0
+        if have >= THUMB_PX:
+            continue
+        im, error = None, None
+        for path in (media / "large" / f"{u}.jpg", src):
+            try:
+                if not path or not Path(path).is_file():
+                    continue
+                candidate = open_image(path, THUMB_PX)
+            except (OSError, ValueError) as ex:
+                error = str(ex)
                 continue
-            im = open_image(source, THUMB_PX); im.save(th, quality=82); n += 1
-        except Exception as ex:
-            print(f"\n  skip {u}: {ex.__class__.__name__}: {ex}")
+            if im is None or max(candidate.size) > max(im.size):
+                im = candidate
+            if max(im.size) >= THUMB_PX:
+                break
+        if im is None:
+            if not have:
+                failed += 1
+                print(f"\n  could not repair {u}: {error or 'no readable source on this Mac'}")
+        elif max(im.size) > have:
+            part = th.with_suffix(".part.jpg")
+            try:
+                with held("asset-media"):
+                    im.save(part, quality=82)
+                    part.replace(th)
+                rebuilt += 1
+            except OSError as ex:
+                failed += 1
+                print(f"\n  could not write {u}: {ex}")
+                part.unlink(missing_ok=True)
         if i % 200 == 0:
-            print(f"\r{i}/{len(rows)}  rebuilt {n}", end="", flush=True)
-    print(f"\rrebuilt {n} of {len(rows)} thumbnails in {(time.time() - t0) / 60:.1f} min")
+            print(f"\r{i}/{len(rows)}  rebuilt {rebuilt}", end="", flush=True)
+    print(f"\rrebuilt {rebuilt} of {len(rows)} thumbnails in {(time.time() - t0) / 60:.1f} min")
+    if rebuilt:
+        with con:
+            bump_generation(con)
+    if failed:
+        noun = "thumbnail" if failed == 1 else "thumbnails"
+        raise LookupError(f"Could not repair {failed:,} {noun}. Make the source images available, check that "
+                          "the index's media directory is writable, and run `photosearch thumbs` again.")

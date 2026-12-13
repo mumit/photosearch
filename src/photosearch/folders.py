@@ -15,8 +15,10 @@ import json, os, re, stat, subprocess, uuid as uuidlib
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from errno import ELOOP, ENOENT, ENOTDIR
 from hashlib import file_digest, sha1
 from pathlib import Path
+from typing import NamedTuple
 
 from .config import DATA
 from .shared import held
@@ -82,10 +84,39 @@ def files(root):
                 yield Path(d) / n
 
 
+def file_entries(root, unavailable):
+    """Follow links to regular files. Broken file links can conceal an indexed source."""
+    for path in files(root):
+        try:
+            st = path.stat()
+        except OSError as error:
+            if error.errno not in (ENOENT, ENOTDIR, ELOOP) or not path.is_symlink():
+                raise
+            unavailable.append(str(path))
+            continue
+        if stat.S_ISREG(st.st_mode):
+            yield path, st
+
+
+class FolderStamp(NamedTuple):
+    files: tuple
+    unavailable: tuple[str, ...]
+
+
 def stamp(root):
     """Changes when a file is added, removed or edited, even when its folder's mtime is unchanged."""
-    return tuple((str(f), *file_stat(st))
-                 for f, st in ((f, f.stat()) for f in files(root)))
+    unavailable = []
+    entries = tuple((str(f), *file_stat(st)) for f, st in file_entries(root, unavailable))
+    return FolderStamp(entries, tuple(unavailable))
+
+
+def unavailable_links(library_stamp):
+    return library_stamp[1].unavailable if isinstance(library_stamp[1], FolderStamp) else ()
+
+
+def incomplete_message(unavailable):
+    return (f"Folder scan incomplete. {len(unavailable):,} media links could not be followed. "
+            "Restore their targets or remove the broken links, then run `photosearch index` again.")
 
 
 def legacy_file_id(path, size):
@@ -335,11 +366,8 @@ class Folder:
             sources = indexed_sources(self.library_path) if legacy or not identities else {}
             source_fingerprints = {fingerprint for _, fingerprint in sources.values() if fingerprint}
             candidates, fingerprints = defaultdict(dict), defaultdict(set)
-            entries, changed = {}, set()
-            for f in files(self.library_path):
-                st = f.stat()
-                if not stat.S_ISREG(st.st_mode):
-                    continue
+            entries, changed, unavailable = {}, set(), []
+            for f, st in file_entries(self.library_path, unavailable):
                 path, signature = str(f), file_stat(st)
                 previous = known.get(path)
                 if previous and signature == previous[:5] and previous[5]:
@@ -397,8 +425,9 @@ class Folder:
                     out[uid] = File(path, uid, datetime.fromisoformat(m["date"]), tuple(m["where"]) if m["where"] else None,
                                     self.library_path, m.get("flags", []), labels.get(uid), digest)
             con.executemany("insert into identities values(?,?)", new)
-            con.executemany("delete from files where path=?", [(p,) for p in known.keys() - entries.keys()
-                                                               if Path(p).is_relative_to(self.library_path)])
+            if not unavailable:
+                con.executemany("delete from files where path=?", [(p,) for p in known.keys() - entries.keys()
+                                                                   if Path(p).is_relative_to(self.library_path)])
         from . import geonames
         located = [x for x in out.values() if x.location]
         for x, p in zip(located, geonames.name([x.location for x in located])):

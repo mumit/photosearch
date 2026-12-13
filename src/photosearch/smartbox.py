@@ -2,11 +2,13 @@
 TypeSafe key Jev can read them. Local-only mode and provider errors use keyword rules on this Mac. On 40 searches
 their author never saw, the rules got 196 of 200 answers right and Jev 198 (FINDINGS.md, Smart search without Jev)."""
 import functools, json, os, re
+from calendar import monthrange
 from collections import Counter
 from datetime import date, timedelta
 
 from .config import ROOT
 from .search import SEASONS
+from .text import quoted
 
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
 # Cut-offs picked on 20 labelled queries, then checked on 20 fresh ones (95/100 answers right).
@@ -67,6 +69,7 @@ def _ask_jev(text, key):
 # The keyword rules (experiments/smart-search/ has the first version, as measured). Change them only with a new set of
 # fresh searches to check them on: the ones they were measured on have been seen.
 NOT = r"\b(no|not|without|minus|skip|but not|except)( the| any)? "
+LAST_SEASON = re.compile(r"\blast (spring|summer|fall|autumn|winter)\b", re.I)
 
 
 def _kind(q):
@@ -93,9 +96,9 @@ def _when(q, today):
         return "this year"
     if re.search(r"\blast (year|yr)\b|\ba year ago\b", q, re.I):
         return "last year"
-    if m := re.search(r"\blast (spring|summer|fall|autumn|winter)\b", q, re.I):  # the latest one that's over
-        months = SEASONS["autumn" if m.group(1).lower() == "fall" else m.group(1).lower()]
-        return "this year" if today.month not in months and today.month > months[-1] else "last year"
+    if m := LAST_SEASON.search(q):
+        _, before = last_two(m.group(1).lower(), today)
+        return "this year" if date.fromisoformat(before).year == today.year else "last year"
     if re.search(r"\b(recent(ly)?|lately|latest|newest|this (month|week)|(last|past) (few |couple( of)? )?(days|weeks?|months?))\b",
                  q, re.I):
         return "recent"
@@ -148,9 +151,12 @@ def last_two(season, today):
     """(after, before) for "last summer": in November that's this year's summer to some and last year's to others,
     so both, the latest one that's over and the one before it. A winter runs from December into the next year."""
     months = SEASONS["autumn" if season == "fall" else season]
-    y = today.year if today.month not in months and today.month > months[-1] else today.year - 1  # the latest ends in y
-    after = date(y - 2, 12, 1) if months[0] == 12 else date(y - 1, months[0], 1)
-    return after.isoformat(), date(y, months[-1] + 1, 1).isoformat()
+    end_month = months[-1] % 12 + 1
+    before = date(today.year, end_month, 1)
+    if today < before:
+        before = before.replace(year=before.year - 1)
+    after = date(before.year - 1 - (months[0] >= end_month), months[0], 1)
+    return after.isoformat(), before.isoformat()
 
 
 def parse_query(con, text, today=None, reader="auto", local=False):
@@ -159,13 +165,15 @@ def parse_query(con, text, today=None, reader="auto", local=False):
     searches and provider errors. reader="rules" or "jev" selects a provider for evals, where a disabled or failed
     Jev raises an error."""
     today = today or date.today()
-    found, masked = mask(con, text)
+    _, text = quoted(text)
+    found, masked = mask(con, text) if text else ([], "")
     a, by = None, "rules"
     if reader == "jev":
         if not jev_enabled(local):
             raise ValueError("Jev is disabled or has no API key")
-        a, by = ask_jev(masked), "jev"
-    elif reader == "auto" and jev_enabled(local):
+        if masked:
+            a, by = ask_jev(masked), "jev"
+    elif masked and reader == "auto" and jev_enabled(local):
         try:
             a, by = ask_jev(masked), "jev"
         except Exception:  # offline, a bad key, a rate limit: the rules still read it
@@ -178,7 +186,7 @@ def parse_query(con, text, today=None, reader="auto", local=False):
     if pick("season") in SEASONS:
         f["season"] = pick("season")
     year = re.search(r"\b(19[5-9]\d|20\d\d)\b", text)
-    last = re.search(r"\blast (spring|summer|fall|autumn|winter)\b", text, re.I)
+    last = LAST_SEASON.search(text)
     when = "a named year" if year else pick("when")
     y = int(year.group(1)) if year else {"this year": today.year, "last year": today.year - 1}.get(when)
     if last and not year:  # either of the two readings, whoever read the words
@@ -191,7 +199,8 @@ def parse_query(con, text, today=None, reader="auto", local=False):
     elif when == "recent":
         f["after"] = (today - timedelta(days=120)).isoformat()
     elif when == "long ago":
-        f["before"] = today.replace(year=today.year - 5).isoformat()
+        year = today.year - 5
+        f["before"] = today.replace(year=year, day=min(today.day, monthrange(year, today.month)[1])).isoformat()
     f["exclude"] = ", ".join(x for x, q, p in (("people", "no_people", NO_PEOPLE_P), ("a selfie", "no_selfies", NO_SELFIES_P))
                              if a[q]["noul"] > p)
     return f, by

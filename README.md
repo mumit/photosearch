@@ -236,7 +236,9 @@ say, or `serve` was stopped) is carried on, still quick, the next time `serve` r
 
 While it runs, it checks for additions and removals a minute after it starts, then every 15 minutes. An older
 index gets its first visibility check at startup. If a scan cannot finish, the last successful index stays available
-and the next check tries again. For an older index whose source cannot be determined, run
+and the next check tries again. The page and `library_overview` report when the source was last checked.
+Open Home, search, and story lists refresh as the index changes, including while you type. For an older index
+whose source cannot be determined, run
 `photosearch index --library PATH` with its original library. The details go to `data/index.log`. Once the index is
 current, photos from a `--quick` index are redone at full quality. Local videos' sound and frames are read in
 the background as well, with logs in `data/videos.log`. `serve --no-index` turns off both kinds of indexing.
@@ -294,19 +296,21 @@ suits the season"*).
 **✨ Smart search.** The search box fills in the filters from your description: *"videos of Sam in the snow last
 year, no people"* becomes person Sam, videos only, last year, without people. The chips it adds are amber, so you
 can see and remove what it understood. It reads photos or videos, a season, a time (this year, last year, a year,
-recently, long ago), no people and no selfies, with keyword rules on the Mac.
+recently, long ago), no people and no selfies, with keyword rules on the Mac. Person and place filters match
+literal substrings across capitalization and Unicode spellings. “Last winter” searches the two latest completed
+winters. Set `PHOTOSEARCH_HEMISPHERE=south` for Southern Hemisphere seasons, including the season filter.
 
 With a [TypeSafe](https://typesafe.ai) API key, Jev reads the box instead, which catches a few more ways of saying
 things (on 40 searches, 198 of 200 answers right against the rules' 196; see
 [FINDINGS.md](FINDINGS.md#smart-search-without-jev-keyword-rules-and-laya)). With a key it also checks the first 40
 photos: each is described in words (when it was taken, Photos' labels, what the model sees, how many named people,
 how bright and colourful it is) and Jev says which look right, which nudges their order. That helps most with how a
-photo looks ("black and white", "a storm"), adds about a third of a second, and says "✨ checked by Jev" by the results (see
-[FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev)). TypeSafe receives the query in both steps, with
-indexed names and unambiguous first names replaced by "someone". Other words you type, including place names,
-unrecognized names and quoted text, can still be sent. The result descriptions include the month and time of day,
+photo looks ("black and white", "a storm"), adds about a third of a second, and says when the current search was checked.
+Albums use the local ranking. TypeSafe receives the unquoted part of the query in both steps, with indexed names
+and unambiguous first names replaced by "someone". Place names and unrecognized names outside quotes can still be
+sent. Quoted words stay on the Mac and match text found in photos. The result descriptions include the month and time of day,
 Photos labels, model labels, the count of named people, image properties and flags. Photo files, stored location
-fields, stored names and text extracted by OCR are omitted from the descriptions.
+fields, stored names and text extracted by OCR are omitted from the descriptions. See [FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev).
 
 The filters show which provider is selected. Tick **Local only** to keep keyword filters on the Mac and skip Jev's
 result check, even with a key. The choice is saved in that browser. Use `photosearch serve --local-only` for every
@@ -366,6 +370,11 @@ also issues a new passcode for an existing scoped share. Five wrong guesses lock
 In Safari, **Share → Add to Home Screen** keeps it as an app with its own icon, full screen. With full-library access,
 a spare iPad makes a good photo frame: open 🖼 Photo frame and pick what it shows. *Open in Photos* only appears on the
 Mac, since it opens Photos there.
+
+Add `--pause-lan-when-stale` to pause guest access if the library is unavailable, has changed since indexing, or has
+yet to be verified. The Mac can keep searching the current index. Restore access to the source and let indexing
+finish, or run `photosearch index`, to resume guest access. The Phone panel shows the policy in use. By default,
+guests can continue browsing items in the current index within their sharing scope.
 
 **Family picks.** Anyone can tap **♡ Love** on a photo in the big view. The first time, a device asks who's picking
 (a name already used, or a new one) and remembers it. Loved photos show on Home under *Family picks*, most loved first,
@@ -563,12 +572,20 @@ To rebuild the index or change its vision-token settings, run `photosearch index
 `--vision-tokens N` if needed. The app keeps serving from the current index while it builds and checks the
 replacement. Saved dates, stories, picks, and album and cleanup choices stay in the data folder. The rebuild
 needs space for the replacement alongside the current index and access to the media already indexed. If it
-stops before publishing, search keeps using the current index and you can run the command again.
+stops before publishing, including when Vision cannot reread a photo with searchable text, search keeps using
+the current index. Run the rebuild again once the source and Vision are available.
 
 `photosearch index` refreshes edited and cropped assets under the same photo ID. It rebuilds the search vector,
 thumbnail, recognized text, and any local video moments, and clears older full-size images and face crops.
 While `serve` runs, the watcher refreshes changed posters and reads local video moments in background batches.
 Run `photosearch videos` to process them immediately. An edited video needs its rendered version on this Mac.
+The watcher retries unavailable previews in batches of up to 12 after each preview has had at least an hour to
+become available. Run `photosearch index --retry-skipped` to retry immediately, including images that could not
+be decoded. `photosearch status` lists the reasons items were skipped.
+
+Folder indexes follow media-file symlinks to regular files and skip linked directories. If a media link is
+broken, the scan reports its path and indexes readable files. Restore the target or remove the link to complete
+the scan and reconcile removals. A rebuild requires a complete scan.
 
 With *Optimize Mac Storage*, Photos keeps only a small preview of most photos on the Mac (here 60% are 256–511 px;
 the rest about 2048 px). That's plenty for the model and for the grid, but blurry full screen. So:
@@ -578,7 +595,8 @@ the rest about 2048 px). That's plenty for the model and for the grid, but blurr
 - **Stories** fetch theirs when you play one, edit a saved one, or an agent saves one; **⬇ Download** and `review --export`
   wait for any still missing, so the file you send is sharp (1600 px, ~0.5 MB a photo).
 - `uv run photosearch fetch trip-2024-05-02` (or `2025`, or photo uuids) fetches ahead of time, e.g. before
-  showing a story offline. `uv run photosearch thumbs` rebuilds thumbnails after changing their size.
+  showing a story offline. `uv run photosearch thumbs` resizes thumbnails and repairs missing or corrupt JPEGs
+  in the active index. It reports any thumbnails it could not repair.
 
 Fetching uses Photos' own API (PhotoKit), in a separate process, and doesn't change the library. The first time,
 macOS may ask to let your terminal access Photos. To have everything sharp without fetching, turn on **Photos →

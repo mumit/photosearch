@@ -34,7 +34,9 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 - Folder libraries use whole-file hashes to distinguish files with matching prefixes and suffixes. Copies and
   moves keep their ID, and old IDs are kept when their original file can be identified.
 
-- `photosearch index --rebuild` builds and checks a replacement before publishing it, with saved dates, stories, picks and other choices kept in place.
+- `photosearch index --rebuild` checks for a complete scan and re-reads previously searchable text before publishing.
+  It keeps saved dates, stories, picks and other choices. `photosearch thumbs` repairs missing and corrupt JPEGs,
+  and the watcher retries skipped previews in small batches.
 
 - The page opens during model startup and label preparation. Startup progress and failures are visible on the page, in `status`, and through MCP. Retry from the Mac's page.
 
@@ -63,7 +65,12 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 - Photo book: 📖 on a story, or `photosearch book`, makes a print-ready PDF (`book.py`): 300 dpi, A4 or Letter landscape, a cover, chapters opening on their first photo and the rest two to a page, photos fitted not cropped, soft photos listed, an optional bleed.
 - ✨ local-only smart search keeps both steps on the Mac with a key present. The filters identify the provider and disclose what Jev receives.
 - ✨ smart search without a key: keyword rules read the search box on the Mac when there's no Jev key, close to Jev on searches they never saw (FINDINGS.md); `photosearch eval` compares them (`search=rules`, `search=jev`).
+- Search filters handle Unicode names and places, keep quoted words out of smart filter inference, and use
+  completed seasons for “last winter.” Search results and Photo Frame show when a selection is empty. Open a photo
+  from the grid by keyboard and return focus to its tile when you close it.
 - `serve` indexes new photos while it runs (`watch.py`): it looks a minute after starting and every 15 minutes, and indexes what's new in its own low-priority process, so new photos are in searches without running `index`.
+- Open Home, search, people and story lists follow published index changes without reloading the page. Source
+  verification status stays visible when search uses the last index. `--pause-lan-when-stale` pauses guest access during that gap.
 - CI on GitHub Actions: the fast tests on every push to main and pull request (`.github/workflows/tests.yml`).
 - First run: `status` says which data folder is used, and copies on one Mac note their indexes (`indexes.json`), so a first `index` points to an existing index of the same library instead of starting over. A first full index says how long it takes and suggests `--quick`.
 - A one-command install: `uv tool install photosearch`, from PyPI (0.1.0 on Oct 29), and `photosearch update` for new releases. An installed copy keeps its index in `~/Library/Application Support/photosearch/`.

@@ -17,14 +17,16 @@ function poster(x, acts = false) {
   const days = x.private ? (x.kept_day ? dateRange(x.kept_day, x.kept_day) + " · " : "") : x.kind === "trip" ? dateRange(x.start, x.end) + " · "
     : x.kind === "own" ? (x.start.slice(0, 4) === x.end.slice(0, 4) ? dateRange(x.start, x.end) : `${x.start.slice(0, 4)}–${x.end.slice(0, 4)}`) + " · " : "";
   return `<a class="poster ${year ? "year" : ""}" href="/review/${x.id}" target="_blank" title="${x.made_by ? "play" : "make & play"}">
-    ${x.cover ? `<img loading="lazy" src="/thumb/${x.cover}.jpg" alt="">` : ""}
+    ${x.cover ? `<img loading="lazy" src="${assetUrl(`/thumb/${x.cover}.jpg`)}" alt="">` : ""}
     ${by && !year ? `<span class="by">${by}${x.edited ? ", edited" : ""}</span>` : ""}
     ${acts ? `<span class="pacts">${x.made_by ? `<span data-go="/review/${x.id}?download=1" title="download, to send to family">⤓</span><span data-go="/book/${x.id}.pdf" title="a photo book to print (PDF)">📖</span>` : ""}${year ? `<span data-go="/calendar/${next}.pdf?from=${x.id}" title="a ${next} wall calendar to print (PDF): each month a photo from that month of ${x.id}">📅</span>` : ""}<span data-go="#edit/${x.id}" title="edit">✎</span></span>` : ""}
     <div class="pt"><h3>${esc(x.title)}</h3><small>${days}${x.photos.toLocaleString()} photos${by && year ? " · " + by : ""}</small></div>
   </a>`;
 }
 views.stories = async () => {
+  const generation = IX.generation;
   const r = await loadStories.fresh();
+  if (generation !== IX.generation) return;
   const own = r.filter(x => x.kind === "own");
   const lead = own.find(x => x.cover) || r.find(x => x.cover);
   $("storylead").hidden = !lead;

@@ -123,13 +123,16 @@ Update this section when something finishes or starts.
   lock. A stale browser edit stays in that browser for recovery. Hidden story entries keep their slots and captions.
 - **Gifts an agent makes:** built. Stories of any photos (`story-…`), `make_book` and `make_calendar` for agents, and
   calendars (`photosearch calendar`, 📅 on a year). Not tried with an agent on my library or printed yet.
+- **Index recovery:** built. A failed OCR request leaves the item eligible for retry. A rebuild must preserve prior
+  OCR coverage. Broken media links allow incremental indexing but defer removals until a complete scan.
 - **Folder identity:** built. Whole-file hashes distinguish near-identical files. The first scan of an older
   folder index reads each file once and keeps legacy IDs when the source can be identified.
 - **Folders of photos:** done (`folders.py`, `geonames.py`): `index --library FOLDER` indexes a folder not in Photos,
   measured against Photos on the demo library (FINDINGS.md). Not tried on a real folder of scans or RAW files yet.
 - **New photos while serving:** done (`watch.py`): `serve` indexes them by itself, and on a fresh install starts the
   first index itself, with progress on the page, and carries on one that stopped part way. Tried end to end on the
-  demo library, not yet on a fresh Mac.
+  demo library, not yet on a fresh Mac. The published index generation refreshes open pages. Source verification
+  is reported separately, and `--pause-lan-when-stale` can pause guests while verification is pending.
 - **Library visibility:** built. The index removes Hidden and Recently Deleted items and their cached media after
   a successful scan. The watcher checks for removals and indexes restored items. Tested with synthetic libraries.
 - **Edited assets:** built. Indexing detects a new revision, clears the photo's derived media and re-indexes it under
@@ -140,7 +143,8 @@ Update this section when something finishes or starts.
 - **Smart search without a key:** done. Keyword rules read the search box on the Mac when there's no Jev key, close
   to Jev (FINDINGS.md, Smart search without Jev); Jev still reads it with a key, and checking the results still
   needs Jev. Never train a model on Jev's answers (TypeSafe's terms). The `box` and `box-jev` evals in `data/eval/`
-  wait for me as a second judge.
+  wait for me as a second judge. Quoted OCR terms stay local. Person and place filters use normalized literal
+  substrings, and `PHOTOSEARCH_HEMISPHERE=south` shifts the seasons.
 - **Use as portrait:** done (👤 Portrait, `people.py`). Face crops need `index` to have run once since (it reads where each face is).
 - **Judge a test:** built (Play → Judge a Test). The `jev` and `hubs` tests in `data/eval/` wait for me as a second judge.
 - **Words in photos:** done (`text.py`, searches in "quotes"). An automatic boost was measured and made search worse (FINDINGS.md).

@@ -200,7 +200,13 @@ def tour(url, width, height, phone, shots=None, steps=STEPS):
                     await cmd("Emulation.setTouchEmulationEnabled", enabled=True)
                 await cmd("Page.navigate", url=url)
                 for step, js, wait in steps:
-                    if js:
+                    if js.startswith("KEY:"):
+                        key = js[4:]
+                        code = {"ArrowLeft": 37, "Enter": 13, "Escape": 27, "Tab": 9}[key]
+                        for kind in ("keyDown", "keyUp"):
+                            char = {"text": "\r"} if key == "Enter" and kind == "keyDown" else {}
+                            await cmd("Input.dispatchKeyEvent", type=kind, key=key, code=key, windowsVirtualKeyCode=code, **char)
+                    elif js:
                         await ev(f"{{ {js}; 1 }}")
                     await asyncio.sleep(wait)
                     if over := await ev(OVERFLOW):

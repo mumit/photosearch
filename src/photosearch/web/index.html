@@ -50,7 +50,7 @@
 </header>
 <div id="startup" hidden><div role="status"><b id="starthead"></b> <span id="startdetail"></span></div>
   <button type="button" class="tiny" id="startretry" hidden>Retry</button></div>
-<div id="indexing" hidden><div class="ixtext"><b id="ixhead"></b> <span id="ixsub"></span></div><div class="ixbar"><i id="ixfill"></i></div></div>
+<div id="indexing" hidden><div class="ixtext" role="status"><b id="ixhead"></b> <span id="ixsub"></span></div><div class="ixbar"><i id="ixfill"></i></div></div>
 <div id="videostatus" role="status" hidden></div>
 
 <main>
@@ -261,13 +261,14 @@
 
 <div id="frame">
   <div id="fslides"></div><div class="fshade"></div>
+  <p id="fempty" role="status" hidden></p>
   <div id="fmeta"><div id="fdate"></div><div id="fwhere"></div><div id="fby"></div></div>
   <div id="fclockbox"><div id="fclock"></div><div id="fday"></div></div>
   <div id="fpick" hidden></div>
   <div id="fctl"><b id="ftitle"></b><span id="fpos"></span><button class="ghost tiny" id="fsrc">⚙ What to show</button><span class="sp"></span>
     <button class="ibtn" id="fprev" title="previous (←)">‹</button><button class="ibtn" id="fpp" title="pause (space)">❚❚</button>
     <button class="ibtn" id="fnext" title="next (→)">›</button><button class="ibtn" id="finfo" title="open this photo">ⓘ</button>
-    <button class="ibtn" id="fclose" title="close (Esc)">✕</button></div>
+    <button class="ibtn" id="fclose" aria-label="Close photo frame" title="close (Esc)">✕</button></div>
 </div>
 
 <div id="phone" hidden><div class="kbox"><button class="ibtn" id="phonex" title="close">✕</button><div id="phonebody"></div></div></div>
@@ -277,7 +278,7 @@
   <dt>Space</dt><dd>play / pause (Time Machine, slideshows)</dd><dt>Esc</dt><dd>close</dd><dt>?</dt><dd>this list</dd></dl>
   <p class="status">On a phone: swipe sideways in a big photo to browse, down to close. In the story editor, press and hold a photo to drag it.</p></div></div>
 
-<div id="lb">
+<div id="lb" role="dialog" aria-modal="true" aria-label="Photo viewer">
   <div id="lbbg"></div>
   <div id="lbstage"><img id="lbimg" alt=""></div>
   <div id="lbinfo">
@@ -287,20 +288,25 @@
     <div id="lbacts">
       <button id="lbpick" title="love this one: the family's picks show on Home and in the photo frame">♡ Love</button>
       <button id="lbwhy" title="why this photo matches the search" hidden>? Why</button>
-      <button id="lbshow" title="play these as a slideshow">▶ Slideshow</button>
       <button id="lbaround" aria-haspopup="dialog">Around this photo</button>
       <button id="lbreturn" hidden>Back to original</button>
-      <button id="lbday" title="this day in other years">📅 This day</button>
-      <button id="lbmath" title="use in Photo Math">∑ Math</button>
-      <button id="lbportrait" title="use this photo as their portrait everywhere" hidden>👤 Portrait</button>
-      <button id="lbopen" title="show it in the Photos app" data-folder="Show in Finder">Open in Photos</button>
+      <details id="lbmore">
+        <summary aria-label="More photo actions">More</summary>
+        <div id="lbmoreactions">
+          <button id="lbshow" title="play these as a slideshow">▶ Slideshow</button>
+          <button id="lbday" title="this day in other years">📅 This day</button>
+          <button id="lbmath" title="use in Photo Math">∑ Math</button>
+          <button id="lbportrait" title="use this photo as their portrait everywhere" hidden>👤 Portrait</button>
+          <button id="lbopen" title="show it in the Photos app" data-folder="Show in Finder">Open in Photos</button>
+        </div>
+      </details>
     </div>
     <form id="lbwho" hidden></form>
   </div>
   <div id="whypanel" hidden></div>
-  <button class="ibtn" id="lbclose" title="close (Esc)">✕</button>
-  <button class="ibtn lbnav" id="lbprev" title="previous (←)">‹</button>
-  <button class="ibtn lbnav" id="lbnext" title="next (→)">›</button>
+  <button class="ibtn" id="lbclose" aria-label="Close viewer" title="close (Esc)">✕</button>
+  <button class="ibtn lbnav" id="lbprev" aria-label="Previous photo" title="previous (←)">‹</button>
+  <button class="ibtn lbnav" id="lbnext" aria-label="Next photo" title="next (→)">›</button>
   <div id="lbwander">
     <div class="lw"><div class="lwt" id="lbmode"><button data-w="like">✦ Looks like this</button><button data-w="day">📅 Same day</button></div><div id="lbtrail"></div><span class="sp"></span><span id="lbpos"></span></div>
     <div id="lbsims"></div>

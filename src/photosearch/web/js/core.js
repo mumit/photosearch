@@ -34,9 +34,21 @@ async function sharpen(img, uuid) {
 }
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
                 set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
-const once = fn => { let p; const f = () => p ??= fn().catch(e => { p = null; throw e; }); f.reset = () => { p = null; }; return f; };
+const once = fn => {
+  let p;
+  const f = () => {
+    if (!p) {
+      const request = fn().catch(e => { if (p === request) p = null; throw e; });
+      p = request;
+    }
+    return p;
+  };
+  f.reset = () => { p = null; };
+  return f;
+};
 // someone's portrait, around their face where Photos knows it (people.py), else the whole thumbnail
-const faceSrc = (uuid, who) => `/face/${uuid}.jpg?who=${encodeURIComponent(who)}`;
+const assetUrl = url => `${url}${url.includes("?") ? "&" : "?"}generation=${IX.generation}`;
+const faceSrc = (uuid, who) => assetUrl(`/face/${uuid}.jpg?who=${encodeURIComponent(who)}`);
 const short = place => (place || "").split(",")[0];
 const longDate = (d, opt = { weekday:"long", month:"long", day:"numeric", year:"numeric" }) => {
   const [y, m, day] = d.split("-").map(Number); return new Date(y, m - 1, day).toLocaleDateString(undefined, opt);
@@ -50,14 +62,16 @@ new ResizeObserver(([e]) => document.documentElement.style.setProperty("--hh", e
 
 /* ---------- routing: #mode or #mode/argument, so back and forward work everywhere ---------- */
 const views = {}, leave = {};
-let tab = null;
+let tab = null, routeArg = "", routeVersion = 0;
 let modelStage = SERVER.startup.stage;
 function route() {
+  routeVersion++;
   const h = location.hash.slice(1) || "home", k = h.indexOf("/");
   const next = k < 0 ? h : h.slice(0, k), arg = k < 0 ? "" : h.slice(k + 1);
-  lbOff(); closeSugg(); closePanel();
+  lbOff({restoreFocus: false}); closeSugg(); closePanel();
   if (tab && tab !== next) leave[tab]?.();
   tab = views[next] ? next : "home";
+  routeArg = arg;
   document.documentElement.dataset.view = tab;  // which view is on, for CSS, tests and agents driving the page
   document.querySelectorAll("#tabs a").forEach(a => a.classList.toggle("on", a.hash === "#" + ({ edit: "stories", math: "play", person: "home", album: "albums", cleanup: "albums", clutter: "albums", judge: "play" }[tab] || tab)));
   document.querySelectorAll("main section").forEach(s => s.classList.toggle("on", s.id === tab));
@@ -74,15 +88,17 @@ addEventListener("hashchange", () => document.startViewTransition && !matchMedia
 const go = h => { if (location.hash !== "#" + h) location.hash = h; else route(); };
 const PLACEHOLDER = { home: "Search your photos… e.g. “kids in the snow”", galaxy: "Light up the galaxy… e.g. beach",
                       time: "Something that happens every year… e.g. birthday cake" };
+const composingKey = e => e.isComposing || e.keyCode === 229;
+const editingKey = e => composingKey(e) || e.target?.isContentEditable || e.target?.matches?.("input, textarea, select");
 addEventListener("keydown", e => {  // "?": the shortcuts
-  if ($("arounddialog").open) return;
-  if (e.key === "?" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) $("keys").hidden = !$("keys").hidden;
+  if ($("arounddialog").open || editingKey(e)) return;
+  if (e.key === "?") $("keys").hidden = !$("keys").hidden;
   else if (e.key === "Escape") $("keys").hidden = true;
 });
 $("keys").onclick = () => { $("keys").hidden = true; };
 addEventListener("keydown", e => {  // "/" or ⌘K: to the search box from anywhere
-  if ($("arounddialog").open) return;
-  if ((e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) || ((e.metaKey || e.ctrlKey) && e.key === "k")) {
+  if ($("arounddialog").open || editingKey(e)) return;
+  if (e.key === "/" || ((e.metaKey || e.ctrlKey) && e.key === "k")) {
     e.preventDefault(); lbOff(); $("q").focus(); $("q").select();
   }
 });
@@ -92,14 +108,16 @@ const clampAr = ar => Math.min(2.4, Math.max(0.55, ar || 1));
 const loaded = "this.classList.add('ok')";
 const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 // A video found by a later moment (`photosearch videos`) shows that moment's frame, and says when, and whether it was heard.
-const tileSrc = x => x.frame != null ? `/frame/${x.uuid}/${x.frame}.jpg` : `/thumb/${x.uuid}.jpg`;
+const tileSrc = x => assetUrl(x.frame != null ? `/frame/${x.uuid}/${x.frame}.jpg` : `/thumb/${x.uuid}.jpg`);
 const vidLabel = x => x.at != null ? `${x.heard ? "🔊 heard" : "▶"} at ${mmss(x.at)}` : "▶ video";
+const tileLabel = x => [x.kind === "video" ? `Open video preview${x.at != null ? ` at ${mmss(x.at)}` : ""}` : "Open photo",
+                        photoDate(x), short(x.place), x.caption, ...(x.persons || []).slice(0, 2)].filter(Boolean).join(", ");
 function tileHTML(x, i, { badge, caption = true } = {}) {
-  return `<figure class="tile" data-i="${i}" style="--ar:${clampAr(x.ar)}"${x.kind === "video" ? ` data-v="${x.uuid}"` : ""}>
+  return `<figure class="tile" data-i="${i}" data-photo="${esc(x.uuid)}" style="--ar:${clampAr(x.ar)}"${x.kind === "video" ? ` data-v="${x.uuid}"` : ""}>
     <img loading="lazy" src="${tileSrc(x)}" alt="" onload="${loaded}">
     ${badge ? `<b class="badge">${esc(badge)}</b>` : ""}${x.kind === "video" ? `<span class="vid">${vidLabel(x)}</span>` : ""}
     ${caption ? `<figcaption><span>${photoDate(x, { month:"short", day:"numeric", year:"numeric" })}</span><span>${esc(short(x.place))}</span></figcaption>` : ""}
-  </figure>`;
+    <button type="button" class="tileopen" aria-label="${esc(tileLabel(x))}"></button></figure>`;
 }
 // Justified rows, like a photo book: each row fills the width and every photo keeps its shape.
 const innerW = el => { const c = getComputedStyle(el); return el.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight); };
@@ -125,12 +143,16 @@ function justify(el, items, base = 0) {
 // A grid of photos: clicking one opens it big, and the layout redoes itself when the width changes.
 function bindGrid(el, results, render = () => justify(el, results)) {
   el._render = render; el.innerHTML = render();
-  el.onclick = e => { const t = e.target.closest(".tile"); if (t) lightbox(el._list || results, +t.dataset.i); };
+  el.onclick = e => openTile(e, el._list || results);
   if (!el._ro) { let w = el.clientWidth; el._ro = new ResizeObserver(() => { if (el.clientWidth !== w) { w = el.clientWidth; el.innerHTML = el._render(); } }); el._ro.observe(el); }
 }
 function bindShelf(el, list, badge) {
   el.innerHTML = list.map((x, i) => tileHTML(x, i, { badge: badge?.(x) })).join("");
-  el.onclick = e => { const t = e.target.closest(".tile"); if (t) lightbox(list, +t.dataset.i); };
+  el.onclick = e => openTile(e, list);
+}
+function openTile(e, list) {
+  const tile = e.target.closest(".tile");
+  if (tile) lightbox(list, +tile.dataset.i, false, tile.querySelector(".tileopen"), e.currentTarget);
 }
 // Hovering over a video flips through its frames, a preview without the video file (which may be only in iCloud).
 const framesOf = {};
@@ -148,11 +170,18 @@ const skeleton = (n, w = 1.3) => Array.from({ length: n }, () => `<div class="ti
 
 /* ---------- lightbox ---------- */
 const LB = { list: [], at: 0, trail: [], simsFor: null, timer: 0 };
-function lightbox(list, i, keepTrail = false) {
+function lightbox(list, i, keepTrail = false, trigger = document.activeElement, container = null) {
+  const x = list[i];
+  if (!x) return;
+  const opening = !$("lb").classList.contains("on");
+  if (opening) LB.restore = { trigger, container, uuid: x.uuid };
   if (LB.aroundReturn?.results !== list) LB.aroundReturn = null;
   if (!keepTrail) LB.trail = [];
+  if (tab === "search" && R.q && !R.like && (list === R.results || list === $("grid")._list)) LB.why = R.q;
+  else if (opening || list !== LB.list) LB.why = "";
   LB.list = list; LB.at = i;
-  const x = list[i];
+  $("lbmore").open = false;
+  $("lbimg").alt = tileLabel(x).replace(/^Open /, "");
   if (x.frame != null) $("lbimg").src = tileSrc(x);  // the moment that matched; the poster is a tap away in the strip
   else { $("lbimg").src = `/photo/${x.uuid}.jpg`; sharpen($("lbimg"), x.uuid); }
   $("lbbg").style.backgroundImage = `url(/thumb/${x.uuid}.jpg)`;
@@ -173,6 +202,7 @@ function lightbox(list, i, keepTrail = false) {
   $("lbwhy").hidden = !wq;
   if (WHY.on && wq) explainPhoto(x, wq); else whyClear();
   $("lb").classList.add("on"); lbTop();
+  if (opening) $("lbclose").focus({preventScroll: true});
   clearTimeout(LB.timer); LB.timer = setTimeout(() => loadSims(x), 220);  // not on every arrow press while flicking through
 }
 LB.mode = store.get("wander", "like");
@@ -209,9 +239,16 @@ $("lbfilm").onclick = e => {
   $("lbfilm").querySelectorAll("img").forEach(i => i.classList.toggle("on", i === im));
   $("lbimg").src = im.src;
 };
-function lbOff() {
+function lbOff({restoreFocus = true} = {}) {
+  const opened = $("lb").classList.contains("on"), restore = LB.restore;
   $("arounddialog").close(); LB.aroundReturn = null;
   $("lb").classList.remove("on"); LB.simsFor = null; WHY.on = false; whyClear(); $("lbwho").hidden = true;
+  if (opened && restoreFocus && restore) {
+    const replacement = restore.container?.querySelector(`[data-photo="${CSS.escape(restore.uuid)}"] .tileopen`);
+    const trigger = restore.trigger?.isConnected ? restore.trigger : replacement;
+    (trigger || $("q")).focus({preventScroll: true});
+  }
+  LB.restore = null;
 }
 
 /* ---------- family picks: ♡ a photo under your own name (each device remembers who's picking) ---------- */
@@ -236,14 +273,16 @@ async function lovedToggle() {
 }
 // Who's picking: the names already used, or a new one. Asked once per device (and on Home, "change").
 async function askWho(then) {
+  const photo = LB.list[LB.at];
   const f = $("lbwho"); f.hidden = false; lbTop();
   let ppl = []; try { ppl = (await api("/api/picks")).results.people.map(p => p.who); } catch {}
+  if (f.hidden || photo !== LB.list[LB.at]) return;
   f.innerHTML = `<span>Who's picking?</span>${ppl.map(w => `<button type="button" data-w="${esc(w)}">${esc(w)}</button>`).join("")}
     <input id="lbwhoi" placeholder="${ppl.length ? "or a new name" : "your name"}" maxlength="24" autocomplete="off"><button>OK</button>`;
-  const done = w => { w = w.trim(); if (!w) return; store.set("who", w); f.hidden = true; lbTop(); then?.(); };
+  const done = w => { w = w.trim(); if (!w) return; store.set("who", w); f.hidden = true; lbTop(); $("lbpick").focus(); then?.(); };
   f.onclick = e => { const w = e.target.dataset?.w; if (w) done(w); };
   f.onsubmit = e => { e.preventDefault(); done($("lbwhoi").value); };
-  if (!ppl.length) $("lbwhoi").focus();
+  $("lbwhoi").focus();
 }
 $("lbpick").onclick = lovedToggle;
 
@@ -258,14 +297,15 @@ $("lbportrait").onclick = () => {
   if (ppl.length === 1) return portraitSet(x, ppl[0]);
   const f = $("lbwho"); f.hidden = false; lbTop();
   f.innerHTML = `<span>Whose portrait?</span>${ppl.map(p => `<button type="button" data-w="${esc(p)}">${esc(firstName(p))}</button>`).join("")}`;
-  f.onclick = e => { const w = e.target.dataset?.w; if (w) { f.hidden = true; lbTop(); portraitSet(x, w); } };
+  f.onclick = e => { const w = e.target.dataset?.w; if (w) { f.hidden = true; lbTop(); $("lbmore").querySelector("summary").focus(); portraitSet(x, w); } };
   f.onsubmit = e => e.preventDefault();
+  f.querySelector("button")?.focus();
 };
 
 /* ---------- why: which words of the search the photo fits, what the model sees in it, and where it matched ---------- */
 const WHY = { on: false, key: null };
 // The words behind the photos in the lightbox, when they came straight from a search (look-alikes have none)
-const whyQuery = () => tab === "search" && R.q && !R.like && (LB.list === R.results || LB.list === $("grid")._list) ? R.q : "";
+const whyQuery = () => LB.why || "";
 function whyClear() {
   WHY.key = null; $("whypanel").hidden = true; $("lbwhy").classList.remove("on");
   const s = $("lbimg").style; s.maskImage = s.webkitMaskImage = "";
@@ -323,11 +363,34 @@ $("lbday").onclick = () => go("home/" + LB.list[LB.at].date.slice(5));
 $("lbmath").onclick = () => { setMathBase(LB.list[LB.at]); go("math"); };
 $("lbopen").hidden = !SERVER.local || SERVER.demo;  // it opens Photos on the Mac's screen
 $("lbopen").onclick = () => fetch("/api/open?uuid=" + LB.list[LB.at].uuid);
+$("lbmoreactions").onclick = e => {
+  const action = e.target.closest("button");
+  if (!action) return;
+  const focused = document.activeElement === action;
+  $("lbmore").open = false;
+  if (focused) $("lbmore").querySelector("summary").focus();
+};
 addEventListener("keydown", e => {
-  if (!$("lb").classList.contains("on") || $("arounddialog").open) return;
-  if (e.key === "Escape") lbOff();
-  if (e.key === "ArrowRight") $("lbnext").click();
-  if (e.key === "ArrowLeft") $("lbprev").click();
+  const viewer = $("lb");
+  if (!viewer.classList.contains("on") || $("arounddialog").open || composingKey(e)) return;
+  if (e.key === "Tab") {
+    const controls = [...viewer.querySelectorAll("button:not(:disabled), summary, input, a[href]")].filter(
+      el => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
+    const at = controls.indexOf(document.activeElement);
+    if (at < 0 || (e.shiftKey ? at === 0 : at === controls.length - 1)) {
+      e.preventDefault(); controls.at(e.shiftKey ? -1 : 0)?.focus();
+    }
+    return;
+  }
+  if (editingKey(e)) return;
+  if (e.key === "Escape") {
+    if ($("lbmore").open) { $("lbmore").open = false; $("lbmore").querySelector("summary").focus(); }
+    else lbOff();
+  }
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    e.preventDefault();
+    $(e.key === "ArrowRight" ? "lbnext" : "lbprev").click();
+  }
 });
 { // swipe: sideways to browse, down to close
   let p0 = null;
@@ -409,15 +472,84 @@ $("lbreturn").onclick = () => {
 };
 
 /* ---------- indexing: how far a first index has got, while `serve` runs it (watch.py) ---------- */
-// the index stage machine (watch.STAGE, worked out by the server): the banner shows until it's ready
-const IX = { timer: 0, stage: null }, IX_EMPTY = ["empty", "blocked", "starting"];
+// The server reports index progress, source verification and the published generation independently.
+const IX = { timer: 0, request: 0, stage: null, generation: SERVER.generation || 0, photos: null, paused: false };
+const IX_EMPTY = ["empty", "blocked", "starting"];
+async function visibleFrom(ids) {
+  const visible = new Set();
+  const unique = [...new Set(ids)];
+  for (let i = 0; i < unique.length; i += 100) {
+    const r = (await api("/api/visible", { uuids: unique.slice(i, i + 100).join(",") })).results;
+    r.forEach(u => visible.add(u));
+  }
+  return visible;
+}
+async function refreshExistingMedia(container, generation) {
+  const media = [...container.querySelectorAll("img[src], img[data-library-src]")].flatMap(img => {
+    const url = new URL(img.getAttribute("src") || img.dataset.librarySrc, location.origin);
+    const match = url.pathname.match(/^\/(?:thumb|photo|frame|face)\/([0-9A-F-]{36})(?:\/|\.jpg$)/i);
+    if (url.origin !== location.origin || !match) return [];
+    url.searchParams.delete("generation");
+    return [{ img, uuid: match[1], source: url.pathname + url.search }];
+  });
+  if (!media.length) return;
+  const visible = await visibleFrom(media.map(x => x.uuid));
+  if (generation !== IX.generation) return;
+  for (const {img, uuid, source} of media) {
+    img.dataset.librarySrc = source;
+    if (visible.has(uuid)) img.src = assetUrl(source);
+    else { img.removeAttribute("src"); img.alt = "Photo unavailable"; }
+  }
+}
+async function refreshViewer(generation) {
+  if (!$("lb").classList.contains("on")) return;
+  const list = LB.list, current = list[LB.at];
+  const visible = await visibleFrom(list.map(x => x.uuid));
+  if (generation !== IX.generation || list !== LB.list || current !== LB.list[LB.at] || !$("lb").classList.contains("on")) return;
+  if (!visible.has(current.uuid)) {
+    lbOff(); $("lbimg").removeAttribute("src"); $("lbbg").style.backgroundImage = "";
+    return;
+  }
+  LB.list = list.filter(x => visible.has(x.uuid));
+  LB.at = LB.list.indexOf(current);
+  LB.trail = []; LB.aroundReturn = null;
+  WHY.on = false; whyClear();
+  $("lbtrail").replaceChildren(); $("lbreturn").hidden = true;
+  $("lbprev").style.visibility = LB.at > 0 ? "" : "hidden";
+  $("lbnext").style.visibility = LB.at < LB.list.length - 1 ? "" : "hidden";
+  $("lbpos").textContent = LB.list.length > 1 ? `${LB.at + 1} of ${LB.list.length}` : "";
+  $("lbimg").src = assetUrl(`/photo/${current.uuid}.jpg`);
+  $("lbbg").style.backgroundImage = `url(${assetUrl(`/thumb/${current.uuid}.jpg`)})`;
+  if ($("arounddialog").open) refreshExistingMedia($("arounddialog"), generation).catch(() => {});
+  LB.simsFor = null; loadSims(current); filmstrip(current);
+}
+function refreshLibrary() {
+  const generation = IX.generation;
+  invalidateHome(); loadPeople.reset(); loadStories.reset(); loadOverview.reset(); loadCollage.reset();
+  PV.name = null; Object.keys(framesOf).forEach(u => delete framesOf[u]);
+  if ($("sugg").classList.contains("on")) loadOverview().then(() => { if ($("sugg").classList.contains("on")) suggest(); }, closeSugg);
+  else Object.assign(OV, { people: [], places: [], years: [], stories: [] });
+  if (frameOn()) refreshFrame(generation).catch(() => {});
+  refreshViewer(generation).catch(() => {});
+  if (modelStage !== "ready") return;
+  if (["home", "search", "person", "stories", "albums"].includes(tab)) {
+    Promise.resolve(views[tab](routeArg, {refresh: true})).catch(() => {});
+  } else if (tab && $(tab)) {
+    refreshExistingMedia($(tab), generation).catch(() => {});
+    if (tab === "edit") refreshExistingMedia($("edpick"), generation).catch(() => {});
+  }
+}
 async function indexing() {
   clearTimeout(IX.timer);
+  const request = ++IX.request;
   let r;
-  try { r = (await api("/api/indexing")).results; } catch { IX.timer = setTimeout(indexing, 15000); return; }
+  try { r = (await api("/api/indexing")).results; } catch { if (request === IX.request) IX.timer = setTimeout(indexing, 15000); return; }
+  if (request !== IX.request) return;
   const st = r.stage, said = r.error ? ` It said: <code>${esc(r.error)}</code>` : "";
   document.body.classList.toggle("noindex", IX_EMPTY.includes(st));
-  $("indexing").hidden = st === "ready";
+  const stale = r.source?.state !== "verified", paused = !!r.guest_paused;
+  $("indexing").hidden = st === "ready" && !stale && !paused;
+  $("indexing").querySelector(".ixbar").hidden = st === "ready";
   $("indexing").classList.toggle("wait", st === "starting");
   const of = r.library ? ` of ${r.library.toLocaleString()}` : "", n = r.photos.toLocaleString();
   if (st === "starting")
@@ -436,12 +568,25 @@ async function indexing() {
   } else if (st === "empty")
     [$("ixhead").textContent, $("ixsub").innerHTML] = ["Nothing is indexed yet.",
       "Run <code>photosearch index</code> in a terminal, or start <code>photosearch serve</code> without <code>--no-index</code>, and it indexes the library itself."];
+  else if (stale) {
+    const state = r.source?.state;
+    const checked = r.source?.last_checked ? `Last checked ${new Date(r.source.last_checked).toLocaleString()}. ` : "";
+    $("ixhead").textContent = state === "pending" ? "The library has changed." : state === "unavailable"
+      ? inPhotos("Can’t reach Photos.", "Can’t reach the photo folder.") : "The source library hasn’t been verified.";
+    $("ixsub").textContent = checked + "Search uses the current index. "
+      + (r.lan_policy === "pause" ? "Guest access is paused until the index is verified." : r.lan_policy === "serve"
+        ? "Guest access uses the current index." : "Run photosearch index when the source is available.");
+  }
+  document.body.classList.toggle("guest-paused", paused);
+  if (paused) {
+    $("ixhead").textContent = "Sharing is paused.";
+    $("ixsub").textContent = "Photos will be available after the Mac checks the library.";
+    lbOff(); frameOff();
+  }
   $("ixfill").style.width = r.library ? `${Math.min(100, 100 * r.photos / r.library)}%` : "0";
-  // the first photos arrived, or the first index is done: show the library (views cache what they load, so reload),
-  // unless someone's using the page
-  const grew = IX.stage && IX.stage !== st && !IX_EMPTY.includes(st) && (IX_EMPTY.includes(IX.stage) || IX.stage === "first");
-  if (grew && tab === "home" && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) location.reload();
-  IX.stage = st;
+  const changed = IX.generation !== r.generation || (IX.photos !== null && IX.photos !== r.photos) || IX.paused;
+  Object.assign(IX, { generation: r.generation, photos: r.photos, stage: st, paused });
+  if (changed && !paused) refreshLibrary();
   const v = r.video;
   const videoMessage = v.stage === "reading"
     ? `Reading local videos for sound and later frames. ${v.read.toLocaleString()} of ${v.total.toLocaleString()} videos read.`
@@ -485,6 +630,8 @@ $("startretry").onclick = async () => {
   finally { $("startretry").disabled = false; }
   if (modelStage !== "ready") startupTimer = setTimeout(pollStartup, 1000);
 };
-showStartup(SERVER.startup);
-if (modelStage === "ready") indexing();
-else startupTimer = setTimeout(pollStartup, 1000);
+addEventListener("DOMContentLoaded", () => {
+  showStartup(SERVER.startup);
+  indexing();
+  if (modelStage !== "ready") startupTimer = setTimeout(pollStartup, 1000);
+});

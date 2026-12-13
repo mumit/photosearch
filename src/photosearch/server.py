@@ -7,7 +7,7 @@ import numpy as np
 
 from . import embed, evals, folders, keepday, photos_app, smartbox, startup, watch
 from .config import DATA, LIBRARY, ROOT, WEB
-from .store import ThreadCon, index_library, indexed, media_root, photo_info, photos_db
+from .store import ThreadCon, index_library, indexed, indexed_ids, media_root, photo_info, photos_db
 from .images import photo_jpeg
 from .search import SEASONS, best_of, search, similar
 from .checks import CHECK_N, check
@@ -32,6 +32,7 @@ from .shared import user_held
 
 VIDEO_FRAME = re.compile(r"[0-9A-F-]{36}/\d{1,6}\.jpg")  # a frame kept by `photosearch videos`
 UUID_ISH = re.compile(r"[0-9A-F-]{36}")
+GUEST_PAUSED = "Sharing is paused while Photosearch checks the library on the Mac. Try again after it has been indexed."
 
 
 def app_icon(px):
@@ -106,6 +107,9 @@ def make_server(a, *, on_ready=None, publish=False):
     from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
     from urllib.parse import urlparse, parse_qs
     demo = presenter_library(a) if getattr(a, "demo", False) else None
+    pause_lan = getattr(a, "pause_lan_when_stale", False)
+    if pause_lan and not a.lan:
+        raise LookupError("--pause-lan-when-stale needs --lan")
     scopes = [(kind, selected) for kind in ("album", "photos-album", "story")
               if (selected := getattr(a, f"share_{kind.replace('-', '_')}", None)) is not None]
     if scopes and (not a.lan or len(scopes) != 1):
@@ -202,6 +206,7 @@ def make_server(a, *, on_ready=None, publish=False):
            "/api/why": lambda q: explain(con, q.get("q", ""), q.get("uuid", "")),
            "/api/picks": lambda q: picks(con, q.get("who")), "/api/loved": lambda q: loved_by(con, q.get("uuid", "")),
            "/api/thennow": lambda q: then_and_now(con, q.get("by") == "person"),
+           "/api/visible": lambda q: sorted(indexed_ids(con, q.get("uuids", "").split(",")[:150])),
            "/api/math": lambda q: photo_math(con, q["base"], q.get("plus", ""), q.get("minus", ""),
                                              float(q.get("w", 1)), int(q.get("k", 24)))}
 
@@ -224,6 +229,12 @@ def make_server(a, *, on_ready=None, publish=False):
 
         def local(self):
             return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+        def guest_paused(self):
+            return pause_lan and not self.local() and watch.library_status(con)[0]["state"] != "verified"
+
+        def paused_response(self):
+            return self.send(json.dumps(dict(error=GUEST_PAUSED)).encode(), "application/json", 503)
 
         def gate(self, page):
             """True when this request may go on. Every request must name this server (Host), which stops DNS
@@ -292,6 +303,21 @@ def make_server(a, *, on_ready=None, publish=False):
                     else self.send(b"forbidden", "text/plain", 403)
             if not self.gate(page=not u.path.startswith(("/api/", "/thumb/", "/photo/", "/frame/", "/face/"))):
                 return
+            if share and not self.local() and u.path == "/api/share_status":
+                paused = self.guest_paused()
+                row = con.execute("select value from meta where key='index_generation'").fetchone()
+                return self.send(json.dumps(dict(results=dict(paused=paused, generation=int(row[0]) if row else 0,
+                                                              message=GUEST_PAUSED if paused else None))).encode(), "application/json")
+            if u.path == "/api/indexing" and (not share or self.local()):
+                status = api["/api/indexing"](q)
+                if self.local():
+                    status["lan_policy"] = "pause" if lan and pause_lan else "serve" if lan else None
+                else:
+                    status["error"] = None
+                    status["guest_paused"] = bool(pause_lan and status["source"]["state"] != "verified")
+                return self.send(json.dumps(dict(results=status, total=status["photos"], ms=0)).encode(), "application/json")
+            if u.path not in ("/", "/api/startup") and u.path not in STATIC and self.guest_paused():
+                return self.paused_response()
             if share and not self.local():
                 return self.guest_get(u.path, q)
             if u.path == "/api/keep_day" and not self.local():
@@ -300,8 +326,12 @@ def make_server(a, *, on_ready=None, publish=False):
                 return self.send(json.dumps(dict(error="Open in Photos only works on the Mac")).encode(), "application/json", 403)
             if u.path == "/":
                 # re-read, so edits show on reload; tell the page whether it's on this Mac, and (only then) how phones get in
+                generation = con.execute("select value from meta where key='index_generation'").fetchone()
                 server = dict(local=self.local(), lan=lan and self.local() and dict(url=lan.url, code=lan.st["passcode"]),
-                              demo=bool(demo), folder=folders.in_use(), startup=warmup.status())
+                              demo=bool(demo), folder=folders.in_use(), startup=warmup.status(),
+                              generation=int(generation[0]) if generation else 0)
+                if server["lan"] and pause_lan:
+                    server["lan"]["pause_when_stale"] = True
                 if share:
                     server["lan"]["share"] = dict(kind=share.kind, id=share.id)
                 page = (WEB / "index.html").read_text().replace("/*SERVER*/{}", json.dumps(server).replace("</", "<\\/"), 1)
@@ -410,6 +440,8 @@ def make_server(a, *, on_ready=None, publish=False):
                 self.send_header("content-length", "2"); self.end_headers(); return self.wfile.write(b"{}")
             if not self.gate(page=False):
                 return
+            if self.guest_paused():
+                return self.paused_response()
             if share and not self.local():
                 return self.guest_post(path, raw)
             if path == "/api/startup":

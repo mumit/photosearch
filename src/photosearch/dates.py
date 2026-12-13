@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 
 import numpy as np
 
-from .store import DATED, photo_info, vectors
+from .store import DATED, bump_generation, photo_info, vectors
 
 MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
           "november", "december"]
@@ -178,6 +178,7 @@ def dates_changed(con):
     """Invalidate date-based duplicate groups in every process."""
     con.execute("insert into meta values('date_revision', '1') "
                 "on conflict(key) do update set value=cast(value as int)+1")
+    bump_generation(con)
 
 
 def set_date(con, uuids, year, month=None, day=None, how="me, in the date detective"):

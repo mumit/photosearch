@@ -19,15 +19,19 @@ import json, os, re, subprocess, sys, threading, time
 from . import videos
 from .config import DATA
 from .embed import VISION_TOKENS
+from .index import due_skips
 from .states import Machine
 from .shared import write_json
-from .store import db, library_changed, library_uuids, video_counts
+from .store import checked_library, db, library_changed, library_uuids, video_counts
 
 FIRST, EVERY = 60, 15 * 60  # seconds: a minute after `serve` starts, then every quarter of an hour
+VERIFY_EVERY = 30  # one source check shared by status requests and signed-in guests
 INDEX = [sys.executable, "-m", "photosearch", "index"]
-COMMAND = INDEX + ["--only-new", "--no-videos"]
-FIRST_INDEX = INDEX + ["--quick"]  # quick skips videos and the words in photos; the redo reads the words
-REDO = INDEX + ["--no-videos"]
+DEFER = INDEX + ["--skipped", "defer"]
+COMMAND = DEFER + ["--only-new", "--no-videos"]
+FIRST_INDEX = DEFER + ["--quick"]  # quick skips videos and the words in photos; the redo reads the words
+REDO = DEFER + ["--no-videos"]
+RETRY = INDEX + ["--no-videos", "--skipped", "due"]
 VIDEO_BATCH = 12
 VIDEO = [sys.executable, "-m", "photosearch", "videos", "--background", "--limit", str(VIDEO_BATCH)]
 NO_ACCESS = re.compile(r"permission|not permitted|unable to open|authoriz", re.I)
@@ -35,8 +39,8 @@ STATE = DATA / "indexing.json"  # state, with serve's pid, for other processes (
 state: dict = dict(job=None, since=None, error=None)  # what's running now, and why the last run stopped, for the page
 
 # `serve` indexing the library by itself (watch.py). first: nothing indexed yet, so `index --quick`; new: photos
-# new in Photos; redo: quick first vectors redone at full quality; videos: read local videos. A failure is tried again.
-JOBS = ("first", "new", "redo", "videos")
+# new in Photos; redo: full-quality vectors; retry: skipped previews; videos: local sound and frames.
+JOBS = ("first", "new", "redo", "retry", "videos")
 INDEX_JOB = Machine("index job", "watch.check, watch.check_videos", "idle", {
     "idle": {j: j for j in JOBS},
     "failed": {j: j for j in JOBS},
@@ -89,9 +93,13 @@ def current():
     return {k: s.get(k) for k in state}
 
 
-def new_photos(con):
+_UNREAD = object()
+
+
+def new_photos(con, lib=_UNREAD):
     """How many photos and videos are in Photos but not in this index, leaving out ones `index` tried and skipped."""
-    lib = library_uuids()
+    if lib is _UNREAD:
+        lib = library_uuids()
     if lib is None:
         return 0
     return len(lib - known_photos(con))
@@ -110,13 +118,13 @@ def needs_reconciliation(con):
                        "(select 1 from meta where key='visibility_cleanup')").fetchone() is None
 
 
-def unfinished(con):
+def unfinished(con, lib=_UNREAD):
     """How many photos a first index that stopped part way has left (0 if none did): every photo indexed is quick, and
     no `index` has been through the whole library (meta "indexed"; an index from before that has redone some)."""
     if complete(con) or \
             con.execute("select 1 from photos where quick is null limit 1").fetchone():
         return 0
-    return new_photos(con)
+    return new_photos(con, lib)
 
 
 def job(con):
@@ -135,6 +143,8 @@ def job(con):
             return "new", len(lib - have), COMMAND
         if library_changed(con):
             return "new", 0, COMMAND
+        if due := due_skips(con):
+            return "retry", len(due), RETRY
     if n := con.execute("select count(*) from photos where quick").fetchone()[0]:
         return "redo", n, REDO
     return None
@@ -161,6 +171,7 @@ def check(con, log=print):
     log("nothing indexed yet: the first index starts now, quick, newest first…" if kind == "first" and n is None else
         f"carrying on with the first index: {n:,} to go, quick, newest first…" if kind == "first" else
         f"indexing {n:,} new from Photos…" if kind == "new" and n else
+        f"retrying {n:,} skipped previews…" if kind == "retry" else
         "reconciling the index with the library…" if kind == "new" else f"redoing {n:,} quick first photos at full quality…")
     f = DATA / "index.log"
     start = f.stat().st_size if f.exists() else 0
@@ -179,6 +190,7 @@ def check(con, log=print):
     if r.returncode == 0:
         log({"first": "the first index is done: every photo is in searches",
              "new": "indexed: they're in searches now" if n else "index reconciled with the library",
+             "retry": "finished retrying skipped previews",
              "redo": "redone: every photo is at full quality"}[kind])
     else:
         log(f"indexing stopped (exit {r.returncode}), tried again later; see {f}")
@@ -231,15 +243,35 @@ def stage(job, photos, error, left, indexed=False):
     return "first" if job == "first" else "partial" if left else "ready"
 
 
+def library_status(con):
+    """The current source check and the last completed reconciliation, independently of index progress."""
+    meta = dict(con.execute("select key, value from meta where key in ('library', 'library_scan', 'library_verified_at')"))
+    library, indexed_at = meta.get("library"), meta.get("library_verified_at")
+    check = checked_library(library, max_age=VERIFY_EVERY, indexed_at=indexed_at)
+    lib = check.snapshot[1]
+    if not library:
+        state = "unconfigured"
+    elif lib is None:
+        state = "unavailable"
+    elif check.stamp_key != meta.get("library_scan"):
+        state = "pending"
+    else:
+        state = "verified"
+    return dict(state=state, last_checked=max(filter(None, (check.last_checked, indexed_at)), default=None),
+                last_indexed=indexed_at), lib
+
+
 def progress(con):
     """For the page and agents: how far indexing has got. stage: see STAGE; job: see INDEX_JOB.
     library: how many photos and videos Photos has (None until it can be read); error: why the last run
     stopped, with hint "access" if it couldn't read Photos."""
-    one = lambda sql: con.execute(sql).fetchone()[0]
-    lib, now = library_uuids(), current()
-    err, photos = now["error"], one("select count(*) from photos")
-    return dict(stage=STAGE.check(stage(now["job"], photos, err, photos and unfinished(con), complete(con))),
-                job=now["job"], since=now["since"], photos=photos, quick=one("select count(*) from photos where quick"),
+    source, lib = library_status(con)
+    now = current()
+    photos, quick, generation = con.execute("select count(*), count(quick), coalesce((select cast(value as int) "
+                                            "from meta where key='index_generation'), 0) from photos").fetchone()
+    err = now["error"]
+    return dict(stage=STAGE.check(stage(now["job"], photos, err, photos and unfinished(con, lib), complete(con))),
+                job=now["job"], since=now["since"], photos=photos, quick=quick, generation=generation, source=source,
                 library=len(lib) if lib is not None else None, error=err, hint="access" if err and NO_ACCESS.search(err) else None,
                 video=video_progress(con, now))
 
