@@ -261,19 +261,32 @@ def indexed_ids(con, uuids):
     return {u for (u,) in con.execute(f"select uuid from photos where uuid in ({','.join('?' * len(uuids))})", list(uuids))}
 
 
+def thumbnail_stamp(path):
+    """Identify the exact on-disk thumbnail, including atomic replacement at the same name."""
+    try:
+        st = path.stat()
+        return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+    except OSError:
+        return None
+
+
 _ar = {}
+
 
 def aspect(uuid, thumbs):
     """Width / height of the thumbnail (it keeps the photo's shape), so the page can lay out rows before images load."""
     path = thumbs / f"{uuid}.jpg"
-    if path not in _ar:
+    stamp = thumbnail_stamp(path)
+    cached = _ar.get(path)
+    if cached is None or cached[0] != stamp:
         try:
             from PIL import Image
-            w, h = Image.open(path).size  # reads the header only
-            _ar[path] = round(w / h, 3)
-        except Exception:
+            with Image.open(path) as image:
+                w, h = image.size
+            cached = _ar[path] = (stamp, round(w / h, 3))
+        except OSError:
             return 1.0
-    return _ar[path]
+    return cached[1]
 
 
 def photo_info(con, uuids):

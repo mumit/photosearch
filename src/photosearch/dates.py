@@ -174,6 +174,12 @@ def next_group(con, skip=()):
     return dict(left=left, groups=total, group=dict(id=g["id"], album=g["album"], photos=[info[u] for u in g["uuids"]], **c))
 
 
+def dates_changed(con):
+    """Invalidate date-based duplicate groups in every process."""
+    con.execute("insert into meta values('date_revision', '1') "
+                "on conflict(key) do update set value=cast(value as int)+1")
+
+
 def set_date(con, uuids, year, month=None, day=None, how="me, in the date detective"):
     """Date these photos: the day given, else the 15th of the month, else July 1st (and say how sure). In file-name
     order a minute apart, so a story shows them in the order they were taken. Returns how many."""
@@ -192,6 +198,8 @@ def set_date(con, uuids, year, month=None, day=None, how="me, in the date detect
         when = (start + timedelta(minutes=i)).isoformat() + (tz[1] if tz else "")
         con.execute("insert or replace into redated values(?,?,?,?,?,?)", (u, when, photos_date or old, precision, how, at))
         con.execute("update photos set date=? where uuid=?", (when, u))
+    if have:
+        dates_changed(con)
     con.commit()
     return len(have)
 
@@ -203,6 +211,8 @@ def undo(con, uuids=None):
     for u, d in rows:
         con.execute("update photos set date=? where uuid=?", (d, u))
         con.execute("delete from redated where uuid=?", (u,))
+    if rows:
+        dates_changed(con)
     con.commit()
     return len(rows)
 

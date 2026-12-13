@@ -526,3 +526,23 @@ pixels. Over the 50 built-in searches (`photosearch eval run folder index=…`),
 folder and 67 from Photos; where the first photo differed (19 searches), Photos' was better in 4, the folder's in
 none, and they were about as good in 15. Within what a second judging would move. A book and a calendar print from
 the folder with no photo soft, since its files are full size.
+
+## Cold duplicate scans
+
+On an Apple M3 Pro with NumPy 2.5.4 and Accelerate, a new Python process ran `dupe_groups` against a prebuilt
+SQLite fixture. It used 768-dimensional float32 vectors drawn from a standard normal distribution (NumPy seed
+100), normalized to unit length, with photo dates one second apart and a stand-in text encoder. Both
+implementations found zero groups. Time includes loading the vectors and grouping. Peak RSS covers the Python
+process. These fixtures measure the vector scan without thumbnail decoding.
+
+| Photos | Previous time (`93c95c8`) | Tiled time | Previous peak RSS | Tiled peak RSS |
+|---:|---:|---:|---:|---:|
+| 17,000 | 1.22 s | 0.82 s | 546 MiB | 242 MiB |
+| 100,000 | 36.57 s | 18.49 s | 2,559 MiB | 1,096 MiB |
+
+The scan compares 2,048 × 2,048 tiles, visiting each pair of blocks once and using the upper triangle inside
+each diagonal block. The number of comparisons still grows quadratically with the library size. A float32 score
+tile takes at most 16 MiB. The scan reuses the vector matrix if its order
+already matches the photo dates. Cutoffs, the chronological burst window, and image checks use the same values
+as before. Synthetic regression cases compare the pairs against a dense upper triangle and cover date edits,
+thumbnail replacements, missing thumbnails, and existing duplicate choices.

@@ -19,6 +19,9 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- Tidy up refreshes duplicate groups when a date or a thumbnail changes. The cold scan uses about half the time
+  and memory at 100,000 synthetic photos (FINDINGS.md, Cold duplicate scans).
+
 - Folder libraries use whole-file hashes to distinguish files with matching prefixes and suffixes. Copies and
   moves keep their ID, and old IDs are kept when their original file can be identified.
 

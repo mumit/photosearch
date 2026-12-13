@@ -106,3 +106,73 @@ def test_pages(con):
 def test_a_missing_thumbnail_isnt_a_crash(lib, con):
     (config.THUMBS / f"{lib['receiptcopy1']}.jpg").unlink()
     assert not any({"receiptcopy0", "receiptcopy1"} <= g for g in groups(lib, con))
+
+
+def test_redating_updates_cached_groups_without_reloading_vectors(lib, con):
+    from contextlib import closing
+
+    from photosearch import dates, store
+
+    before = store.vectors(con)[1]
+    assert {"chain0", "chain1"} in groups(lib, con)
+    with closing(store.db()) as author:
+        dates.set_date(author, [lib["chain0"]], 1990)
+        assert store.vectors(con)[1] is before
+        assert {"chain1", "chain2"} in groups(lib, con)
+        assert not any("chain0" in g for g in groups(lib, con))
+        dates.undo(author, [lib["chain0"]])
+    assert {"chain0", "chain1"} in groups(lib, con)
+
+
+@pytest.mark.parametrize("pair", [("receiptcopy0", "receiptcopy1"), ("copy0", "copy1")])
+def test_replacing_a_thumbnail_invalidates_cached_duplicate_groups(lib, con, pair):
+    from PIL import Image
+
+    names = set(pair)
+    assert names in groups(lib, con)
+    thumb = config.THUMBS / f"{lib[pair[1]]}.jpg"
+    original = thumb.read_bytes()
+    replacement = thumb.with_suffix(".part.jpg")
+    Image.new("RGB", (400, 300), "black").save(replacement)
+    replacement.replace(thumb)
+    assert names not in groups(lib, con)
+    replacement.write_bytes(original)
+    replacement.replace(thumb)
+    assert names in groups(lib, con)
+
+
+def test_missing_thumbnails_never_confirm_a_duplicate(lib, con):
+    assert {"copy0", "copy1"} in groups(lib, con)
+    for name in ("copy0", "copy1"):
+        (config.THUMBS / f"{lib[name]}.jpg").unlink()
+    assert {"copy0", "copy1"} not in groups(lib, con)
+
+
+def test_sharpness_reloads_a_thumbnail_after_replacement(lib, con):
+    import json
+
+    from PIL import Image
+
+    from photosearch.shared import write_json
+
+    u = lib["burst0"]
+    f = config.DATA / "sharpness.json"
+    write_json(f, {u: 1e12})  # old cache had no way to tell which thumbnail supplied this number
+    old = dupes.sharpness([u], config.DATA)[u]
+    assert 0 < old < 1e12
+    thumb = config.THUMBS / f"{u}.jpg"
+    Image.new("RGB", (400, 300), "black").save(thumb)
+    assert dupes.sharpness([u], config.DATA)[u] == 0.0
+    assert json.loads(f.read_text())[u][1] == 0.0
+    burst = next(g for g in dupes.dupes(con)["groups"] if u in {p["uuid"] for p in g["photos"]})
+    assert burst["keep"] != u
+
+
+def test_tiled_copy_pairs_match_dense_upper_triangle(monkeypatch):
+    import numpy as np
+
+    monkeypatch.setattr(dupes, "COPY_BLOCK", 2)
+    V = np.array([[1, 0], [1, 0], [0, 1], [1, 0], [0, 1], [-1, 0], [1, 0]], np.float32)
+    dense = set(zip(*np.nonzero(np.triu(V @ V.T >= dupes.COPY_SIM, k=1))))
+    tiled = list(dupes.copy_pairs(V))
+    assert set(tiled) == dense and len(tiled) == len(dense)
