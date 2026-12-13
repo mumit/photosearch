@@ -441,7 +441,7 @@ A **trip** is a run of days when most photos were taken 75+ km from home (home i
 you take photos on the most days). Trips are named from Photos' place data (*Lisbon*, *Minneapolis & Saint Paul*) and
 need 20+ photos. `uv run photosearch trips` lists them.
 
-Every trip and year gets an automatic story the first time you play it: highlights by day for a trip, by month for a
+Every trip and year gets a fresh automatic preview when you play it before editing: highlights by day for a trip, by month for a
 year, captioned with who's in them. For a nicer one, ask an AI agent (with the MCP server set up) *"make a story of our
 Lisbon trip"* or *"make a year in review for 2025"*. It looks through the highlights and searches for anything
 missing (food, streets), keeps the best ~24 (skipping repeats, blurry shots and too many selfies), and writes
@@ -457,8 +457,13 @@ photo to its last, and **+ Add photos** in the editor searches the whole library
 **✎** on a story's card opens the editor: drag photos to reorder them or move them between chapters (on a phone or
 iPad, press and hold a photo first), ↻ swap one
 for a look-alike from the same days, ✕ remove, **+ Add photos** (that story's highlights, or search within its days),
-and edit the title, chapter titles and captions. Changes save as you go, with undo (⌘Z). The page's save endpoint is
-the only one that writes, and it only accepts JSON from the page itself.
+and edit the title, chapter titles and captions. Changes save as you go, with undo (⌘Z). Hidden or unavailable
+photos keep their places and captions in the saved story and reappear when indexed again.
+
+If another tab or an agent saves first, the editor keeps your unsaved changes in this browser. Reopen the story in
+the same browser and choose **Review draft**, then **Save recovered edits**. If both versions changed the same text
+or their chapter and photo order conflicts, **Download** keeps the draft so you can reapply the edits yourself.
+Drafts survive a reload or server restart at the same address and are scoped to the index and story.
 
 ```bash
 uv run photosearch review trip-2024-05-02 --export lisbon.html   # or a year: review 2025

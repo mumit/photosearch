@@ -228,15 +228,25 @@
 
   <section id="edit"><div class="pad" id="ed">
     <div class="edtop">
-      <a href="#stories">← Stories</a><span class="status" id="edstatus"></span><span class="sp"></span>
+      <a href="#stories">← Stories</a><span class="status" id="edstatus" role="status"></span><span class="sp"></span>
       <button class="ghost" id="edundo" disabled title="undo (⌘Z)">↶ Undo</button>
       <a class="btn" id="edplay" target="_blank">▶ Play</a>
     </div>
-    <input id="edtitle" data-f="title" placeholder="Title">
-    <input id="edintro" data-f="intro" placeholder="A line under the title">
-    <div id="edchapters"></div>
-    <button class="ghost" id="edaddch">+ Chapter</button>
-    <input id="edoutro" data-f="outro" placeholder="Last words, on the ending card" style="margin-top:16px">
+    <div id="eddrafts" hidden>
+      <label>Unsaved draft <select id="eddraftlist"></select></label>
+      <button class="ghost" id="edrecover">Review draft</button>
+      <button class="ghost" id="eddraftdownload">Download</button>
+      <button class="ghost" id="eddraftdiscard">Discard</button>
+    </div>
+    <button class="ghost" id="edretry" hidden>Retry save</button>
+    <button class="ghost" id="edrecoversave" hidden>Save recovered edits</button>
+    <fieldset id="edform" disabled>
+      <input id="edtitle" data-f="title" placeholder="Title">
+      <input id="edintro" data-f="intro" placeholder="A line under the title">
+      <div id="edchapters"></div>
+      <button class="ghost" id="edaddch">+ Chapter</button>
+      <input id="edoutro" data-f="outro" placeholder="Last words, on the ending card" style="margin-top:16px">
+    </fieldset>
     <p class="status">Changes save as you go. Drag photos to reorder them or move them between chapters (or use ← →).
       ↻ swaps a photo for a similar one from the same days. On a touch screen, press and hold a photo to drag it.</p>
   </div>

@@ -191,27 +191,14 @@ def save_story(story: str, title: str, intro: str, chapters: list[Chapter], outr
     place), and give each photo a one-line caption. Captions should describe what's in the photo, using only names
     from the photo's tagged people; don't invent events or feelings. Replaces an earlier automatic or agent's story;
     one the user made or edited only with replace=True, after asking them."""
-    uuids = [p["uuid"] for c in chapters for p in c.get("photos", [])]
-    own = story.startswith(stories.OWN)
-    if own and not stories.STORY_ID.fullmatch(story):
+    if story.startswith(stories.OWN) and not stories.STORY_ID.fullmatch(story):
         raise ValueError(f"a story of any photos needs an id like story-grandma-at-80, not {story!r}")
-    fields = None if own else stories.story_span(con, story)[2]
-    old = stories.saved_review(story)
-    was = stories.author(old)
-    if not replace and "agent saves" not in stories.AUTHOR.moves[was]:  # the user's own, or one they've edited
-        raise ValueError(f"the user {'made' if old.get('made_by') == 'you' else 'edited'} the story {story!r} "
-                         f"(\"{old.get('title')}\"); ask them before replacing it, then call again with replace=true")
-    known = store.photo_info(con, uuids)
-    bad = [u for u in uuids if u not in known]
-    if bad:
-        raise ValueError(f"not in the index: {bad}")
-    if own:
-        fields = stories.own_fields(con, story, uuids)
-    stories.AUTHOR.next(was, "agent replaces" if replace else "agent saves")
-    stories.save_review(dict(fields, title=title, intro=intro, outro=outro, made_by="agent", agent=agent(ctx), chapters=chapters))
+    review = dict(title=title, intro=intro, outro=outro, made_by="agent", agent=agent(ctx), chapters=chapters)
+    version = stories.save_agent_review(con, story, review, replace=replace)
+    uuids = stories.story_uuids(version)
     # full-size copies from iCloud for photos whose local preview is tiny (~1 s each), so the slideshow is sharp
-    photos_app.fetch_in_subprocess(con, [p["uuid"] for c in chapters for p in c.get("photos", [])], wait=False)
-    n = sum(len(c.get("photos", [])) for c in chapters)
+    photos_app.fetch_in_subprocess(con, uuids, wait=False)
+    n = len(uuids)
     return (f"saved {n} photos in {len(chapters)} chapters. Slideshow: http://localhost:8765/review/{story} "
             f"(needs `photosearch serve`; also listed under Stories). One-file copy to share: "
             f"`uv run photosearch review {story} --export {story}.html`")

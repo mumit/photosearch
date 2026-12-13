@@ -3,16 +3,18 @@ of any photos from any days ("story-grandma-at-80") is made by an agent or by yo
 import json, re, unicodedata
 from collections import Counter
 from datetime import date, datetime, timedelta
+from hashlib import sha256
+from uuid import uuid4
 
 import numpy as np
 
 from .config import DATA, WEB
 from .states import Machine
-from .store import DATED, indexed_ids, photo_info, vectors
+from .store import DATED, index_library, indexed_ids, photo_info, vectors
 from .images import photo_jpeg
 from .search import MIN_INTEREST, interest, search, similar
 from .places import AWAY_KM, find_trip, homes, km, short_place, trips
-from .shared import write_json
+from .shared import held, write_json
 
 REVIEWS = DATA / "reviews"
 MONTHS = "January February March April May June July August September October November December".split()
@@ -169,27 +171,99 @@ def auto_review(con, rid, n=30):
     return dict(fields, title=title, intro=intro, made_by="auto", chapters=chapters)
 
 
-def save_review(review):
-    write_json(REVIEWS / f"{review['id']}.json", review, indent=1, ensure_ascii=False)
+class RevisionConflict(ValueError):
+    """A story changed while an editor was open."""
+
+
+def review_path(rid):
+    if not STORY_ID.fullmatch(rid):
+        raise LookupError(f"not a story id: {rid!r}")
+    return REVIEWS / f"{rid}.json"
+
+
+def _read_review(rid):
+    try:
+        return json.loads(review_path(rid).read_text())
+    except FileNotFoundError:
+        return None
+
+
+def _digest(value):
+    return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _draft_identity(review):
+    if "draft_id" in review:
+        return review["draft_id"]
+    if review.get("made_by") == "auto":
+        return "automatic"
+    return _identified(review)["revision"]
+
+
+def _draft_scope(con, rid, review):
+    return _digest([str(REVIEWS.parent.resolve()), index_library(con), rid, _draft_identity(review)])
+
+
+def _identified(review):
+    """Old files and repeatable generated previews get IDs without a migration write on read."""
+    revision = review.get("revision")
+    if not revision:
+        # A share can add a collection ID to a legacy file without editing the story.
+        content = {k: v for k, v in review.items() if k != "collection_id"}
+        revision = _digest(content)
+    def key(ci, pi="chapter"):
+        return sha256(f"{revision}:{ci}:{pi}".encode()).hexdigest()[:32]
+    chapters = [dict(c, id=c.get("id") or key(ci),
+                     photos=[dict(p, id=p.get("id") or key(ci, pi)) for pi, p in enumerate(c.get("photos", []))])
+                for ci, c in enumerate(review["chapters"])]
+    return dict(review, revision=revision, chapters=chapters)
+
+
+def _write_review(review, old, *, replace=False):
+    """Write a new revision while the writer holds this story's lock."""
+    rid = review["id"]
+    collection_id = None if replace else (old or {}).get("collection_id")
+    if review.get("made_by") == "auto":
+        # An explicitly reset preview starts a new editing lifetime.
+        preview = dict(review, draft_id=uuid4().hex)
+        write_json(review_path(rid), preview, indent=1, ensure_ascii=False)
+        return preview
+    same_story = not replace and (old or not rid.startswith(OWN))
+    previous_identity = dict(old, id=rid, kind=old.get("kind", "year")) if old else {"made_by": "auto"}
+    draft_id = _draft_identity(previous_identity) if same_story else uuid4().hex
+    version = _identified(dict(review, revision=uuid4().hex, collection_id=collection_id or uuid4().hex, draft_id=draft_id))
+    write_json(review_path(rid), version, indent=1, ensure_ascii=False)
+    return version
+
+
+def save_review(review, *, replace=False):
+    rid = review["id"]
+    path = review_path(rid)
+    with held(rid, directory=path.parent):
+        return _write_review(review, _read_review(rid), replace=replace)
 
 
 def saved_review(rid):
-    """The review saved for a story, or None. Automatic ones don't count: they're made afresh each time, so they follow
-    the library (new photos, deleted ones, places Photos has named since). Yours and agents' are kept as made."""
-    f = REVIEWS / f"{rid}.json"
-    r = json.loads(f.read_text()) if f.exists() else None
-    return r if r and r.get("made_by") != "auto" else None
+    """The review you or an agent saved. Automatic previews follow the library as it changes."""
+    review = _read_review(rid)
+    return review if review and review.get("made_by") != "auto" else None
+
+
+def _with_reset_identity(preview, previous):
+    if previous and "draft_id" in previous:
+        preview = dict(preview, draft_id=previous["draft_id"])
+    return preview
 
 
 def load_review(con, rid, make=False):
-    r = saved_review(rid)
-    if r:
-        return dict(r, id=rid, kind=r.get("kind", "year"))  # year reviews saved before trips existed
-    if not make and not (REVIEWS / f"{rid}.json").exists():
-        raise LookupError(f"no review for {rid}")
-    r = auto_review(con, rid)
-    save_review(r)
-    return r
+    r = _read_review(rid)
+    if not r or r.get("made_by") == "auto":
+        if not make and not r:
+            raise LookupError(f"no review for {rid}")
+        generated = auto_review(con, rid)
+        latest = _read_review(rid)
+        r = latest if latest and latest.get("made_by") != "auto" else _with_reset_identity(generated, latest)
+    return dict(r, id=rid, kind=r.get("kind", "year"))  # year reviews saved before trips existed
 
 
 def stories(con):
@@ -223,14 +297,19 @@ def story_photos(con, uuids):
         return {}
     info = photo_info(con, uuids)
     for u, t in con.execute(f"select uuid, date from photos where uuid in ({','.join('?' * len(uuids))})", list(uuids)):
-        info[u]["taken"] = t
+        if u in info:
+            info[u]["taken"] = t
     return info
 
 
 def story_for_editor(con, rid):
     r = load_review(con, rid, make=True)
-    info = story_photos(con, [p["uuid"] for c in r["chapters"] for p in c["photos"]])
-    return dict(r, chapters=[dict(c, photos=[dict(info[p["uuid"]], caption=p.get("caption", ""))
+    r = _identified(r)
+    info = story_photos(con, story_uuids(r))
+    scope = _draft_scope(con, rid, r)
+    r.pop("collection_id", None)
+    r.pop("draft_id", None)
+    return dict(r, draft_scope=scope, chapters=[dict(c, photos=[dict(info[p["uuid"]], id=p["id"], caption=p.get("caption", ""))
                                              for p in c["photos"] if p["uuid"] in info]) for c in r["chapters"]])
 
 
@@ -261,28 +340,121 @@ def author(review):
     return AUTHOR.check(("edited" if r.get("edited") else "agent") if by in AGENT else by)
 
 
+def _keep_positions(old, edited, keep):
+    """Place retained entries in their previous slots while ordering the rest as the editor asked."""
+    out = list(edited)
+    for i, entry in enumerate(old):
+        if entry["id"] in keep:
+            out.insert(i, entry)
+    return out
+
+
+def _editor_chapters(con, old, body):
+    def text(value, length):
+        return str(value or "").strip()[:length]
+
+    def entry_id(entry):
+        value = entry.get("id")
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+            raise ValueError("invalid story entry ID")
+        return value
+
+    chapters = {}
+    items = {}
+    for c in body["chapters"]:
+        cid = entry_id(c)
+        if cid in chapters:
+            raise ValueError("the same chapter appears twice")
+        photos = []
+        for p in c.get("photos", []):
+            pid = entry_id(p)
+            if pid in items:
+                raise ValueError("the same story photo appears twice")
+            item = dict(id=pid, uuid=text(p.get("uuid"), 64), caption=text(p.get("caption"), 300))
+            items[pid] = item
+            photos.append(item)
+        chapters[cid] = dict(id=cid, title=text(c.get("title"), 120) or "Untitled", text=text(c.get("text"), 500), photos=photos)
+
+    old_items = {p["id"]: p for c in old["chapters"] for p in c["photos"]}
+    present = indexed_ids(con, {p["uuid"] for p in [*old_items.values(), *items.values()]})
+    if any(p["uuid"] not in present and i not in old_items for i, p in items.items()):
+        raise ValueError("a photo you added is no longer in the index")
+    if any(i in old_items and old_items[i]["uuid"] != p["uuid"] for i, p in items.items()):
+        raise ValueError("use a new story entry ID when swapping a photo")
+
+    # Absence from a partial view does not authorize deletion. Entries missing from the index
+    # keep their original content and position, including when their chapter was dropped.
+    removed = set(body.get("removed_photos", []))
+    protected = {i for i, p in old_items.items()
+                 if p["uuid"] not in present or (i not in items and i not in removed)}
+    gone_chapters = set(body.get("removed_chapters", []))
+    retained = {}
+    for old_chapter in old["chapters"]:
+        cid = old_chapter["id"]
+        if cid not in chapters:
+            remaining = [p for p in old_chapter["photos"] if p["id"] in protected]
+            if remaining or cid not in gone_chapters:
+                retained[cid] = dict(old_chapter, photos=remaining)
+
+    old_chapters = {c["id"]: c for c in old["chapters"]}
+    for cid, c in chapters.items():
+        c["photos"] = _keep_positions(old_chapters.get(cid, {}).get("photos", []),
+                                      (p for p in c["photos"] if p["id"] not in protected), protected)
+    places = [retained.get(c["id"], c) for c in old["chapters"]]
+    return _keep_positions(places, chapters.values(), retained), present
+
+
 def edit_review(con, body):
-    """Save a story edited in the web page. Its author becomes "you" if it was automatic; an agent's stays the agent's,
-    marked edited."""
+    """Apply an editor's ordered entries and explicit removals to the full story at its base revision."""
     rid = str(body.get("id", ""))
-    _, _, fields = story_span(con, rid)
-    old = load_review(con, rid, make=True)
-    text = lambda v, n: str(v or "").strip()[:n]
-    chapters = [dict(title=text(c.get("title"), 120) or "Untitled", text=text(c.get("text"), 500),
-                     photos=[dict(uuid=text(x.get("uuid"), 64), caption=text(x.get("caption"), 300)) for x in c.get("photos", [])])
-                for c in body.get("chapters", [])]
-    uuids = [x["uuid"] for c in chapters for x in c["photos"]]
-    bad = set(uuids) - photo_info(con, uuids).keys() if uuids else set()
-    if bad:
-        raise ValueError(f"not in the index: {sorted(bad)}")
-    if fields["kind"] == "own" and uuids:  # its days follow its photos
-        fields = own_fields(con, rid, uuids)
-    by = AUTHOR.next(author(old), "edit")
-    made_by = "you" if by == "you" else old["made_by"]
-    save_review(dict(fields, title=text(body.get("title"), 120) or old["title"], intro=text(body.get("intro"), 300),
-                     outro=text(body.get("outro"), 300), made_by=made_by, **({"agent": old.get("agent"), "edited": True} if by == "edited" else {}),
-                     chapters=chapters))
-    return dict(photos=len(uuids), chapters=len(chapters), made_by=made_by)
+    path = review_path(rid)
+    if not isinstance(body.get("chapters"), list):
+        raise ValueError("provide the story chapters")
+    if not isinstance(body.get("revision"), str):
+        raise ValueError("reopen the story editor to get its current revision")
+    # Generating a fresh preview may be slow. The authored document is checked again under the writer lock.
+    preview = None if saved_review(rid) else auto_review(con, rid)
+    with held(rid, directory=path.parent):
+        previous = _read_review(rid)
+        authored = previous and previous.get("made_by") != "auto"
+        raw = previous if authored else preview and _with_reset_identity(preview, previous)
+        if not raw:
+            raise RevisionConflict("This story changed since you opened it.")
+        old = _identified(dict(raw, id=rid, kind=raw.get("kind", "year")))
+        if old["revision"] != body["revision"] or _draft_scope(con, rid, old) != body.get("draft_scope"):
+            raise RevisionConflict("This story changed since you opened it.")
+
+        chapters, present = _editor_chapters(con, old, body)
+        uuids = [p["uuid"] for c in chapters for p in c["photos"] if p["uuid"] in present]
+        fields = {k: old[k] for k in ("start", "end", "year") if k in old}
+        fields.update(id=rid, kind=old.get("kind", "year"))
+        if fields["kind"] == "own" and uuids and sum(len(c["photos"]) for c in chapters) == len(uuids):
+            fields = own_fields(con, rid, uuids)
+        def text(key, length):
+            return str(body.get(key) or "").strip()[:length]
+        by = AUTHOR.next(author(previous if authored else None), "edit")
+        made_by = "you" if by == "you" else old["made_by"]
+        attribution = dict(agent=old.get("agent"), edited=True) if by == "edited" else {}
+        version = _write_review(dict(fields, title=text("title", 120) or old["title"], intro=text("intro", 300),
+                                     outro=text("outro", 300), made_by=made_by, chapters=chapters, **attribution), previous)
+        return dict(photos=len(uuids), chapters=len(chapters), made_by=made_by, revision=version["revision"]), uuids
+
+
+def save_agent_review(con, rid, review, replace=False):
+    """Check the author's state and write the agent's story under the same lock."""
+    path = review_path(rid)
+    uuids = story_uuids(review)
+    if set(uuids) - indexed_ids(con, uuids):
+        raise ValueError("a story photo is no longer in the index")
+    with held(rid, directory=path.parent):
+        old = _read_review(rid)
+        was = author(old)
+        if not replace and "agent saves" not in AUTHOR.moves[was]:
+            raise ValueError(f"the user {'made' if was == 'you' else 'edited'} the story {rid!r} "
+                             f'("{old.get("title")}"); ask them before replacing it, then call again with replace=true')
+        fields = own_fields(con, rid, uuids) if rid.startswith(OWN) else story_span(con, rid)[2]
+        AUTHOR.next(was, "agent replaces" if replace else "agent saves")
+        return _write_review(dict(review, **fields), old, replace=replace)
 
 
 def slug(text):
@@ -300,11 +472,12 @@ def export_name(review):
 def render_review(con, review, embed=False):
     """The slideshow page for a review. embed=True inlines every photo, making one file you can send to family."""
     import base64
-    info = photo_info(con, [p["uuid"] for c in review["chapters"] for p in c["photos"]])
+    info = photo_info(con, [p["uuid"] for c in review["chapters"] for p in c.get("photos", [])])
     def src(u):
         # 1600 px: sharp on a laptop or TV, and a 27-photo story is ~13 MB, under email attachment limits
         return "data:image/jpeg;base64," + base64.b64encode(photo_jpeg(con, u, 1600, 80)).decode() if embed else f"/photo/{u}.jpg"
-    data = dict(review, kicker=kicker(review),
+    public = {k: v for k, v in review.items() if k not in ("revision", "collection_id", "draft_id")}
+    data = dict(public, kicker=kicker(review),
                 chapters=[dict(title=c["title"], text=c.get("text", ""),
                                photos=[dict(src=src(p["uuid"]), caption=p.get("caption", ""),
                                             date=info[p["uuid"]]["date"], place=short_place(info[p["uuid"]]["place"]))
@@ -315,4 +488,4 @@ def render_review(con, review, embed=False):
 
 
 def story_uuids(review):
-    return [p["uuid"] for c in review["chapters"] for p in c["photos"]]
+    return [p["uuid"] for c in review["chapters"] for p in c.get("photos", [])]

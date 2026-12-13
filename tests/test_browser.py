@@ -264,3 +264,77 @@ def test_family_phone_tour(lib):
         assert not problems, "\n".join(problems)
     finally:
         s.close()
+
+
+def test_story_editor_serializes_saves_and_recovers_a_conflict(lib):
+    rid = "story-editor-test"
+    stories.save_review(dict(id=rid, kind="own", start="2018-07-10", end="2018-07-10",
+                             title="A family weekend", made_by="you",
+                             chapters=[dict(title="The first day", photos=[dict(uuid=lib["beach0"], caption="At the beach")])]))
+    s = Server()
+    try:
+        steps = [
+            ("open", "", 2),
+            ("earlier edit", """
+              window.storyWrites = [];
+              window.originalFetch = fetch.bind(window);
+              window.typeIn = (selector, value) => {
+                const field = document.querySelector(selector);
+                field.value = value; field.dispatchEvent(new Event('input', {bubbles:true}));
+              };
+              window.fetch = (path, options) => {
+                if (path !== '/api/story' || options?.method !== 'POST') return originalFetch(path, options);
+                const body = JSON.parse(options.body);
+                storyWrites.push(body);
+                if (body.title === 'Earlier') return new Promise(resolve => {
+                  window.releaseStory = () => resolve(originalFetch(path, options));
+                });
+                return originalFetch(path, options);
+              };
+              typeIn('#edtitle', 'Earlier');
+            """, 1),
+            ("newer edit while saving", "typeIn('#edtitle', 'Latest')", 1),
+            ("release earlier save", """
+              if (storyWrites.map(x => x.title).join() !== 'Earlier') throw new Error('saves overlapped');
+              if (document.getElementById('edstatus').textContent === 'saved ✓') throw new Error('premature acknowledgement');
+              releaseStory();
+            """, 1),
+            ("concurrent edit", """
+              if (storyWrites.map(x => x.title).join() !== 'Earlier,Latest') throw new Error('latest edit was dropped');
+              if (storyWrites[0].revision === storyWrites[1].revision) throw new Error('wrong base revision');
+              if (document.getElementById('edstatus').textContent !== 'saved ✓') throw new Error('save was not acknowledged');
+              (async () => {
+                const current = (await api('/api/story', {id:E.story.id})).results;
+                const answer = await originalFetch('/api/story', {method:'POST', headers:{'content-type':'application/json'},
+                  body:JSON.stringify({...current, title:'Another editor’s title'})});
+                if (!answer.ok) throw new Error('other editor could not save');
+                typeIn('#edchapters textarea', 'My new caption');
+              })();
+            """, 2),
+            ("conflict and reload", """
+              if (document.getElementById('eddrafts').hidden) throw new Error('conflict draft is missing');
+              if (!document.getElementById('edstatus').textContent.includes('changed')) throw new Error('conflict not shown');
+              location.reload();
+            """, 2),
+            ("review recovered draft", """
+              if (document.getElementById('eddrafts').hidden) throw new Error('reload lost the draft');
+              document.getElementById('edrecover').click();
+            """, 1),
+            ("save recovered draft", """
+              if (document.getElementById('edtitle').value !== 'Another editor’s title'
+                  || document.querySelector('#edchapters textarea').value !== 'My new caption') throw new Error('recovery lost an edit');
+              if (document.getElementById('edrecoversave').hidden) throw new Error('missing recovery confirmation');
+              document.getElementById('edrecoversave').click();
+            """, 1),
+            ("check recovery", """
+              if (document.getElementById('edstatus').textContent !== 'saved ✓'
+                  || !document.getElementById('eddrafts').hidden) throw new Error('recovery was not saved');
+            """, 0),
+        ]
+        problems = tour(f"http://localhost:{s.port}/#edit/{rid}", 390, 844, True, steps=steps)
+        assert not problems, "\n".join(problems)
+        saved = s.json(f"/api/story?id={rid}")
+        assert saved["title"] == "Another editor’s title"
+        assert saved["chapters"][0]["photos"][0]["caption"] == "My new caption"
+    finally:
+        s.close()
