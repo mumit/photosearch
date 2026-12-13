@@ -57,6 +57,7 @@ def test_a_first_index_that_stopped_part_way_carries_on_quick(lib, con, monkeypa
     con.execute("update photos set quick=1"); con.execute("delete from meta where key='indexed'"); con.commit()
     monkeypatch.setattr(watch, "library_uuids", lambda: set(have) | {"NEW-1", "NEW-2"})
     assert watch.job(con) == ("first", 2, watch.FIRST_INDEX)
+    monkeypatch.setattr(watch, "library_status", lambda con: ({"state": "pending"}, watch.library_uuids()))
     assert watch.progress(con)["stage"] == "partial"
     con.execute("insert into meta values('indexed', '2026-12-01T10:00:00')"); con.commit()  # it went through once
     assert watch.job(con) == ("new", 2, watch.COMMAND)  # so these are just new

@@ -236,7 +236,9 @@ say, or `serve` was stopped) is carried on, still quick, the next time `serve` r
 
 While it runs, it checks for additions and removals a minute after it starts, then every 15 minutes. An older
 index gets its first visibility check at startup. If a scan cannot finish, the last successful index stays available
-and the next check tries again. For an older index whose source cannot be determined, run
+and the next check tries again. The page and `library_overview` report when the source was last checked.
+Open Home, search, and story lists refresh as the index changes, including while you type. For an older index
+whose source cannot be determined, run
 `photosearch index --library PATH` with its original library. The details go to `data/index.log`. Once the index is
 current, photos from a `--quick` index are redone at full quality. Local videos' sound and frames are read in
 the background as well, with logs in `data/videos.log`. `serve --no-index` turns off both kinds of indexing.
@@ -353,6 +355,11 @@ guesses lock a device out for a minute, then longer each time.
 In Safari, **Share → Add to Home Screen** keeps it as an app with its own icon, full screen. With full-library access,
 a spare iPad makes a good photo frame: open 🖼 Photo frame and pick what it shows. *Open in Photos* only appears on the
 Mac, since it opens Photos there.
+
+Add `--pause-lan-when-stale` to pause guest access if the library is unavailable, has changed since indexing, or has
+yet to be verified. The Mac can keep searching the current index. Restore access to the source and let indexing
+finish, or run `photosearch index`, to resume guest access. The Phone panel shows the policy in use. By default,
+guests can continue browsing items in the current index within their sharing scope.
 
 **Family picks.** Anyone can tap **♡ Love** on a photo in the big view. The first time, a device asks who's picking
 (a name already used, or a new one) and remembers it. Loved photos show on Home under *Family picks*, most loved first,

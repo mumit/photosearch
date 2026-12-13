@@ -99,7 +99,9 @@ $("f").onsubmit = e => {
 
 // suggestions: people, places, trips and years from the library, plus the other modes for the same words
 const loadOverview = once(async () => {
+  const generation = IX.generation;
   const [o, s] = await Promise.all([api("/api/overview"), loadStories()]);
+  if (generation !== IX.generation) return;
   Object.assign(OV, o.results, { stories: s });
   $("people").innerHTML = OV.people.map(([p]) => `<option value="${esc(p)}">`).join("");
   $("places").innerHTML = OV.places.map(([p]) => `<option value="${esc(p)}">`).join("");
@@ -148,31 +150,40 @@ $("q").addEventListener("keydown", e => {
 $("sugg").onclick = e => { const a = e.target.closest("a[data-k]"); if (a) { closeSugg(); $("sugg")._rows[a.dataset.k].act(); } };
 
 /* ---------- search results ---------- */
-const R = { key: null, results: [], sort: store.get("sort", "best"), k: 48 };
-views.search = async arg => {
+const R = { key: null, results: [], sort: store.get("sort", "best"), k: 48, request: 0, loading: false };
+leave.search = () => { if (R.loading) { R.request++; R.key = null; R.loading = false; } };
+views.search = async (arg, {refresh = false} = {}) => {
   const [qs, ps] = arg.split("?"), q = decodeURIComponent(qs || ""), p = new URLSearchParams(ps || "");
   for (const k of FIELDS) F[k] = p.get(k) || "";
   AUTO = new Set((p.get("auto") || "").split(",").filter(k => F[k]));
-  $("q").value = q;
-  renderChips();
-  const like = p.get("like"), key = JSON.stringify([arg, $("smartlocal").checked, $("smart").checked]);
+  if (!refresh) { $("q").value = q; renderChips(); }
+  const like = p.get("like"), key = JSON.stringify([arg, $("smartlocal").checked, $("smart").checked, IX.generation]);
   if (key === R.key) return showResults();
-  R.key = key; R.q = q; R.like = like; R.k = 48;
+  const request = ++R.request;
+  const current = () => tab === "search" && R.request === request;
+  R.key = key; R.q = q; R.like = like; R.loading = true;
+  if (!refresh) R.k = 48;
   const params = R.params = { ...(like ? { like } : { q }), ...Object.fromEntries(FIELDS.filter(k => F[k]).map(k => [k, F[k]])) };
-  $("rtitle").innerHTML = title(); $("status").textContent = "searching…"; $("racts").innerHTML = ""; $("grid").innerHTML = ""; $("more").innerHTML = "";
+  if (!refresh) {
+    $("rtitle").innerHTML = title(); $("status").textContent = "searching…";
+    $("racts").innerHTML = ""; $("grid").innerHTML = ""; $("more").innerHTML = "";
+    $("grid")._render = () => ""; $("grid")._list = [];
+  }
   $("grid").setAttribute("aria-busy", "true");  // until these results, or an error, are on show
   try {
-    const r = await api("/api/search", { ...params, ...smartResultOptions(q, like) });
-    if (R.key !== key) return;
+    const r = await api("/api/search", { ...params, ...(R.k === 48 ? {} : { k: R.k }), ...smartResultOptions(q, like) });
+    if (!current()) return;
     R.results = r.results; R.meta = r;
-  } catch (e) { if (R.key === key) { R.key = null; $("status").textContent = e.message; $("grid").removeAttribute("aria-busy"); } return; }  // null: asking again tries again
-  showResults(); scrollTo(0, 0); $("grid").removeAttribute("aria-busy");
+  } catch (e) { if (current()) { R.key = null; $("status").textContent = e.message; } return; }
+  finally { if (current()) { R.loading = false; $("grid").removeAttribute("aria-busy"); } }
+  showResults(); if (!refresh) scrollTo(0, 0);
 };
 async function moreResults() {
   const key = R.key; R.k += 48;
+  const current = () => tab === "search" && R.key === key;
   $("more").innerHTML = `<span class="status">finding more…</span>`;
-  try { const r = await api("/api/search", { ...R.params, k: R.k, ...smartResultOptions(R.q, R.like) }); if (R.key !== key) return; R.results = r.results; R.meta = r; }
-  catch (e) { $("more").innerHTML = `<span class="status">${esc(e.message)}</span>`; return; }
+  try { const r = await api("/api/search", { ...R.params, k: R.k, ...smartResultOptions(R.q, R.like) }); if (!current()) return; R.results = r.results; R.meta = r; }
+  catch (e) { if (current()) $("more").innerHTML = `<span class="status">${esc(e.message)}</span>`; return; }
   showResults();
 }
 function title() {
@@ -199,7 +210,11 @@ function showResults() {
   if ($("morebtn")) $("morebtn").onclick = moreResults;
   $("racts").querySelector(".seg").onclick = e => { const s = e.target.dataset.s; if (s) { R.sort = s; store.set("sort", s); showResults(); } };
   const el = $("grid");
-  if (!r.results.length) { el.innerHTML = `<p class="status">${/["“”]/.test(R.q || "") ? "No photo has the words in quotes written in it, as far as this Mac could read." : "Nothing found. Try fewer filters, or other words."}</p>`; return; }
+  if (!r.results.length) {
+    el._list = [];
+    el._render = () => `<p class="status">${/["“”]/.test(R.q || "") ? "No photo has the words in quotes written in it, as far as this Mac could read." : "Nothing found. Try fewer filters, or other words."}</p>`;
+    el.innerHTML = el._render(); $("rshow").disabled = true; return;
+  }
   if (R.sort === "best") { el._list = r.results; return bindGrid(el, r.results); }
   // by date: newest first, in years
   const sorted = [...r.results].sort((a, b) => (a.undated - b.undated) || b.date.localeCompare(a.date));

@@ -11,7 +11,8 @@ from . import embed, folders
 from .config import DIM, MODEL, THUMB_PX
 from .dates import apply as apply_dates
 from .shared import held
-from .store import db, default_library, index_library, library_stamp, media_root, other_indexes, register, scan_library, stamp_key
+from .store import (bump_generation, db, default_library, index_library, library_stamp, media_root, other_indexes,
+                    record_library_scan, register, scan_library)
 from .images import open_image, verify_jpeg
 from .text import read_all as read_text
 from .videos import embed_videos, remove_frames
@@ -194,8 +195,10 @@ def cached_assets(media):
 def reconcile(con, pdb, library, stamp, lib, sources, done, *, retry_only=False):
     """Publish the visible membership and clear its expired derived data. User decisions live outside these tables."""
     keep = done & lib.keys()
-    refreshed, changed = [], set()
-    for u, prior in con.execute("select uuid, revision from photos"):
+    refreshed, changed, metadata_changed = [], set(), False
+    columns = ", ".join(f"p.{col}" for col in META_COLS.split(", "))
+    for u, prior, old_src, correction, *old in con.execute(
+            f"select p.uuid, p.revision, p.src, r.date, {columns} from photos p left join redated r using(uuid)"):
         if u not in keep:
             continue
         source, src, observed = sources[u]
@@ -206,7 +209,9 @@ def reconcile(con, pdb, library, stamp, lib, sources, done, *, retry_only=False)
             continue
         if isinstance(lib[u], folders.File) and Path(lib[u].path).suffix.lower() in folders.PILLOW:
             src = lib[u].path
-        refreshed.append(meta(lib[u]) + (src, source, revision, u))
+        current_meta = meta(lib[u])
+        metadata_changed |= (src is not None and src != old_src) or (correction or current_meta[0], *current_meta[1:]) != tuple(old)
+        refreshed.append(current_meta + (src, source, revision, u))
     with held("asset-media"):
         if library_stamp(library) != stamp:
             raise OSError("the library changed during the scan; try again")
@@ -232,6 +237,8 @@ def reconcile(con, pdb, library, stamp, lib, sources, done, *, retry_only=False)
             if expired_media:
                 con.execute("insert or replace into meta values('visibility_cleanup', ?)",
                             (json.dumps(sorted(expired_media)),))
+            if metadata_changed or expired & done:
+                bump_generation(con)
             apply_dates(con)  # keep my dates in the same commit, so no reader sees the placeholders
         # The new membership is already in effect if clearing the files fails. The next scan retries cleanup.
         for u in expired_media:
@@ -344,6 +351,7 @@ def index(con, a, *, staging=False):
                             f"values ({','.join('?' * (N_META + 6))})",
                             (p.uuid, *meta(p), src, v.tobytes(), 1 if quick else None, source, revision))
                 con.execute("delete from skipped where uuid=?", (p.uuid,))
+            bump_generation(con)
             apply_dates(con, [p.uuid for p, _, _ in batch])  # a restored photo may already have a date I chose
         n += len(batch); batch.clear()
         rate = n / (time.time() - t0)
@@ -387,7 +395,7 @@ def index(con, a, *, staging=False):
         read_text(con, uuids={p.uuid for p in todo} if retry else None)
     if not a.limit and not unavailable and not retry:
         with con:
-            con.execute("insert or replace into meta values('library_scan', ?)", (stamp_key(stamp),))
+            record_library_scan(con, stamp)
     return library, stamp, lib.keys()
 
 
@@ -443,6 +451,9 @@ def rebuild_thumbs(con):
         if i % 200 == 0:
             print(f"\r{i}/{len(rows)}  rebuilt {rebuilt}", end="", flush=True)
     print(f"\rrebuilt {rebuilt} of {len(rows)} thumbnails in {(time.time() - t0) / 60:.1f} min")
+    if rebuilt:
+        with con:
+            bump_generation(con)
     if failed:
         noun = "thumbnail" if failed == 1 else "thumbnails"
         raise LookupError(f"Could not repair {failed:,} {noun}. Make the source images available, check that "

@@ -34,9 +34,21 @@ async function sharpen(img, uuid) {
 }
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
                 set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
-const once = fn => { let p; const f = () => p ??= fn().catch(e => { p = null; throw e; }); f.reset = () => { p = null; }; return f; };
+const once = fn => {
+  let p;
+  const f = () => {
+    if (!p) {
+      const request = fn().catch(e => { if (p === request) p = null; throw e; });
+      p = request;
+    }
+    return p;
+  };
+  f.reset = () => { p = null; };
+  return f;
+};
 // someone's portrait, around their face where Photos knows it (people.py), else the whole thumbnail
-const faceSrc = (uuid, who) => `/face/${uuid}.jpg?who=${encodeURIComponent(who)}`;
+const assetUrl = url => `${url}${url.includes("?") ? "&" : "?"}generation=${IX.generation}`;
+const faceSrc = (uuid, who) => assetUrl(`/face/${uuid}.jpg?who=${encodeURIComponent(who)}`);
 const short = place => (place || "").split(",")[0];
 const longDate = (d, opt = { weekday:"long", month:"long", day:"numeric", year:"numeric" }) => {
   const [y, m, day] = d.split("-").map(Number); return new Date(y, m - 1, day).toLocaleDateString(undefined, opt);
@@ -50,7 +62,7 @@ new ResizeObserver(([e]) => document.documentElement.style.setProperty("--hh", e
 
 /* ---------- routing: #mode or #mode/argument, so back and forward work everywhere ---------- */
 const views = {}, leave = {};
-let tab = null;
+let tab = null, routeArg = "";
 let modelStage = SERVER.startup.stage;
 function route() {
   const h = location.hash.slice(1) || "home", k = h.indexOf("/");
@@ -58,6 +70,7 @@ function route() {
   lbOff(); closeSugg(); closePanel();
   if (tab && tab !== next) leave[tab]?.();
   tab = views[next] ? next : "home";
+  routeArg = arg;
   document.documentElement.dataset.view = tab;  // which view is on, for CSS, tests and agents driving the page
   document.querySelectorAll("#tabs a").forEach(a => a.classList.toggle("on", a.hash === "#" + ({ edit: "stories", math: "play", person: "home", album: "albums", cleanup: "albums", clutter: "albums", judge: "play" }[tab] || tab)));
   document.querySelectorAll("main section").forEach(s => s.classList.toggle("on", s.id === tab));
@@ -92,7 +105,7 @@ const clampAr = ar => Math.min(2.4, Math.max(0.55, ar || 1));
 const loaded = "this.classList.add('ok')";
 const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 // A video found by a later moment (`photosearch videos`) shows that moment's frame, and says when, and whether it was heard.
-const tileSrc = x => x.frame != null ? `/frame/${x.uuid}/${x.frame}.jpg` : `/thumb/${x.uuid}.jpg`;
+const tileSrc = x => assetUrl(x.frame != null ? `/frame/${x.uuid}/${x.frame}.jpg` : `/thumb/${x.uuid}.jpg`);
 const vidLabel = x => x.at != null ? `${x.heard ? "🔊 heard" : "▶"} at ${mmss(x.at)}` : "▶ video";
 function tileHTML(x, i, { badge, caption = true } = {}) {
   return `<figure class="tile" data-i="${i}" style="--ar:${clampAr(x.ar)}"${x.kind === "video" ? ` data-v="${x.uuid}"` : ""}>
@@ -408,15 +421,84 @@ $("lbreturn").onclick = () => {
 };
 
 /* ---------- indexing: how far a first index has got, while `serve` runs it (watch.py) ---------- */
-// the index stage machine (watch.STAGE, worked out by the server): the banner shows until it's ready
-const IX = { timer: 0, stage: null }, IX_EMPTY = ["empty", "blocked", "starting"];
+// The server reports index progress, source verification and the published generation independently.
+const IX = { timer: 0, request: 0, stage: null, generation: SERVER.generation || 0, photos: null, paused: false };
+const IX_EMPTY = ["empty", "blocked", "starting"];
+async function visibleFrom(ids) {
+  const visible = new Set();
+  const unique = [...new Set(ids)];
+  for (let i = 0; i < unique.length; i += 100) {
+    const r = (await api("/api/visible", { uuids: unique.slice(i, i + 100).join(",") })).results;
+    r.forEach(u => visible.add(u));
+  }
+  return visible;
+}
+async function refreshExistingMedia(container, generation) {
+  const media = [...container.querySelectorAll("img[src], img[data-library-src]")].flatMap(img => {
+    const url = new URL(img.getAttribute("src") || img.dataset.librarySrc, location.origin);
+    const match = url.pathname.match(/^\/(?:thumb|photo|frame|face)\/([0-9A-F-]{36})(?:\/|\.jpg$)/i);
+    if (url.origin !== location.origin || !match) return [];
+    url.searchParams.delete("generation");
+    return [{ img, uuid: match[1], source: url.pathname + url.search }];
+  });
+  if (!media.length) return;
+  const visible = await visibleFrom(media.map(x => x.uuid));
+  if (generation !== IX.generation) return;
+  for (const {img, uuid, source} of media) {
+    img.dataset.librarySrc = source;
+    if (visible.has(uuid)) img.src = assetUrl(source);
+    else { img.removeAttribute("src"); img.alt = "Photo unavailable"; }
+  }
+}
+async function refreshViewer(generation) {
+  if (!$("lb").classList.contains("on")) return;
+  const list = LB.list, current = list[LB.at];
+  const visible = await visibleFrom(list.map(x => x.uuid));
+  if (generation !== IX.generation || list !== LB.list || current !== LB.list[LB.at] || !$("lb").classList.contains("on")) return;
+  if (!visible.has(current.uuid)) {
+    lbOff(); $("lbimg").removeAttribute("src"); $("lbbg").style.backgroundImage = "";
+    return;
+  }
+  LB.list = list.filter(x => visible.has(x.uuid));
+  LB.at = LB.list.indexOf(current);
+  LB.trail = []; LB.aroundReturn = null;
+  WHY.on = false; whyClear();
+  $("lbtrail").replaceChildren(); $("lbreturn").hidden = true;
+  $("lbprev").style.visibility = LB.at > 0 ? "" : "hidden";
+  $("lbnext").style.visibility = LB.at < LB.list.length - 1 ? "" : "hidden";
+  $("lbpos").textContent = LB.list.length > 1 ? `${LB.at + 1} of ${LB.list.length}` : "";
+  $("lbimg").src = assetUrl(`/photo/${current.uuid}.jpg`);
+  $("lbbg").style.backgroundImage = `url(${assetUrl(`/thumb/${current.uuid}.jpg`)})`;
+  if ($("arounddialog").open) refreshExistingMedia($("arounddialog"), generation).catch(() => {});
+  LB.simsFor = null; loadSims(current); filmstrip(current);
+}
+function refreshLibrary() {
+  const generation = IX.generation;
+  invalidateHome(); loadPeople.reset(); loadStories.reset(); loadOverview.reset(); loadCollage.reset();
+  PV.name = null; Object.keys(framesOf).forEach(u => delete framesOf[u]);
+  if ($("sugg").classList.contains("on")) loadOverview().then(() => { if ($("sugg").classList.contains("on")) suggest(); }, closeSugg);
+  else Object.assign(OV, { people: [], places: [], years: [], stories: [] });
+  if (frameOn()) refreshFrame(generation).catch(() => {});
+  refreshViewer(generation).catch(() => {});
+  if (modelStage !== "ready") return;
+  if (["home", "search", "person", "stories", "albums"].includes(tab)) {
+    Promise.resolve(views[tab](routeArg, {refresh: true})).catch(() => {});
+  } else if (tab && $(tab)) {
+    refreshExistingMedia($(tab), generation).catch(() => {});
+    if (tab === "edit") refreshExistingMedia($("edpick"), generation).catch(() => {});
+  }
+}
 async function indexing() {
   clearTimeout(IX.timer);
+  const request = ++IX.request;
   let r;
-  try { r = (await api("/api/indexing")).results; } catch { IX.timer = setTimeout(indexing, 15000); return; }
+  try { r = (await api("/api/indexing")).results; } catch { if (request === IX.request) IX.timer = setTimeout(indexing, 15000); return; }
+  if (request !== IX.request) return;
   const st = r.stage, said = r.error ? ` It said: <code>${esc(r.error)}</code>` : "";
   document.body.classList.toggle("noindex", IX_EMPTY.includes(st));
-  $("indexing").hidden = st === "ready";
+  const stale = r.source?.state !== "verified", paused = !!r.guest_paused;
+  $("indexing").hidden = st === "ready" && !stale && !paused;
+  $("indexing").querySelector(".ixbar").hidden = st === "ready";
   $("indexing").classList.toggle("wait", st === "starting");
   const of = r.library ? ` of ${r.library.toLocaleString()}` : "", n = r.photos.toLocaleString();
   if (st === "starting")
@@ -435,12 +517,25 @@ async function indexing() {
   } else if (st === "empty")
     [$("ixhead").textContent, $("ixsub").innerHTML] = ["Nothing is indexed yet.",
       "Run <code>photosearch index</code> in a terminal, or start <code>photosearch serve</code> without <code>--no-index</code>, and it indexes the library itself."];
+  else if (stale) {
+    const state = r.source?.state;
+    const checked = r.source?.last_checked ? `Last checked ${new Date(r.source.last_checked).toLocaleString()}. ` : "";
+    $("ixhead").textContent = state === "pending" ? "The library has changed." : state === "unavailable"
+      ? inPhotos("Can’t reach Photos.", "Can’t reach the photo folder.") : "The source library hasn’t been verified.";
+    $("ixsub").textContent = checked + "Search uses the current index. "
+      + (r.lan_policy === "pause" ? "Guest access is paused until the index is verified." : r.lan_policy === "serve"
+        ? "Guest access uses the current index." : "Run photosearch index when the source is available.");
+  }
+  document.body.classList.toggle("guest-paused", paused);
+  if (paused) {
+    $("ixhead").textContent = "Sharing is paused.";
+    $("ixsub").textContent = "Photos will be available after the Mac checks the library.";
+    lbOff(); frameOff();
+  }
   $("ixfill").style.width = r.library ? `${Math.min(100, 100 * r.photos / r.library)}%` : "0";
-  // the first photos arrived, or the first index is done: show the library (views cache what they load, so reload),
-  // unless someone's using the page
-  const grew = IX.stage && IX.stage !== st && !IX_EMPTY.includes(st) && (IX_EMPTY.includes(IX.stage) || IX.stage === "first");
-  if (grew && tab === "home" && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) location.reload();
-  IX.stage = st;
+  const changed = IX.generation !== r.generation || (IX.photos !== null && IX.photos !== r.photos) || IX.paused;
+  Object.assign(IX, { generation: r.generation, photos: r.photos, stage: st, paused });
+  if (changed && !paused) refreshLibrary();
   const v = r.video;
   const videoMessage = v.stage === "reading"
     ? `Reading local videos for sound and later frames. ${v.read.toLocaleString()} of ${v.total.toLocaleString()} videos read.`
@@ -484,6 +579,8 @@ $("startretry").onclick = async () => {
   finally { $("startretry").disabled = false; }
   if (modelStage !== "ready") startupTimer = setTimeout(pollStartup, 1000);
 };
-showStartup(SERVER.startup);
-if (modelStage === "ready") indexing();
-else startupTimer = setTimeout(pollStartup, 1000);
+addEventListener("DOMContentLoaded", () => {
+  showStartup(SERVER.startup);
+  indexing();
+  if (modelStage !== "ready") startupTimer = setTimeout(pollStartup, 1000);
+});

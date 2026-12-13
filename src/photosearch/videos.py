@@ -21,7 +21,7 @@ import numpy as np
 from . import embed
 from .config import DATA, DIM, THUMB_PX
 from .shared import held, user_held
-from .store import indexed, media_root, visible_asset
+from .store import bump_generation, indexed, media_root, visible_asset
 
 FRAMES = DATA / "frames"  # FRAMES/<uuid>/<seconds>.jpg, for showing the moment
 FRAME_EVERY = 3  # seconds between frames
@@ -188,6 +188,8 @@ def embed_videos(con, pdb, icloud=False, limit=None, *, background=False):
                     nf, ns = embed_video(con, u, f)
                     con.execute("insert or replace into videos_done values(?,?,?,?,?)",
                                 (u, nf, ns, None, datetime.now().isoformat()))
+                    if nf or ns:
+                        bump_generation(con)
             except Exception as ex:  # ffmpeg can't read it: try again next time
                 err = f"{ex.__class__.__name__}: {ex}"[:300]
         if err:
