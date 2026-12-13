@@ -54,8 +54,8 @@ A game in the page has its own, `GAME` in play.js.
 
 - **Photos and AppleScript hang when called from a worker thread** (the MCP server, the web server). Run them in a subprocess: `make_album` calls `photosearch add-to-album`, and full-size fetches call `photosearch fetch`. A regression once made `make_album` hang for 120 s.
 - **Tests must not start Photos-touching subprocesses.** The subprocess escapes the tests' fakes and reaches the real library. `serve` starts `photosearch index` for new photos (`watch.py`): the tests replace `watch.start`, and start servers with `make_server`, not `cmd_serve`.
-- **Two scripts driving Photos at once can stall it** until it's force-quit. `add_to_photos_album` (and `album` from the terminal) hold the `photos-app` lock and PhotoKit
-  work holds `photokit` (`shared.held`), across processes; anything new that drives Photos should too. Take a lock
+- **Two scripts driving Photos at once can stall it** until it's force-quit. Album adds and Spotlight hold the
+  `photos-app` lock and PhotoKit work holds `photokit` (`shared.user_held`), across processes and data folders. Take a lock
   before starting a time limit, in the parent, as `fetch_in_subprocess` does: waiting for it isn't the child's time.
 - **`serve`, `photosearch-mcp` and the commands write the same files.** Change a JSON file in `data/` with
   `shared.updating` (read, change, write back, under a lock) or `shared.write_json`, never `write_text`.
@@ -82,6 +82,9 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 ## Open work
 
 Update this section when something finishes or starts.
+
+- **Photos automation locks:** built. Demo and real indexes, checkouts and installed copies share the same macOS user locks.
+
 
 - **Known-item search evaluation:** built and tested on synthetic targets. The [protocol](docs/known-item-evaluation.md) covers matched timed comparisons across tools. A human trial has yet to run.
 - **Launch posts:** Highlight important changes so I can post those to X/LinkedIn.
