@@ -164,7 +164,7 @@ uv run photosearch index --quick
 
 The next plain `photosearch index` redoes those photos at full quality, newest first, and you can stop and restart it
 like any other run. Search keeps working throughout: photos still waiting are adjusted so they don't crowd out the
-redone ones (see [FINDINGS.md](FINDINGS.md)). Videos' sound and frames wait for the plain run.
+redone ones (see [FINDINGS.md](FINDINGS.md)). For sound and later frames, use `photosearch videos` or leave `serve` running.
 
 - Indexing is **incremental**: you can stop it (Ctrl-C) and re-run it later, and it continues where it left off.
   Run it again any time to add new photos, or leave `serve` running: it adds them by itself (see below).
@@ -195,8 +195,10 @@ every 3 seconds. Then "people singing Happy Birthday" or "a crowd cheering" find
 can find something that happens halfway through. A video found this way shows that moment and says when, such as
 **🔊 heard at 0:10** or **▶ at 0:42**. Hover over a video to flip through its frames.
 
-`index` reads new videos that are already on this Mac. With "Optimize Mac Storage", most videos live only in iCloud,
-and those wait for `--icloud`:
+`index` reads new videos that are already on this Mac. While `serve` is running, it reads local videos in small
+batches in a low-priority process after the photo index is current. Completed videos stay searchable if you stop
+`serve`. The page, `photosearch status` and MCP report coverage. With "Optimize Mac Storage", videos whose source
+is available only in iCloud need an explicit command:
 
 ```bash
 uv run photosearch videos --icloud    # download the videos only in iCloud, and read them
@@ -218,10 +220,13 @@ This doesn't need an AI agent. From the `photosearch` folder, in any terminal:
 uv run photosearch serve
 ```
 
-Open **http://localhost:8765**. It works while `index` is still running, and picks up new photos as they're added.
+Open **http://localhost:8765**. The page opens while the search model loads or downloads (about 1.5 GB on the first
+run), then shows when it is preparing search labels. If startup fails, the page says which step failed and offers
+**Retry** on the Mac running Photosearch. `photosearch status` and the agent's `library_overview` report the same
+startup state. Search works while `index` is still running, and picks up new photos as they're added.
 
 **No index yet?** You can skip `photosearch index` and start with `serve`: with nothing indexed, it starts the first
-index itself, at once, quick (`--quick`) and newest first. The page says how far it has got ("1,200 of 17,000 photos
+index itself once the model is ready, quick (`--quick`) and newest first. The page says how far it has got ("1,200 of 17,000 photos
 so far"), searches work on the photos read so far, and the page fills in when it's done. If it can't read Photos, the
 page says so (usually Full Disk Access, step 4 above). A first index that stops part way (the model's download failed,
 say, or `serve` was stopped) is carried on, still quick, the next time `serve` runs.
@@ -230,9 +235,9 @@ While it runs, it checks for additions and removals a minute after it starts, th
 index gets its first visibility check at startup. If a scan cannot finish, the last successful index stays available
 and the next check tries again. For an older index whose source cannot be determined, run
 `photosearch index --library PATH` with its original library. The details go to `data/index.log`. Once the index is
-current, photos from a `--quick` index are redone at full quality. New and restored videos' sound and frames wait
-for a plain `photosearch index` or `photosearch videos`. `serve --no-index` turns off these checks. The indexing
-process stops when `serve` stops.
+current, photos from a `--quick` index are redone at full quality. Local videos' sound and frames are read in
+the background as well, with logs in `data/videos.log`. `serve --no-index` turns off both kinds of indexing.
+Indexing processes stop when `serve` stops.
 Stop the server with Ctrl-C; it runs only while that terminal window is open.
 
 One search box at the top works everywhere (press **/** or **⌘K** to jump to it). As you type, it suggests the
@@ -254,6 +259,12 @@ and show as chips you can remove. On a phone, the modes move to a dock at the bo
 | **Clutter** | Also under Tidy up: photos that are probably not memories, in four kinds: *IDs and cards*, *Screenshots*, *Receipts and papers* and *Accidental shots* (floors, black frames). Tap ✕ on any that don't belong. **Send** adds a kind to its own album in Photos (*Photosearch · screenshots* and so on) to look through there. IDs are worth moving to Photos' locked Hidden album. Nothing is deleted. Screenshots are the ones Photos marks as screenshots; run `photosearch index` once to read those marks (until then, they're found by their phone-screen shape). The other kinds come from the search model, with cut-offs set by eye on a 17,000-photo library (`clutter.py` says how). |
 | **Photo frame** | `#frame`, or from Home: a slow, endless full-screen slideshow of your best photos with the time and date, for a spare iPad or TV. It keeps the screen awake. **⚙ What to show** picks everything, on this day, one person, or any search (`#frame/?person=…`, `#frame/?q=…`). **▶ Slideshow** on any search, place or open photo plays just those. |
 | **Stories** | Every trip (found automatically from where photos were taken) and every year as a slideshow of its best, most varied moments, with chapters and captions, and stories of any photos an AI agent made for you. **⤓** saves one as a single HTML file (photos included) you can send to family; **📖** makes it a photo book to print (a PDF, or `photosearch book 2025`; see below); **📅** on a year makes a calendar for the next; **✎** edits it. |
+
+Open a photo or video and choose **Around this photo** or **Around this video** to see other items taken before,
+after, or at the same time. The view starts within two hours on either side. Widen it to 24 hours or seven days
+if the moment is sparse. Tap a nearby item to open it, then choose **Back to original** to return to where you
+started. Closing the large view leaves the original search and scroll position in place. This uses capture times
+from the index, so items whose dates are missing or known only to the month or year are left out.
 
 **📖 Photo books.** Any story becomes a PDF to print: landscape A4 (or `--size letter`), 300 dpi, a cover from its
 first photos, then each chapter opening on its title and words, and the rest two to a page with their captions, dates
@@ -277,11 +288,19 @@ things (on 40 searches, 198 of 200 answers right against the rules' 196; see
 [FINDINGS.md](FINDINGS.md#smart-search-without-jev-keyword-rules-and-laya)). With a key it also checks the first 40
 photos: each is described in words (when it was taken, Photos' labels, what the model sees, how many named people,
 how bright and colourful it is) and Jev says which look right, which nudges their order. That helps most with how a
-photo looks ("black and white", "a storm"), adds about a third of a second, and says "✨ checked" by the results (see
-[FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev)). Jev gets your words, with names replaced by
-"someone", and those descriptions: never a photo, a name, a place or words read from a photo. If Jev can't answer,
-the rules read the box. Untick ✨ in the filters to turn it all off. Put the key in a `.env` file next to `data/` (at
-the top of the checkout, where it's git-ignored).
+photo looks ("black and white", "a storm"), adds about a third of a second, and says "✨ checked by Jev" by the results (see
+[FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev)). TypeSafe receives the query in both steps, with
+indexed names and unambiguous first names replaced by "someone". Other words you type, including place names,
+unrecognized names and quoted text, can still be sent. The result descriptions include the month and time of day,
+Photos labels, model labels, the count of named people, image properties and flags. Photo files, stored location
+fields, stored names and text extracted by OCR are omitted from the descriptions.
+
+The filters show which provider is selected. Tick **Local only** to keep keyword filters on the Mac and skip Jev's
+result check, even with a key. The choice is saved in that browser. Use `photosearch serve --local-only` for every
+browser on that server, or set `PHOTOSEARCH_LOCAL_ONLY=1` in the process environment to disable both Jev stages
+including Jev-specific CLI evaluations. Ordinary CLI and MCP searches already run locally. If Jev can't answer, the
+rules still read the box. Untick ✨ to turn smart search off. Put the optional key in a `.env` file next to `data/`
+(at the top of the checkout, where it's git-ignored) or in the environment.
 
 ```
 TYPESAFE_API_KEY=...
@@ -303,21 +322,34 @@ It stays open as you step through the results. The first `serve` after an update
 
 ### On your phone and iPad
 
-By default only this Mac can open the page. To let the family in from phones and iPads on the same Wi-Fi:
+By default only this Mac can open the page. To share one collection with phones and iPads on the same Wi-Fi, start
+the server with one of these options:
 
 ```bash
-uv run photosearch serve --lan
+uv run photosearch serve --lan --share-photos-album ALBUM_UUID
+uv run photosearch serve --lan --share-album summer-photos
+uv run photosearch serve --lan --share-story story-grandma-at-80
 ```
 
-It prints an address like `http://192.168.4.112:8765` and a passcode like `maple-river-42` (kept in `data/lan.json`).
-On the Mac's page, the 📱 button shows a QR code: scan it with a phone camera and the phone is signed in. Or open the
-address and type the passcode. Each device stays signed in (a cookie) until you run
-`photosearch serve --lan --new-passcode`, which makes a new passcode and signs every device out. Five wrong guesses lock
-a device out for a minute, then longer each time.
+`photosearch library --albums` lists Apple Photos album UUIDs with their folder and album names. The UUID selects an
+album in the Apple Photos library bound to this index, even when several albums have the same name. For a saved
+Photosearch smart album, use the ID after `#album/` in its web address. For a story, use the ID after `#edit/` in its
+editor address. Save the story before sharing it.
 
-In Safari, **Share → Add to Home Screen** keeps it as an app with its own icon, full screen. A spare iPad makes a
-good photo frame: open 🖼 Photo frame and pick what it shows. *Open in Photos* only appears on the Mac, since it opens
-Photos there.
+Guests can browse the chosen collection, search within it, and love photos. The Mac running the server still has
+its full Photosearch interface. Changes to collection membership take effect on the next request, as do removals
+from the index. Smart albums can gain photos by themselves as new matches arrive. For full-library access from a
+phone, use `photosearch serve --lan` without a collection flag.
+
+The server prints an address like `http://192.168.4.112:8765` and a passcode like `maple-river-42` (kept in `data/lan.json`).
+On the Mac's page, the 📱 button shows a QR code: scan it with a phone camera and the phone is signed in. Or open the
+address and type the passcode. Restarting with a different collection, switching between scoped and full-library
+access, or adding `--new-passcode` to your serve command makes a new passcode and signs every device out. Five wrong
+guesses lock a device out for a minute, then longer each time.
+
+In Safari, **Share → Add to Home Screen** keeps it as an app with its own icon, full screen. With full-library access,
+a spare iPad makes a good photo frame: open 🖼 Photo frame and pick what it shows. *Open in Photos* only appears on the
+Mac, since it opens Photos there.
 
 **Family picks.** Anyone can tap **♡ Love** on a photo in the big view. The first time, a device asks who's picking
 (a name already used, or a new one) and remembers it. Loved photos show on Home under *Family picks*, most loved first,
@@ -543,14 +575,14 @@ Settings → iCloud → Download Originals to this Mac** (this needs disk space 
 | `ROADMAP.md` | What to build next, in order |
 | `FINDINGS.md` | What the experiments found, and how each setting was chosen |
 | `data/reviews/` | Saved story picks and captions, one JSON file per year (`2025.json`) or trip (`trip-2024-05-02.json`) |
-| `.env` | Optional `TYPESAFE_API_KEY`, so Jev reads ✨ smart search and checks the first results (git-ignored) |
+| `.env` | Optional `TYPESAFE_API_KEY` for the two smart search stages (git-ignored). Set `PHOTOSEARCH_LOCAL_ONLY=1` in the process environment to disable Jev with a key present. |
 | `data/index.sqlite` | One row per photo: date, place, GPS, people, albums, Apple's labels, and its 768-number vector. Also the dates you gave photos without a real one (table `redated`, with the date Photos has), and a vector for each video's frames and pieces of sound (table `clips`) |
 | `data/thumbs/` | Small JPEG previews for the web page (512 px) |
 | `data/frames/` | A frame every 3 s of each video (512 px), for showing the moment a search found |
 | `data/large/` | Full-size copies (up to 2560 px) of photos shown big whose local preview was small, fetched from iCloud. Safe to delete; they come back when needed |
 | `data/albums/` | Smart albums, one JSON file each: the words and filters, the threshold, what's been pinned or taken out |
 | `data/cleanup.json`, `data/sharpness.json` | Tidy-up choices (keepers you picked, groups that aren't duplicates, what went to *maybe delete*, photos that aren't clutter, what went to each clutter album), and a cache of how sharp each thumbnail is |
-| `data/lan.json` | With `serve --lan`: the passcode and the signed-in devices (readable only by you) |
+| `data/lan.json` | With `serve --lan`: the selected collection, passcode and signed-in devices (readable only by you) |
 | `data/galaxy.json` | The Galaxy map layout (rebuilt automatically when the index grows by 10%) |
 
 `data/` holds previews of your photos, so treat it as private. It's in `.gitignore` and never committed. In a
@@ -559,7 +591,9 @@ Support/photosearch/` instead, so an upgrade never touches them. `PHOTOSEARCH_DA
 `photosearch status` says which data folder it's using. Each copy on this Mac notes its index in
 `~/Library/Application Support/photosearch/indexes.json`, so if you have a checkout and an installed copy, a first
 `index` in one says where the other's index of the same library already is, instead of spending hours starting
-over (`--here` starts over anyway).
+over (`--here` starts over anyway). Registry writes lock beside that file. Album adds and **Open in Photos** share an
+automation lock in `~/Library/Application Support/photosearch/locks/`, and iCloud photo and video fetches share a
+PhotoKit lock there. Copies with separate data folders wait for the same macOS user resources.
 
 To remove everything, with the package:
 
@@ -656,7 +690,7 @@ thing, and they only import downwards in this list:
 | `checks.py` | ✨ smart search's second step: Jev checks a search's first photos, from descriptions in words |
 | `picks.py` | Family picks: who loved which photo, for Home and the photo frame |
 | `evals.py` | `photosearch eval`: comparing two variants of the index or of search, judged blind in the page, by an AI agent or in the terminal (searches in `eval_queries.txt`) |
-| `lan.py`, `server.py` | Phones on the home Wi-Fi; the web server and its API |
+| `family.py`, `lan.py`, `server.py` | Family sharing on home Wi-Fi, the web server and its API |
 
 The web page has no build step: plain scripts that share one global scope, loaded in order by `index.html`, and re-read
 on every request, so an edit shows on reload.
@@ -727,6 +761,10 @@ judge. Each judge's answers are kept under their name, the results are shown onc
 the report says how often two judges called a photo the same way. An AI agent can judge through MCP (`eval_sheet` and
 `score_eval_sheet`, under its own name; any of Claude's apps judges as `claude`), or Claude from the terminal with
 `--judge claude`.
+
+To measure retrieval of an exact photo or video moment, use `photosearch eval known-items`. It reports target rank
+and success@10, and can summarize timed trials in PhotoSearch and other tools. See the
+[known-item evaluation protocol](docs/known-item-evaluation.md).
 
 ### Measurements
 

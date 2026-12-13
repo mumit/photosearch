@@ -1,0 +1,109 @@
+"""Membership and browsing for one collection shared with LAN guests."""
+import json
+import re
+from threading import Lock
+
+from . import albums, folders, stories
+from .search import search
+from .store import db, index_library, indexed, library_stamp, photo_info, photos_db, visible_asset
+
+UUID = re.compile(r"[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}", re.I | re.ASCII)
+PAGE_SIZE = 48
+
+
+def photos_albums(library):
+    if not library or folders.is_folder(library):
+        raise LookupError("an indexed Apple Photos library is needed to share or list Photos albums")
+    return photos_db(library).album_info
+
+
+class FamilyShare:
+    def __init__(self, kind, collection_id):
+        if kind == "album" and not re.fullmatch(r"[a-z0-9-]{1,60}", collection_id):
+            raise LookupError("use a saved Photosearch album ID")
+        if kind == "story" and not stories.STORY_ID.fullmatch(collection_id):
+            raise LookupError("use a saved story ID")
+        if kind == "photos-album" and not UUID.fullmatch(collection_id):
+            raise LookupError("use an Apple Photos album UUID from `photosearch library --albums`")
+        self.kind, self.id = kind, collection_id.upper() if kind == "photos-album" else collection_id
+        self.con, self.lock = db(), Lock()
+        self.library = index_library(self.con)
+        self.revision = self.cached = None
+
+    def close(self):
+        with self.lock:
+            self.con.close()
+
+    def validate(self):
+        if self.kind != "album":
+            return self.collection()[0]
+        # Reading a smart album's definition doesn't need the model. Rank it when a guest asks for members.
+        try:
+            album = albums.load_album(self.id)
+            title = album["name"]
+            if isinstance(title, str) and title.strip():
+                return title
+        except (LookupError, OSError, ValueError, TypeError) as ex:
+            raise LookupError("the shared smart album is unavailable") from ex
+        raise LookupError("the shared smart album needs a name")
+
+    def source_revision(self):
+        if self.kind == "photos-album":
+            if not self.library or folders.is_folder(self.library) or index_library(self.con) != self.library:
+                raise LookupError("an indexed Apple Photos library is needed to share a Photos album")
+            return library_stamp(self.library)
+        directory = albums.ALBUMS if self.kind == "album" else stories.REVIEWS
+        st = (directory / f"{self.id}.json").stat()
+        file = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        # data_version is relative to a single connection. A smart album can change when the index changes.
+        version = self.con.execute("pragma data_version").fetchone()[0] if self.kind == "album" else None
+        return file, version
+
+    def load(self):
+        if self.kind == "album":
+            album = albums.load_album(self.id)
+            return album["name"], dict.fromkeys(albums.album_members(self.con, album), "")
+        if self.kind == "story":
+            review = stories.saved_review(self.id)
+            if not review:
+                raise LookupError("save a reviewed story before sharing it")
+            return review["title"], {p["uuid"]: p.get("caption", "") for c in review["chapters"] for p in c["photos"]}
+        album = next((a for a in photos_albums(self.library) if a.uuid.upper() == self.id), None)
+        if album is None:
+            raise LookupError("Apple Photos album not found in this index's library")
+        return album.title, dict.fromkeys((p.uuid for p in album.photos if visible_asset(p)), "")
+
+    def collection(self):
+        with self.lock:
+            try:
+                revision = self.source_revision()
+                if self.revision != revision:
+                    collection = self.load()
+                    if self.source_revision() != revision:
+                        raise LookupError("the shared collection is being updated")
+                    self.cached, self.revision = collection, revision
+            except Exception as ex:
+                # A failed read can never fall back to membership from a previous snapshot.
+                self.cached = self.revision = None
+                raise LookupError("the shared collection is unavailable") from ex
+            return self.cached
+
+    def require_member(self, con, uuid):
+        if not UUID.fullmatch(uuid) or uuid not in self.collection()[1] or not indexed(con, uuid):
+            raise LookupError("no longer shared")
+
+    def browse(self, con, query, offset):
+        title, collection = self.collection()
+        # Even a saved story can still name an asset removed from the index while it was open.
+        rows = con.execute("select uuid from photos where uuid in (select value from json_each(?))",
+                           (json.dumps(list(collection)),))
+        visible = {uuid for (uuid,) in rows}
+        if query and visible:
+            hits = search(con, query, k=min(offset + PAGE_SIZE + 1, len(visible)), only=visible)
+            hits = [item for item in hits if item["uuid"] in visible][offset:]
+        else:
+            ids = [u for u in collection if u in visible][offset:offset + PAGE_SIZE + 1]
+            info = photo_info(con, ids)
+            hits = [info[u] for u in ids if u in info]
+        items = [dict(uuid=p["uuid"], kind=p["kind"], caption=collection[p["uuid"]]) for p in hits[:PAGE_SIZE]]
+        return dict(title=title, items=items, more=len(hits) > PAGE_SIZE)

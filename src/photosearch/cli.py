@@ -23,9 +23,8 @@ Only `videos --icloud` downloads (videos), and `fetch` (full-size photos).
 import argparse, json, sys
 from pathlib import Path
 
-from . import embed, states
+from . import embed, startup, states, watch
 from .config import DATA
-from .shared import held
 from .store import coverage, db, index_library, other_indexes, photos_db, register, visible_photos
 from .index import cmd_index, cmd_thumbs
 from .search import search, similar
@@ -34,6 +33,7 @@ from .explore import on_this_day
 from .stories import REVIEWS, auto_review, date_range, load_review, render_review, save_review, story_uuids
 from .photos_app import add_now, cmd_add_to_album, cmd_fetch, fetch_large, needs_fetch
 from .server import cmd_serve
+from .family import photos_albums
 from .demo import cmd_demo_check
 from .evals import cmd_eval
 from .videos import cmd_download_videos, cmd_videos
@@ -46,8 +46,7 @@ from .update import cmd_update, version
 
 def cmd_album(a):
     uuids = [r["uuid"] for r in search(db(), a.query, a.k, **fkw(a))]
-    with held("photos-app"):  # as add_to_photos_album does: one process at a time drives Photos
-        n = add_now(a.name, uuids)
+    n = add_now(a.name, uuids)
     print(f"added {n} photos to album '{a.name}'")
 
 
@@ -94,6 +93,19 @@ def cmd_status(a):
     c = coverage(con)
     register(con)  # so another copy on this Mac can find this index
     print(f"{c['photos']:,} photos and {c['videos']:,} videos indexed, in {DATA}")
+    model = startup.current()
+    if model["stage"] == "loading":
+        print("- search startup: loading the model")
+    elif model["stage"] == "labels":
+        print("- search startup: preparing labels")
+    elif model["stage"] == "failed":
+        print(f"- search startup: {model['error']} Choose Retry on the web page on this Mac.")
+    elif model["stage"] == "ready":
+        print("- search startup: ready")
+    video = watch.video_progress(con)
+    if video["total"]:
+        print(f"- video sound and later frames: {video['read']:,} of {video['total']:,} videos read"
+              + (" (reading local videos)" if video["stage"] == "reading" else ""))
     for folder, n in other_indexes(index_library()) if index_library() else []:
         print(f"- another index of this library, of {n:,} items, is in {folder} (PHOTOSEARCH_DATA picks one)")
     for g in c["gaps"]:
@@ -104,6 +116,10 @@ def cmd_status(a):
 
 
 def cmd_library(a):
+    if a.albums:
+        for album in photos_albums(a.library or index_library()):
+            print(f"{album.uuid}  {' / '.join([*album.folder_names, album.title])}")
+        return
     lib = photos_db(a.library)
     print(lib.library_path, len(visible_photos(lib)))
 
@@ -148,13 +164,20 @@ def main():
     p = sub.add_parser("similar"); p.add_argument("uuid"); filters(p); p.set_defaults(fn=cmd_similar)
     p = sub.add_parser("album"); p.add_argument("name"); p.add_argument("query"); filters(p); p.set_defaults(fn=cmd_album)
     p = sub.add_parser("add-to-album", help="add photos (by uuid) to an album in Photos; used by the web page")
-    p.add_argument("name"); p.add_argument("uuids", nargs="+"); p.set_defaults(fn=cmd_add_to_album)
+    p.add_argument("name"); p.add_argument("uuids", nargs="+")
+    p.add_argument("--locked", action="store_true", help=argparse.SUPPRESS)  # its parent holds the Photos lock
+    p.set_defaults(fn=cmd_add_to_album)
     p = sub.add_parser("serve"); p.add_argument("--port", type=int, default=8765)
-    p.add_argument("--lan", action="store_true", help="also let phones and tablets on this network in, with a passcode")
+    p.add_argument("--lan", action="store_true", help="let phones and tablets sign in on this network (full library unless a share is selected)")
+    share = p.add_mutually_exclusive_group()
+    share.add_argument("--share-album", metavar="ID", help="with --lan: share only this saved Photosearch smart album")
+    share.add_argument("--share-photos-album", metavar="UUID", help="with --lan: share only this Apple Photos album (see library --albums)")
+    share.add_argument("--share-story", metavar="ID", help="with --lan: share only this saved reviewed story")
     p.add_argument("--new-passcode", action="store_true", help="with --lan: a new passcode, and every device signs in again")
     p.add_argument("--demo", action="store_true", help="presenter mode, for recording: only a demo's index (PHOTOSEARCH_DATA), "
                    "nothing about this Mac or how phones get in")
-    p.add_argument("--no-index", action="store_true", help="don't index new photos from Photos while serving")
+    p.add_argument("--no-index", action="store_true", help="don't index the library or read local videos while serving")
+    p.add_argument("--local-only", action="store_true", help="keep smart search on this Mac, even with a TypeSafe key")
     p.set_defaults(fn=cmd_serve)
     p = sub.add_parser("demo-check", help="before showing a demo (PHOTOSEARCH_DATA): nothing in it from your own library")
     p.add_argument("real", help="your own library's data folder, e.g. data"); p.set_defaults(fn=cmd_demo_check)
@@ -204,6 +227,10 @@ def main():
     q.add_argument("--first", default="same", choices=["x", "y", "same"], help="whose first photo fits better")
     q.add_argument("--judge", default="me")
     q = ev.add_parser("report", help="the results, unblinded"); q.add_argument("name")
+    q = ev.add_parser("known-items", help="measure searches for exact photos or video moments")
+    q.add_argument("tasks", help="JSON file of target tasks")
+    q.add_argument("--trials", help="optional JSON file of timed trials from any search tool")
+    q.add_argument("--depth", type=int, default=24, help="how many results to rank (at least 10)")
     p.set_defaults(fn=cmd_eval)
     p = sub.add_parser("dates", help="date the photos whose date in Photos is a placeholder (kept here, never in Photos)")
     p.add_argument("do", nargs="?", default="list", choices=["list", "set", "undo"])
@@ -212,6 +239,7 @@ def main():
     p.add_argument("--limit", type=int, default=40); p.set_defaults(fn=cmd_dates)
     p = sub.add_parser("videos", help="embed each video's sound and a frame every 3 s, so searches find what's heard and when")
     p.add_argument("--icloud", action="store_true", help="also download videos only in iCloud (~2 s each; Photos keeps the original)")
+    p.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--limit", type=int); p.set_defaults(fn=cmd_videos)
     p = sub.add_parser("why", help="why a photo matches a search: where in it (a lit copy), which words, what it sees")
     p.add_argument("query"); p.add_argument("uuid", help="the photo's uuid, or its first few characters")
@@ -221,7 +249,8 @@ def main():
     p = sub.add_parser("status", help="how much of the library search can find so far, and what fills each gap")
     p.set_defaults(fn=cmd_status)
     p = sub.add_parser("library", help="which Photos library it reads (the index's, else the system one), and how many items")
-    p.add_argument("--library"); p.set_defaults(fn=cmd_library)
+    p.add_argument("--library"); p.add_argument("--albums", action="store_true", help="list Apple Photos albums by UUID and folder")
+    p.set_defaults(fn=cmd_library)
     p = sub.add_parser("update", help="install the newest release from PyPI (a git checkout uses git pull)")
     p.add_argument("--check", action="store_true", help="only say whether there's a newer one"); p.set_defaults(fn=cmd_update)
     p = sub.add_parser("download-videos", help="download videos (by uuid) from iCloud into a folder; used by `videos --icloud`")

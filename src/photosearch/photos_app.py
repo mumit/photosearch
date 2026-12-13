@@ -2,6 +2,7 @@
 
 Both run in a separate `photosearch` process: Photos automation and PhotoKit want a main thread."""
 import re, sys, threading
+from contextlib import nullcontext
 from pathlib import Path
 
 from .config import DISPLAY_PX, SHARP_PX, THUMB_PX
@@ -9,7 +10,7 @@ from . import folders
 from .states import Machine
 from .store import db, indexed, media_root, photos_db, visible_asset, visible_photos
 from .images import open_image
-from .shared import held
+from .shared import held, user_held
 from .stories import STORY_ID, load_review, story_uuids
 
 # A full-size copy from iCloud, for the page (photos_app.Fetcher). sharp: here, or the preview is big enough.
@@ -20,7 +21,7 @@ FETCH = Machine("fetch", "photos_app.Fetcher", "not asked", {
 }, "kept in memory: after a restart, a failed one is \"not asked\" again")
 
 
-def add_now(name, uuids):
+def add_now(name, uuids, locked=False):
     """Add photos (uuids from this index) to an album in the Photos app, made if needed, in this process; only ever
     adds. Returns how many were added. Refuses before touching anything unless Photos has this index's library open:
     otherwise the album would be made in whichever library is open, e.g. your own while a demo's photos are added."""
@@ -34,14 +35,15 @@ def add_now(name, uuids):
     photos = sorted(visible_photos(pdb, uuid=uuids), key=lambda p: order[p.uuid]) if uuids else []
     if not photos:
         return 0
-    for i in sorted({0, len(photos) // 2, len(photos) - 1}):  # one index is one library, so a few will tell
-        try:
-            photoscript.Photo(photos[i].uuid)
-        except ValueError:
-            raise LookupError(f"Photos has another library open, or didn't answer. Open {Path(pdb.library_path).stem} in "
-                              "Photos (hold Option while opening it), and check that this app may control Photos (System "
-                              "Settings → Privacy & Security → Automation). Nothing was added.") from None
-    PhotosAlbum(name).extend(photos)
+    with nullcontext() if locked else user_held("photos-app"):
+        for i in sorted({0, len(photos) // 2, len(photos) - 1}):  # one index is one library, so a few will tell
+            try:
+                photoscript.Photo(photos[i].uuid)
+            except ValueError:
+                raise LookupError(f"Photos has another library open, or didn't answer. Open {Path(pdb.library_path).stem} in "
+                                  "Photos (hold Option while opening it), and check that this app may control Photos (System "
+                                  "Settings → Privacy & Security → Automation). Nothing was added.") from None
+        PhotosAlbum(name).extend(photos)
     return len(photos)
 
 
@@ -55,9 +57,9 @@ def add_to_photos_album(name, uuids):
     if folders.in_use():  # no Photos app: a folder of links (folders.link_album)
         return folders.link_album(name, uuids)
     # one process at a time drives Photos (two can stall it); waiting for the turn isn't part of the time limit
-    with held("photos-app"):
+    with user_held("photos-app"):
         try:
-            r = subprocess.run([sys.executable, "-m", "photosearch", "add-to-album", name, *uuids], capture_output=True,
+            r = subprocess.run([sys.executable, "-m", "photosearch", "add-to-album", "--locked", name, *uuids], capture_output=True,
                                text=True, timeout=120 + len(uuids))
         except subprocess.TimeoutExpired:
             raise LookupError("Photos didn't answer in time; some may have been added. Try again: it only adds what's missing.") from None
@@ -68,7 +70,7 @@ def add_to_photos_album(name, uuids):
 
 
 def cmd_add_to_album(a):
-    print(f"added {add_now(a.name, a.uuids)} photos to album '{a.name}'")
+    print(f"added {add_now(a.name, a.uuids, locked=getattr(a, "locked", False))} photos to album '{a.name}'")
 
 
 _fetch_lock = threading.Lock()
@@ -96,13 +98,12 @@ def fetch_large(con, uuids, log=None, locked=False):
     time across threads and processes (locked: the process that started this one holds the photokit lock).
     Returns how many were fetched. Nothing in the Photos library changes."""
     import tempfile
-    from contextlib import nullcontext
     from osxphotos import ExportOptions, PhotoExporter
     n, pdb = 0, None
     query = "select revision from photos where uuid=?"
     for u in dict.fromkeys(uuids):
         # and across processes: the page's fetches, an agent's, an export's
-        with _fetch_lock, nullcontext() if locked else held("photokit"):
+        with _fetch_lock, nullcontext() if locked else user_held("photokit"):
             if not needs_fetch(con, u):
                 continue
             media = media_root(con)
@@ -155,7 +156,7 @@ def fetch_in_subprocess(con, uuids, wait=True):
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return todo
     try:
-        with held("photokit"):
+        with user_held("photokit"):
             subprocess.run([*cmd, "--locked"], timeout=30 + 10 * len(todo), capture_output=True)
     except subprocess.TimeoutExpired:
         pass

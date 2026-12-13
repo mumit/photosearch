@@ -66,13 +66,12 @@ def test_wrong_guesses_lock_that_device_out_for_longer_each_time(access, monkeyp
 
 # ---------------------------------------------------------------- over the network
 
-@pytest.fixture(scope="module")
-def srv():
-    with pytest.MonkeyPatch.context() as mp:
-        s = Server(mp, lan=True)
-        s.passcode = json.loads(lan.LAN_FILE.read_text())["passcode"]
-        yield s
-        s.close()
+@pytest.fixture
+def srv(lib):
+    s = Server(lan=True)
+    s.passcode = json.loads(lan.LAN_FILE.read_text())["passcode"]
+    yield s
+    s.close()
 
 
 def phone(srv, method, path, body=None, cookie=None, host=None):
@@ -80,7 +79,7 @@ def phone(srv, method, path, body=None, cookie=None, host=None):
                        headers={"Cookie": cookie} if cookie else None)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def cookie(srv):
     status, h, _ = phone(srv, "POST", "/login", dict(code=srv.passcode))
     assert status == 200

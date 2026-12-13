@@ -5,14 +5,19 @@
 $("phonebtn").hidden = !SERVER.local || SERVER.demo;  // presenter mode: no addresses or passcodes on screen
 $("phonebtn").onclick = async () => {
   const lan = SERVER.lan;
+  const scope = lan?.share;
+  const restart = `photosearch serve --lan${scope ? ` --share-${scope.kind} ${scope.id}` : ""} --new-passcode`;
   $("phonebody").innerHTML = lan ? `<div class="kick">On your phone or iPad</div><h2>Scan to open Photosearch</h2>
       <div id="qr"></div>
       <p>Or open <b>${esc(lan.url)}</b> and type the passcode <b class="code">${esc(lan.code)}</b></p>
-      <p class="status">Same Wi-Fi as this Mac. Then use <b>Share → Add to Home Screen</b> to keep it as an app; on a spare iPad,
-        open 🖼 Photo frame. To sign every device out: <code>photosearch serve --lan --new-passcode</code>.</p>`
+      <p>${scope ? "Guests can browse, search and love items in the selected collection." : "Guests can open the full library."}</p>
+      <p class="status">On the same Wi-Fi, use <b>Share → Add to Home Screen</b> to keep it as an app.
+        To sign every device out, restart with <code>${esc(restart)}</code>.</p>`
     : `<div class="kick">On your phone or iPad</div><h2>Turn on home Wi-Fi access</h2>
-      <p>Right now only this Mac can open Photosearch. To let the family's phones and iPads in (with a passcode), stop the server
-        (Ctrl-C) and start it with:</p><pre>uv run photosearch serve --lan</pre>
+      <p>Right now only this Mac can open Photosearch. To share one collection, stop the server (Ctrl-C) and start it with
+        <code>uv run photosearch serve --lan --share-story STORY_ID</code>,
+        <code>--share-album ID</code>, or <code>--share-photos-album UUID</code>. Use <code>photosearch library --albums</code> to find a Photos album’s UUID.</p>
+      <p>To give guests full-library access, use <code>uv run photosearch serve --lan</code> on its own.</p>
       <p class="status">Then come back here: this button shows a QR code to scan.</p>`;
   $("phone").hidden = false;
   if (lan) {

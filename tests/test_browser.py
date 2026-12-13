@@ -5,12 +5,15 @@ libraries the page loads), so it only runs when asked:
     uv run pytest -m browser                          # PHOTOSEARCH_SHOTS=dir also saves a screenshot of every step
 """
 import asyncio, base64, json, os, shutil, subprocess, tempfile, time, urllib.request
+from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlencode
 
 import numpy as np
 import pytest
 
-from photosearch import evals, why
+from photosearch import evals, lan, stories, why
+from photosearch.search import search
 from library import axis, noise, unit
 from server import Server, free_port
 
@@ -46,6 +49,17 @@ STEPS = [
     ("why", "document.getElementById('lbwhy').click()", 2),
     ("why-shown", "if (!document.querySelector('#whypanel .wsees span') || !document.querySelector('#whypanel .wrow')) throw new Error('no why panel'); "
                   "if (!document.getElementById('lbimg').style.webkitMaskImage) throw new Error('no heat map')", 0),
+    ("around-open", "window.aroundY = window.scrollY; window.aroundHash = location.hash; "
+                    "window.aroundUuid = LB.list[LB.at].uuid; document.getElementById('lbaround').click()", 1),
+    ("around-widen", "if (!document.getElementById('arounddialog').open) throw new Error('no nearby dialog'); "
+                     "document.querySelector('#aroundranges [data-window=\"7d\"]').click()", 1),
+    ("around-neighbor", "document.querySelector('#aroundresults [data-neighbor]').click(); "
+                        "if (LB.list[LB.at].uuid === window.aroundUuid || document.getElementById('lbreturn').hidden) "
+                        "throw new Error('did not open a nearby photo')", 1),
+    ("around-back", "document.getElementById('lbreturn').click(); "
+                    "if (document.getElementById('arounddialog').open || !document.getElementById('lb').classList.contains('on') || "
+                    "window.scrollY !== window.aroundY || location.hash !== window.aroundHash || LB.list[LB.at].uuid !== window.aroundUuid) "
+                    "throw new Error('did not return to the original photo and search')", 1),
     ("wander", "document.querySelector('#lbsims img').click()", 3),
     ("wander-no-why", "if (!document.getElementById('lbwhy').hidden || !document.getElementById('whypanel').hidden) throw new Error('why on a look-alike')", 0),
     ("love-who", "localStorage.removeItem('who'); document.getElementById('lbpick').click()", 2),
@@ -136,7 +150,7 @@ OVERFLOW = """document.documentElement.scrollWidth > innerWidth + 1 ? [...docume
 }).slice(0, 4).map(e => e.tagName + '#' + e.id + '.' + e.className) : null"""
 
 
-def tour(url, width, height, phone, shots=None):
+def tour(url, width, height, phone, shots=None, steps=STEPS):
     """Problems found, as text: [] when every step was clean."""
     import websockets
     port, profile = free_port(), tempfile.mkdtemp(prefix="photosearch-chrome-")
@@ -146,10 +160,16 @@ def tour(url, width, height, phone, shots=None):
     try:
         for _ in range(100):
             try:
-                tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json")); break
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=1) as response:
+                    tabs = json.load(response)
             except OSError:
-                time.sleep(0.1)
-        ws_url = next(t for t in tabs if t["type"] == "page")["webSocketDebuggerUrl"]
+                tabs = []
+            ws_url = next((t.get("webSocketDebuggerUrl") for t in tabs if t["type"] == "page"), None)
+            if ws_url:
+                break
+            time.sleep(0.1)
+        else:
+            return ["Chrome did not open a page target"]
 
         async def run():
             async with websockets.connect(ws_url, max_size=80_000_000) as ws:
@@ -179,7 +199,7 @@ def tour(url, width, height, phone, shots=None):
                 if phone:
                     await cmd("Emulation.setTouchEmulationEnabled", enabled=True)
                 await cmd("Page.navigate", url=url)
-                for step, js, wait in STEPS:
+                for step, js, wait in steps:
                     if js:
                         await ev(f"{{ {js}; 1 }}")
                     await asyncio.sleep(wait)
@@ -198,17 +218,49 @@ def tour(url, width, height, phone, shots=None):
 
 
 @pytest.mark.parametrize("width, height, phone", [(1440, 900, False), (390, 844, True)], ids=["desktop", "phone"])
-def test_tour(monkeypatch, width, height, phone):
+def test_tour(monkeypatch, con, lib, width, height, phone):
     shots = os.environ.get("PHOTOSEARCH_SHOTS")
     if shots:
         Path(shots).mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(why, "tokens", beach_corner)
     monkeypatch.setattr(why, "COMMON", 0)  # the made-up library has too few labels to leave out the common ones
+    first = search(con, "sunset at the beach", 1)[0]["uuid"]
+    taken = con.execute("select date from photos where uuid=?", (first,)).fetchone()[0]
+    neighbor = datetime.fromisoformat(taken) + timedelta(minutes=5)
+    con.execute("update photos set date=? where uuid=?", (neighbor.isoformat(), lib["dog0"]))
+    con.commit()
     q = Path(tempfile.mkdtemp()) / "q.txt"; q.write_text("a beach at sunset\nsnow\n")
     evals.run("tour", "dims=64", n=500, k=3, queries=str(q))  # a test to judge
     s = Server(monkeypatch)
     try:
         problems = tour(f"http://localhost:{s.port}/", width, height, phone, shots)
+        assert not problems, "\n".join(problems)
+    finally:
+        s.close()
+
+
+def test_family_phone_tour(lib):
+    stories.save_review(dict(id="story-browser", title="A family weekend", made_by="you",
+                             chapters=[dict(photos=[dict(uuid=lib["beach0"], caption="At the beach")])]))
+    s = Server(lan=True, share_story="story-browser")
+    try:
+        s.httpd.RequestHandlerClass.local = lambda self: False
+        login = urlencode(dict(code=json.loads(lan.LAN_FILE.read_text())["passcode"]))
+        steps = [
+            ("signed in", "", 2),
+            ("shared photo", "if (document.getElementById('title').textContent !== 'A family weekend') throw new Error('wrong share'); "
+                             "document.querySelector('#tiles button').click()", 1),
+            ("love", "if (!document.getElementById('viewer').open || !document.getElementById('photo').naturalWidth || "
+                     "document.getElementById('caption').textContent !== 'At the beach') throw new Error('missing shared photo'); "
+                     "document.getElementById('who').value = 'Sam'; document.getElementById('pick').requestSubmit()", 1),
+            ("search", "if (document.getElementById('love').getAttribute('aria-pressed') !== 'true') throw new Error('not loved'); "
+                       "document.getElementById('close').click(); document.getElementById('query').value = 'beach'; "
+                       "document.getElementById('search').requestSubmit()", 1),
+            ("only shared results", "if (document.querySelectorAll('#tiles button').length !== 1 || "
+                                    f"!document.querySelector('#tiles img').src.includes('{lib['beach0']}')) "
+                                    "throw new Error('wrong results')", 0),
+        ]
+        problems = tour(f"http://localhost:{s.port}/login?{login}", 390, 844, True, steps=steps)
         assert not problems, "\n".join(problems)
     finally:
         s.close()

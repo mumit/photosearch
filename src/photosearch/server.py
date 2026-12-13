@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import embed, evals, folders, photos_app, smartbox, watch
+from . import embed, evals, folders, photos_app, smartbox, startup, watch
 from .config import DATA, LIBRARY, ROOT, WEB
 from .store import ThreadCon, index_library, indexed, media_root, photo_info, photos_db
 from .images import photo_jpeg
@@ -14,7 +14,7 @@ from .checks import CHECK_N, check
 from .smartbox import parse_query
 from .places import near, world
 from .people import people, person, choose as choose_portrait, face
-from .explore import days, galaxy, game_round, on_this_day, overview, photo_math, rediscover, timeline
+from .explore import around, days, galaxy, game_round, on_this_day, overview, photo_math, rediscover, timeline
 from .stories import STORY_ID, edit_review, export_name, load_review, render_review, stories, story_candidates, story_for_editor, story_uuids
 from .albums import album_preview, album_to_photos, album_view, albums, delete_album, save_album
 from .dupes import DUP_LEVELS, dupes, dupes_choose, dupes_send
@@ -27,6 +27,8 @@ from .videos import frame_list
 from .why import explain, vocab
 from .photos_app import Fetcher
 from .lan import LOGIN, LanAccess
+from .family import FamilyShare
+from .shared import user_held
 
 VIDEO_FRAME = re.compile(r"[0-9A-F-]{36}/\d{1,6}\.jpg")  # a frame kept by `photosearch videos`
 UUID_ISH = re.compile(r"[0-9A-F-]{36}")
@@ -91,25 +93,32 @@ class Checked(list):
 
 
 def cmd_serve(a):
-    httpd = make_server(a)
-    if not a.demo and not getattr(a, "no_index", False):  # new photos join searches by themselves (watch.py)
-        watch.start(lambda m: print(f"new photos: {m}", flush=True))
-    httpd.serve_forever()
+    def start_index():
+        if not a.demo and not getattr(a, "no_index", False):
+            watch.start(lambda m: print(f"new photos: {m}", flush=True))
+
+    with make_server(a, on_ready=start_index, publish=True) as httpd:
+        httpd.serve_forever()
 
 
-def make_server(a):
+def make_server(a, *, on_ready=None, publish=False):
     """The web server for `serve`'s arguments, listening but not yet answering (serve_forever does)."""
     from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
     from urllib.parse import urlparse, parse_qs
     demo = presenter_library(a) if getattr(a, "demo", False) else None
+    scopes = [(kind, selected) for kind in ("album", "photos-album", "story")
+              if (selected := getattr(a, f"share_{kind.replace('-', '_')}", None)) is not None]
+    if scopes and (not a.lan or len(scopes) != 1):
+        raise LookupError("select one collection to share with --lan")
+    scope = scopes[0] if scopes else None
     con = ThreadCon()
-    lan = LanAccess(a.port, a.new_passcode) if a.lan else None
-    allowed = {f"localhost:{a.port}", f"127.0.0.1:{a.port}"} | (lan.hosts if lan else set())
-    embed.model()  # warm up before first request
-    vocab(con)  # Photos' labels for the Why? panel: read by the model once (~30 s), then kept in the index
+    warmup = startup.Warmup(lambda: embed.model(), lambda: vocab(con), on_ready, publish)
     fetcher = Fetcher(con)
 
     split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()]
+
+    def local_search(q):
+        return getattr(a, "local_only", False) or q.get("local_only") == "1"
 
     def api_search(q):
         f = dict(person=split(q.get("person")), after=q.get("after"), before=q.get("before"), kind=q.get("kind"),
@@ -119,10 +128,13 @@ def make_server(a):
             return similar(con, q["like"], k, **f)
         if not q.get("q"):  # just filters, e.g. a person picked from the suggestions
             return best_of(con, k, **f)
-        res = search(con, q["q"], max(k, CHECK_N) if q.get("check") else k, split(q.get("exclude")), **f)
-        if q.get("check"):  # ✨ on: Jev checks the first photos (checks.py)
-            res, done = check(con, q["q"], res)
-            return Checked(res[:k], checked=done)
+        use_jev = q.get("check") and smartbox.jev_enabled(local_search(q))
+        res = search(con, q["q"], max(k, CHECK_N) if use_jev else k, split(q.get("exclude")), **f)
+        if q.get("check"):
+            if use_jev:
+                res, done = check(con, q["q"], res, local=local_search(q))
+                return Checked(res[:k], checked=done)
+            return Checked(res, checked=False)
         return res
 
     def api_eval_sheet(q):  # a blind sheet to judge (Play → Judge a test), with what the tiles need to lay out
@@ -132,11 +144,13 @@ def make_server(a):
             sh["x"], sh["y"] = ([info.get(u, dict(gone=True)) for u in sh[r]] for r in ("x", "y"))  # numbers stay put
         return sh
 
-    def api_parse(q):  # the smart search box: Jev reads it with a key, keyword rules without (smartbox.py)
-        if not q.get("q"):
-            return dict(enabled=True, jev=bool(smartbox.jev_key()))
-        filters, by = parse_query(con, q["q"])
-        return dict(enabled=True, jev=bool(smartbox.jev_key()), filters=filters, by=by)
+    def api_parse(q):
+        local = local_search(q)
+        info = dict(enabled=True, jev=smartbox.jev_enabled(local))
+        if q.get("q"):
+            filters, by = parse_query(con, q["q"], local=local)
+            info.update(filters=filters, by=by)
+        return info
 
     def api_open(q):  # reveal in Photos via AppleScript, or a folder's file in Finder (on this Mac's screen, so only for this Mac)
         import subprocess
@@ -147,7 +161,8 @@ def make_server(a):
             if p := photos_db().get_photo(uuid):
                 subprocess.run(["open", "-R", p.path])
             return {}
-        subprocess.run(["osascript", "-e", f'tell application "Photos" to spotlight media item id "{uuid}"'])
+        with user_held("photos-app"):
+            subprocess.run(["osascript", "-e", f'tell application "Photos" to spotlight media item id "{uuid}"'])
         return {}
 
     def api_info(q):
@@ -161,6 +176,7 @@ def make_server(a):
            "/api/story_photos": lambda q: story_candidates(con, q.get("id", ""), q.get("q"), q.get("like")),
            "/api/evals": lambda q: evals.runs(), "/api/eval_sheet": api_eval_sheet,
            "/api/eval_results": lambda q: evals.results(q.get("name", ""), q.get("who", "")),
+           "/api/around": lambda q: around(con, q.get("uuid", ""), q.get("window", "2h")),
            "/api/search": api_search, "/api/open": api_open, "/api/info": api_info, "/api/parse": api_parse,
            "/api/galaxy": lambda q: galaxy(con), "/api/overview": lambda q: overview(con),
            "/api/rediscover": lambda q: rediscover(con, min(60, int(q.get("n", 24)))),
@@ -185,6 +201,15 @@ def make_server(a):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *x): pass
 
+        def handle_one_request(self):
+            token = startup.REQUEST.set(warmup)
+            try:
+                super().handle_one_request()
+            except startup.Unavailable as ex:
+                self.send(json.dumps(dict(error=str(ex), startup=warmup.status())).encode(), "application/json", 503)
+            finally:
+                startup.REQUEST.reset(token)
+
         def send(self, body, ctype, code=200):
             self.send_response(code); self.send_header("content-type", ctype)
             self.send_header("cache-control", "no-store")
@@ -205,6 +230,48 @@ def make_server(a):
                 return self.send(LOGIN.encode(), "text/html; charset=utf-8")
             return self.send(json.dumps(dict(error="sign in first")).encode(), "application/json", 401)
 
+        def guest_get(self, path, q):
+            if path == "/":
+                return self.send((WEB / "family.html").read_bytes(), "text/html; charset=utf-8")
+            try:
+                if path == "/api/share":
+                    offset = int(q.get("offset", "0"))
+                    if offset < 0:
+                        raise ValueError
+                    results = share.browse(con, q.get("q", "").strip()[:300], offset)
+                    return self.send(json.dumps(dict(results=results)).encode(), "application/json")
+                if path == "/api/loved":
+                    uuid = q.get("uuid", "")
+                    share.require_member(con, uuid)
+                    return self.send(json.dumps(dict(results=loved_by(con, uuid))).encode(), "application/json")
+                parts = path.split("/")
+                if len(parts) == 3 and parts[1] in ("thumb", "photo") and parts[2].endswith(".jpg"):
+                    uuid = parts[2][:-4]
+                    share.require_member(con, uuid)
+                    data = (media_root(con) / "thumbs" / parts[2]).read_bytes() if parts[1] == "thumb" else photo_jpeg(con, uuid, px=1280)
+                    return self.send(data, "image/jpeg")
+            except (LookupError, OSError):
+                return self.send(b'{"error":"no longer shared"}', "application/json", 404)
+            except ValueError:
+                return self.send(b'{"error":"invalid request"}', "application/json", 400)
+            return self.send(b'{"error":"outside the shared collection"}', "application/json", 403)
+
+        def guest_post(self, path, raw):
+            if path != "/api/pick":
+                return self.send(b'{"error":"outside the shared collection"}', "application/json", 403)
+            try:
+                body = json.loads(raw)
+                if not isinstance(body, dict):
+                    raise ValueError("expected a pick")
+                uuid = str(body.get("uuid", ""))
+                share.require_member(con, uuid)
+                results = pick(con, uuid, body.get("who"), bool(body.get("on", True)))
+            except LookupError:
+                return self.send(b'{"error":"no longer shared"}', "application/json", 404)
+            except ValueError as ex:
+                return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 400)
+            return self.send(json.dumps(dict(results=results)).encode(), "application/json")
+
         def do_GET(self):
             u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items() if v[0]}
             if u.path in ("/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/favicon.ico"):
@@ -218,14 +285,20 @@ def make_server(a):
                     else self.send(b"forbidden", "text/plain", 403)
             if not self.gate(page=not u.path.startswith(("/api/", "/thumb/", "/photo/", "/frame/", "/face/"))):
                 return
+            if share and not self.local():
+                return self.guest_get(u.path, q)
             if u.path == "/api/open" and (demo or not self.local()):
                 return self.send(json.dumps(dict(error="Open in Photos only works on the Mac")).encode(), "application/json", 403)
             if u.path == "/":
                 # re-read, so edits show on reload; tell the page whether it's on this Mac, and (only then) how phones get in
                 server = dict(local=self.local(), lan=lan and self.local() and dict(url=lan.url, code=lan.st["passcode"]),
-                              demo=bool(demo), folder=folders.in_use())
+                              demo=bool(demo), folder=folders.in_use(), startup=warmup.status())
+                if share:
+                    server["lan"]["share"] = dict(kind=share.kind, id=share.id)
                 page = (WEB / "index.html").read_text().replace("/*SERVER*/{}", json.dumps(server).replace("</", "<\\/"), 1)
                 return self.send(page.encode(), "text/html; charset=utf-8")
+            if u.path == "/api/startup":
+                return self.send(json.dumps(dict(results=warmup.status())).encode(), "application/json")
             if u.path in STATIC:
                 return self.send((WEB / u.path.lstrip("/")).read_bytes(), STATIC[u.path])
             name = Path(u.path).name
@@ -321,9 +394,17 @@ def make_server(a):
                     return self.send(json.dumps(dict(error=str(ex) or "that's not it")).encode(), "application/json", 403)
                 self.send_response(200); self.send_header("content-type", "application/json")
                 self.send_header("set-cookie", f"ps_session={token}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Strict")
+                self.send_header("cache-control", "no-store")
                 self.send_header("content-length", "2"); self.end_headers(); return self.wfile.write(b"{}")
             if not self.gate(page=False):
                 return
+            if share and not self.local():
+                return self.guest_post(path, raw)
+            if path == "/api/startup":
+                if not self.local():
+                    return self.send(json.dumps(dict(error="Search can only be restarted on the Mac.")).encode(),
+                                     "application/json", 403)
+                return self.send(json.dumps(dict(results=warmup.start(retry=True))).encode(), "application/json")
             writes = {"/api/album": lambda b: save_album(con, b), "/api/album_preview": lambda b: album_preview(con, b), "/api/album_delete": lambda b: delete_album(str(b.get("id", ""))),
                       "/api/album_photos": lambda b: album_to_photos(con, str(b.get("id", ""))),
                       "/api/dupes": lambda b: dupes_choose(con, b),
@@ -366,13 +447,39 @@ def make_server(a):
                 return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 400)
             self.send(json.dumps(dict(results=res)).encode(), "application/json")
 
-    print(f"http://localhost:{a.port}" + (f"  (presenter mode: {demo})" if demo else ""), flush=True)
-    if lan:
-        print(f"Phones and tablets on this Wi-Fi: {lan.url}  passcode: {lan.st['passcode']}\n"
-              f"(or scan the QR code under 📱 on this Mac's page; macOS may ask to allow incoming connections: allow it)", flush=True)
     class Server(ThreadingHTTPServer):
         # A page asks for its scripts and dozens of thumbnails at once. With the default queue of 5 waiting
         # connections, the rest were reset: a photo or a whole script would go missing.
         request_queue_size = 128
         daemon_threads = True
-    return Server(("0.0.0.0" if lan else "127.0.0.1", a.port), H)
+
+        def serve_forever(self, poll_interval=0.5):
+            warmup.start()
+            super().serve_forever(poll_interval)
+
+        def server_close(self):
+            super().server_close()
+            if share:
+                share.close()
+
+    share = FamilyShare(*scope) if scope else None
+    httpd = None
+    try:
+        if share:
+            title = share.validate()  # validate the collection before listening for guests
+            scope = share.kind, share.id
+        httpd = Server(("0.0.0.0" if a.lan else "127.0.0.1", a.port), H)
+        lan = LanAccess(a.port, a.new_passcode, scope=scope) if a.lan else None
+        allowed = {f"localhost:{a.port}", f"127.0.0.1:{a.port}"} | (lan.hosts if lan else set())
+    except BaseException:
+        if httpd:
+            httpd.server_close()
+        elif share:
+            share.close()
+        raise
+    print(f"http://localhost:{a.port}" + (f"  (presenter mode: {demo})" if demo else ""), flush=True)
+    if lan:
+        print(f"Phones and tablets on this Wi-Fi: {lan.url}  passcode: {lan.st['passcode']}\n"
+              f"Sharing {'only ' + repr(title) if share else 'the full library'}. Scan the QR code under 📱 on the Mac's page.",
+              flush=True)
+    return httpd
