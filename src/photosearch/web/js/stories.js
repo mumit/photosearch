@@ -12,9 +12,9 @@ function dateRange(a, b) {
   return `${s.toLocaleDateString(undefined, md)}–${end}, ${e.getFullYear()}`;
 }
 function poster(x, acts = false) {
-  const by = { agent: `✨ by ${esc(x.agent || "an AI agent")}`, claude: "✨ by Claude", you: "✏️ by you" }[x.made_by];
+  const by = x.private ? "Private story" : { agent: `✨ by ${esc(x.agent || "an AI agent")}`, claude: "✨ by Claude", you: "✏️ by you" }[x.made_by];
   const year = x.kind === "year", next = +x.id + 1;
-  const days = x.kind === "trip" ? dateRange(x.start, x.end) + " · "
+  const days = x.private ? (x.kept_day ? dateRange(x.kept_day, x.kept_day) + " · " : "") : x.kind === "trip" ? dateRange(x.start, x.end) + " · "
     : x.kind === "own" ? (x.start.slice(0, 4) === x.end.slice(0, 4) ? dateRange(x.start, x.end) : `${x.start.slice(0, 4)}–${x.end.slice(0, 4)}`) + " · " : "";
   return `<a class="poster ${year ? "year" : ""}" href="/review/${x.id}" target="_blank" title="${x.made_by ? "play" : "make & play"}">
     ${x.cover ? `<img loading="lazy" src="/thumb/${x.cover}.jpg" alt="">` : ""}
@@ -26,6 +26,11 @@ function poster(x, acts = false) {
 views.stories = async () => {
   const r = await loadStories.fresh();
   const own = r.filter(x => x.kind === "own");
+  const lead = own.find(x => x.cover) || r.find(x => x.cover);
+  $("storylead").hidden = !lead;
+  $("storylead").innerHTML = lead ? `<a href="/review/${lead.id}" target="_blank" rel="noopener">
+    <img src="/thumb/${lead.cover}.jpg" alt="">
+    <span>▶ Play ${esc(lead.title)}</span></a>` : "";
   $("ownsec").hidden = !own.length;
   $("own").innerHTML = own.map(x => poster(x, true)).join("");
   $("trips").innerHTML = r.filter(x => x.kind === "trip").map(x => poster(x, true)).join("") || `<p class="status">No trips found yet: they need photos with locations.</p>`;

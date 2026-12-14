@@ -214,13 +214,14 @@
   <section id="judge"><div class="pad" id="jroot"></div></section>
 
   <section id="stories"><div class="pad">
-    <div class="kick">Stories</div>
-    <h1>Trips and years, told in photos</h1>
-    <p class="lede">Each one plays as a slideshow of its best, most varied moments. Trips are found from where photos were taken
-      (a run of days 75+ km from home). Without a story yet, one is made automatically the first time you play it. For a nicer one,
-      ask an AI agent, such as Claude Code: <i>“make a story of our Lisbon trip”</i>. It picks the photos and writes the chapters and captions.
-      An agent can also make a story of any photos, from any years (<i>“a photo book of Grandma for her 80th”</i>), and print it.
-      📖 makes a photo book to print, and 📅 on a year a calendar for the next, a photo a month.</p>
+    <h1>Stories</h1>
+    <div id="storylead" hidden></div>
+    <details class="storyhelp">
+      <summary>How stories work</summary>
+      <p>Play a trip or a year to see its highlights. Choose ✎ to edit, 📖 to make a photo book, or 📅 on a year for a wall calendar.
+        To keep a story from a favourite photo, open <strong>Around</strong> and choose <strong>Keep this day</strong>.
+        You can also ask an AI agent to make a story, for example <i>“make a story of our Lisbon trip”</i>.</p>
+    </details>
     <div id="ownsec" hidden><h2 class="sec">Your stories</h2><div class="pgrid" id="own"></div></div>
     <h2 class="sec">Trips</h2><div class="pgrid" id="trips"></div>
     <h2 class="sec">Years</h2><div class="pgrid" id="years"></div>
@@ -311,13 +312,49 @@
     <div><h2 id="aroundtitle">Around this photo</h2><p id="arounddate"></p></div>
     <form method="dialog"><button class="pill" autofocus>Back to photo</button></form>
   </div>
-  <div id="aroundranges" aria-label="Time range" role="group">
-    <button class="pill" data-window="2h" aria-pressed="true">2 hours</button>
-    <button class="pill" data-window="24h" aria-pressed="false">24 hours</button>
-    <button class="pill" data-window="7d" aria-pressed="false">7 days</button>
+  <div id="aroundbrowse">
+    <div id="aroundranges" aria-label="Time range" role="group">
+      <button class="pill" data-window="2h" aria-pressed="true">2 hours</button>
+      <button class="pill" data-window="24h" aria-pressed="false">24 hours</button>
+      <button class="pill" data-window="7d" aria-pressed="false">7 days</button>
+    </div>
+    <p id="aroundstatus" class="status" role="status"></p>
+    <button type="button" class="pill" id="keepdayopen" hidden>Keep this day</button>
+    <div id="aroundresults"></div>
   </div>
-  <p id="aroundstatus" class="status" role="status"></p>
-  <div id="aroundresults"></div>
+  <div id="keepday" hidden>
+    <button type="button" class="ghost" id="keepdayback">← Nearby photos</button>
+    <p id="keepdaystatus" class="status" role="status"></p>
+    <div id="keepdayedit" hidden>
+      <label class="keepfield" for="keepdaytitle">Story title</label>
+      <input id="keepdaytitle" maxlength="120">
+      <div id="keepdaypicks" class="keeptiles" aria-label="Selected photos"></div>
+      <label class="keepfield" for="keepdaycaption">What happened just after this? <span class="status">(optional caption)</span></label>
+      <textarea id="keepdaycaption" rows="2" maxlength="300"></textarea>
+      <button type="button" class="ghost" id="keepdayending" hidden>Add a Then and Now ending</button>
+      <details id="keepdaychoices">
+        <summary>Add or swap photos</summary>
+        <form id="keepdayfind">
+          <input type="search" id="keepdayquery" aria-label="Find photos" placeholder="Find photos in the library">
+          <button type="submit" class="ghost">Find</button>
+        </form>
+        <div id="keepdayfound" class="aroundtiles" aria-label="Photos you can add"></div>
+      </details>
+      <div class="keepactions">
+        <button type="button" class="ghost" id="keepdayguest">Preview as guest</button>
+        <button type="button" id="keepdaysave">Save private story</button>
+      </div>
+    </div>
+    <div id="keepdaypreview" hidden>
+      <h3 id="keepdaypreviewtitle"></h3>
+      <p class="status">Guests would see these selected photos and captions in this order.</p>
+      <div class="keeptiles" id="keepdayguesttiles"></div>
+      <button type="button" class="ghost" id="keepdayrevise">Back to selection</button>
+    </div>
+    <div id="keepdaysaved" hidden>
+      <a id="keepdaystory" class="pill" target="_blank" rel="noopener">Edit saved story ↗</a>
+    </div>
+  </div>
 </dialog>
 
 <script>const SERVER = /*SERVER*/{};</script>
@@ -325,6 +362,7 @@
 <script src="/js/search.js"></script>
 <script src="/js/home.js"></script>
 <script src="/js/stories.js"></script>
+<script src="/js/keepday.js"></script>
 <script src="/js/galaxy.js"></script>
 <script src="/js/time.js"></script>
 <script src="/js/play.js"></script>

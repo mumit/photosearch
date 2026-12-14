@@ -52,6 +52,9 @@ def date_range(start, end):
 
 def kicker(review, year="Year in review"):
     """The line under a story's title: its dates for a trip, its years for a story of any photos spanning several."""
+    if review.get("private"):
+        day = review.get("kept_day")
+        return date_range(day, day) if day else "Private story"
     if review.get("kind") == "own" and review["start"][:4] != review["end"][:4]:
         return f"{review['start'][:4]} – {review['end'][:4]}"
     return date_range(review["start"], review["end"]) if review.get("kind") in ("trip", "own") else year
@@ -222,6 +225,8 @@ def _identified(review):
 def _write_review(review, old, *, replace=False):
     """Write a new revision while the writer holds this story's lock."""
     rid = review["id"]
+    if old and old.get("private"):
+        review = dict(review, private=True)
     collection_id = None if replace else (old or {}).get("collection_id")
     if review.get("made_by") == "auto":
         # An explicitly reset preview starts a new editing lifetime.
@@ -268,7 +273,7 @@ def _with_reset_identity(preview, previous):
     return preview
 
 
-def load_review(con, rid, make=False):
+def load_review(con, rid, make=False, *, include_private=True):
     r = _read_review(rid)
     if not r or r.get("made_by") == "auto":
         if not make and not r:
@@ -276,18 +281,22 @@ def load_review(con, rid, make=False):
         generated = auto_review(con, rid)
         latest = _read_review(rid)
         r = latest if latest and latest.get("made_by") != "auto" else _with_reset_identity(generated, latest)
+    if r.get("private") and not include_private:
+        raise LookupError("no story for that ID")
     return dict(r, id=rid, kind=r.get("kind", "year"))  # year reviews saved before trips existed
 
 
-def stories(con):
+def stories(con, *, include_private=True):
     """Every trip and year, newest first: its saved review's title and author if it has one, else what was detected."""
     made = {f.stem: r for f in REVIEWS.glob("*.json") if STORY_ID.fullmatch(f.stem) and (r := saved_review(f.stem))}
+    if not include_private:
+        made = {rid: r for rid, r in made.items() if not r.get("private")}
     own = sorted((r for r in made.values() if r.get("kind") == "own"), key=lambda r: r["end"], reverse=True)
     def story(rid, start, end, **x):
         r = made.get(rid, {})
         uuids = story_uuids(r) if r else []
         present = indexed_ids(con, uuids)
-        first = next((u for u in uuids if u in present), None)
+        first = next((u for u in (r.get("anchor"), *uuids) if u in present), None)
         if x["kind"] == "own":
             x["photos"] = sum(u in present for u in uuids)
         return dict(x, id=rid, start=start, end=end, title=r.get("title", x.get("title")), made_by=r.get("made_by"), agent=r.get("agent"), edited=r.get("edited"),
@@ -300,7 +309,9 @@ def stories(con):
     out = [story(t["id"], t["start"], t["end"], kind="trip", title=t["name"], photos=t["photos"])
            for t in sorted(found.values(), key=lambda t: t["start"], reverse=True)]
     years = con.execute(f"select substr(date,1,4) y, count(*) from photos where {DATED} group by y order by y desc")
-    return ([story(r["id"], r["start"], r["end"], kind="own", title=r["title"]) for r in own] + out +
+    return ([story(r["id"], r["start"], r["end"], kind="own", title=r["title"],
+                    **({"private": True, "kept_day": r.get("kept_day")} if r.get("private") else {}))
+             for r in own] + out +
             [story(y, f"{y}-01-01", f"{y}-12-31", kind="year", title=y, photos=n) for y, n in years.fetchall()])
 
 
@@ -315,21 +326,24 @@ def story_photos(con, uuids):
     return info
 
 
-def story_for_editor(con, rid):
-    r = load_review(con, rid, make=True)
+def story_for_editor(con, rid, *, include_private=True):
+    r = load_review(con, rid, make=True, include_private=include_private)
     r = _identified(r)
     info = story_photos(con, story_uuids(r))
     scope = _draft_scope(con, rid, r)
     r.pop("collection_id", None)
     r.pop("draft_id", None)
+    r.pop("anchor", None)
     return dict(r, draft_scope=scope, chapters=[dict(c, photos=[dict(info[p["uuid"]], id=p["id"], caption=p.get("caption", ""))
                                              for p in c["photos"] if p["uuid"] in info]) for c in r["chapters"]])
 
 
-def story_candidates(con, rid, q=None, like=None, k=48):
+def story_candidates(con, rid, q=None, like=None, k=48, *, include_private=True):
     """Photos from a story's days to add or swap in: matches for q, look-alikes of like, else its highlights, topped
     up with the rest of its photos in time order when there are few (a short trip has only a handful of highlights).
     A story of any photos takes them from the whole library."""
+    if not include_private and (old := saved_review(rid)) and old.get("private"):
+        raise LookupError("no story for that ID")
     start, end, fields = story_span(con, rid)
     if fields["kind"] == "own":
         start, end = "0001-01-01", "9999-12-30"
@@ -417,7 +431,7 @@ def _editor_chapters(con, old, body):
     return _keep_positions(places, chapters.values(), retained), present
 
 
-def edit_review(con, body):
+def edit_review(con, body, *, include_private=True):
     """Apply an editor's ordered entries and explicit removals to the full story at its base revision."""
     rid = str(body.get("id", ""))
     path = review_path(rid)
@@ -429,6 +443,8 @@ def edit_review(con, body):
     preview = None if saved_review(rid) else auto_review(con, rid)
     with held(rid, directory=path.parent):
         previous = _read_review(rid)
+        if previous and previous.get("private") and not include_private:
+            raise LookupError("no story for that ID")
         authored = previous and previous.get("made_by") != "auto"
         raw = previous if authored else preview and _with_reset_identity(preview, previous)
         if not raw:
@@ -439,10 +455,10 @@ def edit_review(con, body):
 
         chapters, present = _editor_chapters(con, old, body)
         uuids = [p["uuid"] for c in chapters for p in c["photos"] if p["uuid"] in present]
-        fields = {k: old[k] for k in ("start", "end", "year") if k in old}
+        fields = {k: old[k] for k in ("start", "end", "year", "anchor", "kept_day") if k in old}
         fields.update(id=rid, kind=old.get("kind", "year"))
         if fields["kind"] == "own" and uuids and sum(len(c["photos"]) for c in chapters) == len(uuids):
-            fields = own_fields(con, rid, uuids)
+            fields.update(own_fields(con, rid, uuids))
         def text(key, length):
             return str(body.get(key) or "").strip()[:length]
         by = AUTHOR.next(author(previous if authored else None), "edit")
@@ -451,6 +467,25 @@ def edit_review(con, body):
         version = _write_review(dict(fields, title=text("title", 120) or old["title"], intro=text("intro", 300),
                                      outro=text("outro", 300), made_by=made_by, chapters=chapters, **attribution), previous)
         return dict(photos=len(uuids), chapters=len(chapters), made_by=made_by, revision=version["revision"]), uuids
+
+
+def save_private_day(con, rid, title, day, anchor, chapter):
+    """Create once so retrying after a response is lost keeps a single private story."""
+    path = review_path(rid)
+    with held(rid, directory=path.parent):
+        if old := saved_review(rid):
+            if not old.get("private") or old.get("anchor") != anchor:
+                raise ValueError("Start a new draft for this photo.")
+            previous = [(p["uuid"], p.get("caption", "")) for c in old["chapters"] for p in c["photos"]]
+            submitted = [(p["uuid"], p["caption"]) for p in chapter["photos"]]
+            if old["title"] != title or previous != submitted:
+                raise ValueError("A story was already saved from this draft. Open it from Your stories to edit it.")
+        else:
+            fields = own_fields(con, rid, [p["uuid"] for p in chapter["photos"]])
+            by = AUTHOR.next("auto", "edit")
+            _write_review(dict(fields, title=title, made_by=by, private=True, kept_day=day,
+                               anchor=anchor, chapters=[chapter]), None)
+    return dict(id=rid)
 
 
 def save_agent_review(con, rid, review, replace=False):
@@ -489,7 +524,7 @@ def render_review(con, review, embed=False):
     def src(u):
         # 1600 px: sharp on a laptop or TV, and a 27-photo story is ~13 MB, under email attachment limits
         return "data:image/jpeg;base64," + base64.b64encode(photo_jpeg(con, u, 1600, 80)).decode() if embed else f"/photo/{u}.jpg"
-    public = {k: v for k, v in review.items() if k not in ("revision", "collection_id", "draft_id")}
+    public = {k: v for k, v in review.items() if k not in ("revision", "collection_id", "draft_id", "anchor", "private", "kept_day")}
     data = dict(public, kicker=kicker(review),
                 chapters=[dict(title=c["title"], text=c.get("text", ""),
                                photos=[dict(src=src(p["uuid"]), caption=p.get("caption", ""),

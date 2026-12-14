@@ -385,6 +385,7 @@ $("lbaround").onclick = () => {
   $("aroundtitle").textContent = $("lbaround").textContent;
   $("arounddate").textContent = $("lbdate").textContent;
   $("aroundranges").hidden = false;
+  $("keepdayopen").hidden = !SERVER.local || LB.list[LB.at]?.kind !== "photo";
   $("arounddialog").showModal();
   loadAround("2h");
 };

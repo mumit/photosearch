@@ -719,3 +719,27 @@ nav#tabs { view-transition-name:dock; }
 .jres { border-collapse:collapse; margin:14px 0 6px; } .jres td, .jres th { padding:6px 14px 6px 0; text-align:left; border-bottom:1px solid var(--line); }
 .jres td + td, .jres th + th { text-align:right; } .jres th { overflow-wrap:anywhere; }
 @media (max-width: 600px) { #judge .jrow { grid-template-columns:20px repeat(var(--k), minmax(0, 1fr)); gap:4px; } #judge .jrow .zoom { width:22px; height:22px; font-size:11px; } }
+
+/* ---------- keep a day and stories cover ---------- */
+#storylead a { display:grid; position:relative; place-items:end start; min-height:clamp(180px, 35vw, 360px);
+  overflow:hidden; border-radius:18px; color:white; background:#24272d; text-decoration:none; isolation:isolate; }
+#storylead img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+#storylead a::after { content:""; position:absolute; inset:25% 0 0; background:linear-gradient(transparent, rgba(0,0,0,.8)); }
+#storylead span { position:relative; z-index:1; padding:clamp(12px, 4vw, 28px); font:600 clamp(1.3rem, 3.5vw, 2.2rem) var(--serif); }
+.storyhelp { margin:16px 0; color:var(--mut); }
+.storyhelp summary, #keepdaychoices summary { cursor:pointer; padding:8px 0; }
+.storyhelp p { max-width:65ch; }
+#aroundbrowse[hidden], #keepday[hidden], #keepday [hidden] { display:none; }
+#keepdayopen { margin-bottom:8px; }
+#keepday input, #keepday textarea { display:block; width:100%; }
+.keepfield { display:block; margin:12px 0 4px; }
+.keeptiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(125px, 1fr)); gap:8px; margin:10px 0; }
+.keeptiles figure { margin:0; min-width:0; border:1px solid var(--line); border-radius:10px; background:var(--card); overflow:hidden; }
+.keeptiles img { display:block; width:100%; aspect-ratio:4/3; object-fit:cover; }
+.keeptiles figcaption { padding:6px; overflow-wrap:anywhere; font-size:.85rem; }
+.keeptiles figcaption p { white-space:pre-wrap; }
+.keepactions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:8px 0; }
+.keeptiles .keepactions { padding:0 6px; }
+#keepdayfind { display:flex; gap:6px; margin-bottom:8px; }
+#keepdayfind input { min-width:0; }
+#keepdayending { margin:8px 0; }

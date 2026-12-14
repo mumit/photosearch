@@ -364,3 +364,62 @@ def test_story_editor_serializes_saves_and_recovers_a_conflict(lib):
         assert saved["chapters"][0]["photos"][0]["caption"] == "My new caption"
     finally:
         s.close()
+
+
+@pytest.mark.parametrize("width, height, phone", [(1440, 900, False), (390, 844, True)], ids=["desktop", "phone"])
+def test_keep_this_day_returns_to_original_photo_after_preview_and_save(con, lib, width, height, phone):
+    from test_keepday import candidate_day
+    anchor, before, after = candidate_day(con, lib)
+    s = Server()
+    try:
+        steps = [
+            ("search", "", 2),
+            ("open original", f"""
+              const tile = [...document.querySelectorAll('#grid .tile')].find(x => x.querySelector('img').src.includes('{anchor}'));
+              if (!tile) throw new Error('original missing from search');
+              tile.click();
+              document.getElementById('lbaround').focus();
+              window.keepStart = {{ hash:location.hash, y:scrollY, list:LB.list, at:LB.at }};
+              document.getElementById('lbaround').click();
+            """, 1),
+            ("preview day", "document.getElementById('keepdayopen').click()", 1),
+            ("edit story", f"""
+              const photos = [...document.querySelectorAll('#keepdaypicks img')].map(img => img.src);
+              if (photos.length !== 3 || !photos[0].includes('{before}') || !photos[1].includes('{anchor}') || !photos[2].includes('{after}'))
+                throw new Error('wrong chronological selection');
+              document.getElementById('keepdaytitle').value = 'A day with kites';
+              document.getElementById('keepdaycaption').value = 'We went for a picnic.';
+              document.getElementById('keepdayguest').click();
+            """, 1),
+            ("check guest preview", """
+              if (document.getElementById('keepdaypreview').hidden || !document.getElementById('keepdayguesttiles').textContent.includes('We went for a picnic.'))
+                throw new Error('guest preview is missing');
+              document.getElementById('keepdayrevise').click();
+              document.querySelector('#keepdaypicks [data-remove]').click();
+              if (document.querySelectorAll('#keepdaypicks img').length !== 2) throw new Error('could not revise the selection');
+              document.getElementById('keepdaysave').click();
+            """, 1),
+            ("return to original", """
+              if (document.getElementById('keepdaysaved').hidden) throw new Error('story not saved');
+              document.querySelector('#arounddialog form[method=dialog] button').click();
+            """, 1),
+            ("check return and story cover", """
+              if (location.hash !== keepStart.hash || scrollY !== keepStart.y || LB.list !== keepStart.list
+                  || LB.at !== keepStart.at || document.activeElement.id !== 'lbaround') throw new Error('original context was lost');
+              location.hash = '#stories';
+            """, 1),
+            ("cover visible", """
+              if (document.getElementById('storylead').hidden || !document.getElementById('storylead').textContent.includes('A day with kites')
+                  || document.querySelector('.storyhelp').open) throw new Error('Stories cover or instructions are missing');
+            """, 0),
+        ]
+        problems = tour(f"http://localhost:{s.port}/#search/beach", width, height, phone, steps=steps)
+        assert not problems, "\n".join(problems)
+        saves = [r for r in stories.stories(con) if r.get("private")]
+        assert len(saves) == 1
+        story = stories.saved_review(saves[0]["id"])
+        assert story["title"] == "A day with kites"
+        assert [(p["uuid"], p["caption"]) for p in story["chapters"][0]["photos"]] == [
+            (anchor, "We went for a picnic."), (after, "")]
+    finally:
+        s.close()
