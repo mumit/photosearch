@@ -296,19 +296,21 @@ suits the season"*).
 **✨ Smart search.** The search box fills in the filters from your description: *"videos of Sam in the snow last
 year, no people"* becomes person Sam, videos only, last year, without people. The chips it adds are amber, so you
 can see and remove what it understood. It reads photos or videos, a season, a time (this year, last year, a year,
-recently, long ago), no people and no selfies, with keyword rules on the Mac.
+recently, long ago), no people and no selfies, with keyword rules on the Mac. Person and place filters match
+literal substrings across capitalization and Unicode spellings. “Last winter” searches the two latest completed
+winters. Set `PHOTOSEARCH_HEMISPHERE=south` for Southern Hemisphere seasons, including the season filter.
 
 With a [TypeSafe](https://typesafe.ai) API key, Jev reads the box instead, which catches a few more ways of saying
 things (on 40 searches, 198 of 200 answers right against the rules' 196; see
 [FINDINGS.md](FINDINGS.md#smart-search-without-jev-keyword-rules-and-laya)). With a key it also checks the first 40
 photos: each is described in words (when it was taken, Photos' labels, what the model sees, how many named people,
 how bright and colourful it is) and Jev says which look right, which nudges their order. That helps most with how a
-photo looks ("black and white", "a storm"), adds about a third of a second, and says "✨ checked by Jev" by the results (see
-[FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev)). TypeSafe receives the query in both steps, with
-indexed names and unambiguous first names replaced by "someone". Other words you type, including place names,
-unrecognized names and quoted text, can still be sent. The result descriptions include the month and time of day,
+photo looks ("black and white", "a storm"), adds about a third of a second, and says when the current search was checked.
+Albums use the local ranking. TypeSafe receives the unquoted part of the query in both steps, with indexed names
+and unambiguous first names replaced by "someone". Place names and unrecognized names outside quotes can still be
+sent. Quoted words stay on the Mac and match text found in photos. The result descriptions include the month and time of day,
 Photos labels, model labels, the count of named people, image properties and flags. Photo files, stored location
-fields, stored names and text extracted by OCR are omitted from the descriptions.
+fields, stored names and text extracted by OCR are omitted from the descriptions. See [FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev).
 
 The filters show which provider is selected. Tick **Local only** to keep keyword filters on the Mac and skip Jev's
 result check, even with a key. The choice is saved in that browser. Use `photosearch serve --local-only` for every

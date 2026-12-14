@@ -68,6 +68,9 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 - Photo book: 📖 on a story, or `photosearch book`, makes a print-ready PDF (`book.py`): 300 dpi, A4 or Letter landscape, a cover, chapters opening on their first photo and the rest two to a page, photos fitted not cropped, soft photos listed, an optional bleed.
 - ✨ local-only smart search keeps both steps on the Mac with a key present. The filters identify the provider and disclose what Jev receives.
 - ✨ smart search without a key: keyword rules read the search box on the Mac when there's no Jev key, close to Jev on searches they never saw (FINDINGS.md); `photosearch eval` compares them (`search=rules`, `search=jev`).
+- Search filters handle Unicode names and places, keep quoted words out of smart filter inference, and use
+  completed seasons for “last winter.” Search results and Photo Frame show when a selection is empty. Open a photo
+  from the grid by keyboard and return focus to its tile when you close it.
 - `serve` indexes new photos while it runs (`watch.py`): it looks a minute after starting and every 15 minutes, and indexes what's new in its own low-priority process, so new photos are in searches without running `index`.
 - Open Home, search, people and story lists follow published index changes without reloading the page. Source
   verification status stays visible when search uses the last index. `--pause-lan-when-stale` pauses guest access during that gap.

@@ -3,6 +3,7 @@ import contextlib, hashlib, json, re, sqlite3, threading, time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
+from unicodedata import normalize
 
 import numpy as np
 
@@ -10,10 +11,15 @@ from . import config
 from .config import DATA, DB, DIM, LIBRARY
 
 
+def unicode_fold(value):
+    return normalize("NFC", normalize("NFC", value).casefold()) if isinstance(value, str) else None
+
+
 def db(path=None):
     path = Path(path or DB)
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(path, check_same_thread=False)
+    con.create_function("unicode_fold", 1, unicode_fold, deterministic=True)
     con.execute("pragma journal_mode=wal")  # lets `serve` read while `index` writes
     con.execute("""create table if not exists photos(
         uuid text primary key, date text, kind text, title text, place text,

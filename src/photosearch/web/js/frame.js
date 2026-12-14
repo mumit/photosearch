@@ -2,31 +2,49 @@
 // Plain scripts sharing one global scope, loaded in order by index.html; no build step.
 
 /* ---------- photo frame: a slow, endless slideshow for a spare screen (or of any set of photos) ---------- */
-const FR = { list: [], at: -1, timer: 0, ambient: false, paused: false, lock: null, hide: 0 };
+const FR = { list: [], at: -1, timer: 0, ambient: false, paused: false, lock: null, hide: 0, request: 0 };
 const FRAME_MS = 9000;
 async function openFrame({ list = null, title = "", start = 0, ambient = false } = {}) {
-  lbOff(); $("frame").classList.toggle("amb", ambient || !list); $("fpick").hidden = true; FR.picking = false;
+  const trigger = tab === "frame" ? null : document.activeElement;
+  lbOff({restoreFocus: false}); frameOff();
+  if (list && !list.length) return showFrameMessage("No photos match this photo frame.", title, trigger);
+  const request = ++FR.request;
+  FR.trigger = trigger;
+  $("frame").classList.toggle("amb", ambient || !list); $("fpick").hidden = true; FR.picking = false;
   FR.ambient = !list; FR.list = list ? [...list] : []; FR.at = start - 1; FR.paused = false; FR.title = title;
   $("frame").classList.add("on"); $("fslides").innerHTML = "";
+  $("fempty").hidden = true;
   $("ftitle").textContent = title || "Photo frame";
   let lock = null;
   try { lock = await navigator.wakeLock?.request("screen"); } catch {}  // keep the screen on
-  if (!frameOn()) { lock?.release?.().catch(() => {}); return; }  // closed while asking
+  if (!frameOn() || request !== FR.request) { lock?.release?.().catch(() => {}); return; }
   FR.lock = lock;
   document.documentElement.requestFullscreen?.().catch(() => {});
-  tick(); frameNext(); frameUI();
+  tick(); frameNext(); frameUI(); $("fclose").focus({preventScroll: true});
 }
 const frameOn = () => $("frame").classList.contains("on");
 function closeFrame() {
   if (!frameOn()) return;
+  const trigger = FR.trigger;
   frameOff();
   if (tab === "frame") location.hash = lastHash;
+  else if (trigger?.isConnected && trigger.getClientRects().length) trigger.focus({preventScroll: true});
 }
 function frameOff() {  // every way out of the frame (✕, Escape, back, another view) ends here
+  FR.request++;
   if (!frameOn()) return;
-  $("frame").classList.remove("on"); clearTimeout(FR.timer); clearInterval(FR.clock);
+  $("frame").classList.remove("on", "message"); clearTimeout(FR.timer); clearInterval(FR.clock);
   FR.lock?.release?.().catch(() => {}); FR.lock = null;
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+function showFrameMessage(message, title = "", trigger = FR.trigger) {
+  frameOff();
+  FR.list = []; FR.trigger = trigger; FR.picking = false; FR.ambient = false;
+  $("frame").classList.add("on", "message");
+  $("fslides").replaceChildren(); $("fpick").hidden = true;
+  $("ftitle").textContent = title || "Photo frame"; $("fpos").textContent = "";
+  $("fempty").textContent = message; $("fempty").hidden = false;
+  $("fclose").focus({preventScroll: true});
 }
 async function frameNext(step = 1) {
   const list = FR.list;
@@ -34,7 +52,7 @@ async function frameNext(step = 1) {
     try { list.push(...(await api("/api/rediscover", { n: 30 })).results); } catch {}
   }
   if (!frameOn() || FR.list !== list) return;
-  const n = FR.list.length; if (!n) return;
+  const n = FR.list.length; if (!n) return showFrameMessage("No photos are available for this photo frame.", FR.title);
   FR.at = FR.ambient ? Math.max(0, FR.at + step) : (FR.at + step + n) % n;
   const x = FR.list[FR.at];
   const el = document.createElement("div");
@@ -59,6 +77,7 @@ async function frameNext(step = 1) {
   if (!FR.paused) FR.timer = setTimeout(() => frameNext(), FRAME_MS);
 }
 async function refreshFrame(generation) {
+  if ($("frame").classList.contains("message")) return;
   const list = FR.list;
   const visible = await visibleFrom(list.map(x => x.uuid));
   if (generation !== IX.generation || FR.list !== list || !frameOn()) return;
@@ -66,7 +85,7 @@ async function refreshFrame(generation) {
   FR.list = list.filter(x => visible.has(x.uuid));
   FR.at = Math.max(0, FR.list.indexOf(current));
   $("fslides").replaceChildren();
-  if (!FR.list.length && !FR.ambient) return closeFrame();
+  if (!FR.list.length && !FR.ambient) return showFrameMessage("No photos match this photo frame.", FR.title);
   frameNext(0);
 }
 function tick() {
@@ -91,9 +110,9 @@ $("fprev").onclick = () => frameNext(-1);
 $("fnext").onclick = () => frameNext(1);
 $("finfo").onclick = () => { const x = FR.list[FR.at]; if (x) { framePause(true); lightbox(FR.list, FR.at); } };
 addEventListener("keydown", e => {
-  if (!$("frame").classList.contains("on") || $("lb").classList.contains("on")) return;
+  if (!frameOn() || $("lb").classList.contains("on") || editingKey(e)) return;
   if (e.key === "Escape") return FR.picking ? framePickOff() : closeFrame();
-  if (FR.picking) return;
+  if (FR.picking || $("frame").classList.contains("message")) return;
   if (e.key === " ") { e.preventDefault(); framePause(); }
   if (e.key === "ArrowRight") frameNext(1);
   if (e.key === "ArrowLeft") frameNext(-1);
@@ -105,7 +124,11 @@ let lastHash = "#home";
 const shuffled = a => { a = [...a]; for (let k = a.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [a[k], a[j]] = [a[j], a[k]]; } return a; };
 views.frame = async arg => {
   const p = new URLSearchParams((arg || "").replace(/^\?/, "")), at = location.hash;
-  let list = null, title = "";
+  const filtered = ["person", "q", "picks", "day"].some(key => p.has(key));
+  if (!filtered) return openFrame({ambient: true});
+  showFrameMessage("Finding photos…", "", null);
+  const request = FR.request, current = () => request === FR.request && location.hash === at;
+  let list = [], title = "";
   try {
     if (p.get("person")) { title = p.get("person"); list = shuffled((await api("/api/search", { person: title, k: 240 })).results); }
     else if (p.get("q")) { title = `“${p.get("q")}”`; list = shuffled((await api("/api/search", { q: p.get("q"), k: 160 })).results); }
@@ -114,9 +137,11 @@ views.frame = async arg => {
       list = shuffled((await api("/api/picks", p.get("who") ? { who: p.get("who") } : {})).results.photos);
     }
     else if (p.get("day")) { title = "On this day"; list = (await api("/api/today", {})).results.years.flatMap(y => y.photos); }
-  } catch {}
-  if (location.hash !== at) return;  // moved on while the photos loaded
-  openFrame({ list: list?.length ? list : null, title, ambient: true });
+  } catch (e) {
+    if (current()) showFrameMessage(`Couldn’t load this photo frame. ${e.message}`, title);
+    return;
+  }
+  if (current()) openFrame({ list, title, ambient: true });
 };
 async function framePick() {
   FR.picking = true; frameUI(); framePause(true);

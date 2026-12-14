@@ -12,7 +12,7 @@ function showSmartProvider() {
   $("smartlocal-option").hidden = !SMART.jev;
   $("smartprovider").textContent = !$("smart").checked ? "Smart search off"
     : SMART.jev && !$("smartlocal").checked
-    ? "TypeSafe Jev receives your query with indexed names masked and text descriptions of the top photos."
+    ? "TypeSafe Jev receives the unquoted part of your query with indexed names masked and text descriptions of the top photos."
     : "On this Mac · Smart search sends no data to Jev.";
 }
 $("smart").onchange = showSmartProvider;
@@ -73,21 +73,35 @@ function searchFor(q, extra = {}, keep = false) {
 }
 let submits = 0;  // the newest submit: an older one still waiting on ✨ drops its answer
 async function submit(how) {
-  const q = $("q").value.trim(), seq = ++submits, from = tab; closeSugg(); closePanel(); $("f").classList.remove("busy");
+  const q = $("q").value.trim(), seq = ++submits, from = location.hash, version = routeVersion;
+  const sameRoute = () => routeVersion === version && location.hash === from;
+  const current = () => seq === submits && sameRoute() && $("q").value.trim() === q;
+  closeSugg(); closePanel(); $("f").classList.remove("busy");
   how ||= { galaxy: "galaxy", time: "time" }[tab] || "search";
   if (how === "galaxy") return go("galaxy/" + encodeURIComponent(q));
   if (how === "time") return q && go("time/" + encodeURIComponent(q));
   for (const k of AUTO) F[k] = ""; AUTO = new Set();
   if (!q && !FIELDS.some(k => F[k])) return go("home");
   if (q && SMART.enabled && $("smart").checked) {
-    $("status").textContent = "understanding…"; $("f").classList.add("busy");
+    if (tab === "search") {
+      R.request++; R.key = null; R.loading = false;
+      clearSearchResults(); $("status").textContent = "understanding…";
+      $("grid").removeAttribute("aria-busy"); $("grid").style.minHeight = "";
+    }
+    $("f").classList.add("busy");
     try {
       const r = (await api("/api/parse", { q, ...smartPrivacy() })).results;
-      if (seq !== submits || tab !== from) return;  // searched again, or moved on, meanwhile
+      if (!current()) return;
       for (const [k, v] of Object.entries(r.filters || {})) if (v && FIELDS.includes(k) && !F[k]) { F[k] = v; AUTO.add(k); }
     } catch {}  // search still works without it
-    finally { if (seq === submits) $("f").classList.remove("busy"); }
+    finally {
+      if (seq === submits) {
+        $("f").classList.remove("busy");
+        if (!current() && sameRoute() && tab === "search") views.search(routeArg, {refresh: true});
+      }
+    }
   }
+  if (!current()) return;
   renderChips(); go(searchHash(q));
 }
 $("f").onsubmit = e => {
@@ -151,39 +165,61 @@ $("sugg").onclick = e => { const a = e.target.closest("a[data-k]"); if (a) { clo
 
 /* ---------- search results ---------- */
 const R = { key: null, results: [], sort: store.get("sort", "best"), k: 48, request: 0, loading: false };
-leave.search = () => { if (R.loading) { R.request++; R.key = null; R.loading = false; } };
+leave.search = () => {
+  if (R.loading) { R.request++; R.key = null; R.loading = false; }
+  $("grid").removeAttribute("aria-busy");
+  $("grid").style.minHeight = "";
+};
+function clearSearchResults() {
+  R.results = []; R.meta = null;
+  const grid = $("grid");
+  grid._list = []; grid._render = () => ""; grid.onclick = null; grid.replaceChildren();
+  $("racts").replaceChildren(); $("more").replaceChildren();
+}
 views.search = async (arg, {refresh = false} = {}) => {
+  if (refresh && $("f").classList.contains("busy")) return;
   const [qs, ps] = arg.split("?"), q = decodeURIComponent(qs || ""), p = new URLSearchParams(ps || "");
   for (const k of FIELDS) F[k] = p.get(k) || "";
   AUTO = new Set((p.get("auto") || "").split(",").filter(k => F[k]));
   if (!refresh) { $("q").value = q; renderChips(); }
   const like = p.get("like"), key = JSON.stringify([arg, $("smartlocal").checked, $("smart").checked, IX.generation]);
-  if (key === R.key) return showResults();
-  const request = ++R.request;
-  const current = () => tab === "search" && R.request === request;
+  if (key === R.key) { if (!R.loading) showResults(); return; }
+  const request = ++R.request, hash = location.hash;
+  const current = () => tab === "search" && location.hash === hash && R.request === request;
   R.key = key; R.q = q; R.like = like; R.loading = true;
   if (!refresh) R.k = 48;
   const params = R.params = { ...(like ? { like } : { q }), ...Object.fromEntries(FIELDS.filter(k => F[k]).map(k => [k, F[k]])) };
-  if (!refresh) {
-    $("rtitle").innerHTML = title(); $("status").textContent = "searching…";
-    $("racts").innerHTML = ""; $("grid").innerHTML = ""; $("more").innerHTML = "";
-    $("grid")._render = () => ""; $("grid")._list = [];
-  }
+  const grid = $("grid"), active = document.activeElement;
+  const focused = refresh && grid.contains(active) && active.closest("[data-photo]")?.dataset.photo;
+  if (refresh) grid.style.minHeight = `${grid.offsetHeight}px`;
+  clearSearchResults();
+  $("rtitle").innerHTML = title(); $("status").textContent = "searching…";
   $("grid").setAttribute("aria-busy", "true");  // until these results, or an error, are on show
   try {
     const r = await api("/api/search", { ...params, ...(R.k === 48 ? {} : { k: R.k }), ...smartResultOptions(q, like) });
     if (!current()) return;
     R.results = r.results; R.meta = r;
+    showResults();
+    if (!refresh) scrollTo(0, 0);
+    if (focused && document.activeElement === document.body) {
+      (grid.querySelector(`[data-photo="${CSS.escape(focused)}"] .tileopen`) || $("q")).focus({preventScroll: true});
+    }
   } catch (e) { if (current()) { R.key = null; $("status").textContent = e.message; } return; }
-  finally { if (current()) { R.loading = false; $("grid").removeAttribute("aria-busy"); } }
-  showResults(); if (!refresh) scrollTo(0, 0);
+  finally { if (current()) { R.loading = false; $("grid").removeAttribute("aria-busy"); $("grid").style.minHeight = ""; } }
 };
 async function moreResults() {
-  const key = R.key; R.k += 48;
-  const current = () => tab === "search" && R.key === key;
+  if (R.loading) return;
+  const request = ++R.request, hash = location.hash, generation = IX.generation, count = R.k + 48;
+  const current = () => tab === "search" && location.hash === hash && IX.generation === generation && R.request === request;
+  R.loading = true;
   $("more").innerHTML = `<span class="status">finding more…</span>`;
-  try { const r = await api("/api/search", { ...R.params, k: R.k, ...smartResultOptions(R.q, R.like) }); if (!current()) return; R.results = r.results; R.meta = r; }
+  try {
+    const r = await api("/api/search", { ...R.params, k: count, ...smartResultOptions(R.q, R.like) });
+    if (!current()) return;
+    R.k = count; R.results = r.results; R.meta = r;
+  }
   catch (e) { if (current()) $("more").innerHTML = `<span class="status">${esc(e.message)}</span>`; return; }
+  finally { if (current()) R.loading = false; }
   showResults();
 }
 function title() {
@@ -200,21 +236,22 @@ function showResults() {
   const auto = [...AUTO].map(k => CHIP[k](F[k])).join(" · ");
   $("rtitle").innerHTML = title();
   const oneDay = !R.q && !R.like && F.after && nextDay(F.after) === F.before;
-  $("status").textContent = `${r.results.length} ${R.q || R.like ? "best matches" : oneDay ? `photo${r.results.length > 1 ? "s" : ""} from this day` : "favourites, by how interesting they look"} · from ${r.total.toLocaleString()} photos · ${r.ms} ms`
-    + (auto ? ` · ✨ ${auto}` : "") + (r.checked ? " · ✨ checked by Jev" : "");
+  const n = r.results.length;
+  $("status").textContent = `${n} ${R.q || R.like ? `best ${n === 1 ? "match" : "matches"}` : oneDay ? `${n === 1 ? "photo" : "photos"} from this day` : "favourites, by how interesting they look"} · from ${r.total.toLocaleString()} photos · ${r.ms} ms`
+    + (auto ? ` · ✨ ${auto}` : "") + (r.checked ? " · Checked by Jev for this search only. Albums use the local ranking." : "");
+  const el = $("grid");
+  if (!n) {
+    el._list = []; el.onclick = null;
+    el._render = () => `<p class="status">${/["“”]/.test(R.q || "") ? "No photos matched the quoted words and current filters." : "Nothing found. Try fewer filters, or other words."}</p>`;
+    el.innerHTML = el._render(); $("racts").replaceChildren(); $("more").replaceChildren(); return;
+  }
   const albumHash = "#album/new?" + new URLSearchParams({ ...(R.q ? { q: R.q } : {}), ...Object.fromEntries(FIELDS.filter(k => F[k]).map(k => [k, F[k]])) });
   $("racts").innerHTML = `${R.like ? "" : `<a class="pill" href="${albumHash}" title="save as an album that keeps itself up to date">＋ Album</a>`}<button class="pill" id="rshow">▶ Slideshow</button>${F.person && !F.person.includes(",") ? `<a class="pill" href="#person/${encodeURIComponent(F.person)}">👤 ${esc(firstName(F.person))}'s page</a>` : ""}${R.q ? `<a class="pill" href="#time/${encodeURIComponent(R.q)}">⏳ Through the years</a><a class="pill" href="#galaxy/${encodeURIComponent(R.q)}">✦ In the galaxy</a>` : ""}
     <div class="seg"><button data-s="best" class="${R.sort === "best" ? "on" : ""}">Best match</button><button data-s="date" class="${R.sort === "date" ? "on" : ""}">By date</button></div>`;
-  $("rshow").onclick = () => openFrame({ list: $("grid")._list || r.results, title: $("rtitle").textContent });
+  $("rshow").onclick = () => { if (el._list.length) openFrame({ list: el._list, title: $("rtitle").textContent }); };
   $("more").innerHTML = r.results.length >= R.k && R.k < 480 ? `<button class="ghost" id="morebtn">Show ${Math.min(48, 480 - R.k)} more</button>` : "";
   if ($("morebtn")) $("morebtn").onclick = moreResults;
   $("racts").querySelector(".seg").onclick = e => { const s = e.target.dataset.s; if (s) { R.sort = s; store.set("sort", s); showResults(); } };
-  const el = $("grid");
-  if (!r.results.length) {
-    el._list = [];
-    el._render = () => `<p class="status">${/["“”]/.test(R.q || "") ? "No photo has the words in quotes written in it, as far as this Mac could read." : "Nothing found. Try fewer filters, or other words."}</p>`;
-    el.innerHTML = el._render(); $("rshow").disabled = true; return;
-  }
   if (R.sort === "best") { el._list = r.results; return bindGrid(el, r.results); }
   // by date: newest first, in years
   const sorted = [...r.results].sort((a, b) => (a.undated - b.undated) || b.date.localeCompare(a.date));
