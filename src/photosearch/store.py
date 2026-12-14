@@ -1,6 +1,8 @@
 """The index: photos with their vectors and what Photos knows about them, in data/index.sqlite."""
-import contextlib, hashlib, json, re, sqlite3, threading
+import contextlib, hashlib, json, re, sqlite3, threading, time
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -185,10 +187,54 @@ def scan_library(library, stamp=None, *, allow_partial=False):
 
 
 _lib = (None, None)  # (last successful scan's stamp, visible UUIDs)
+_library_lock = threading.Lock()
+_last_check = None
+
+
+class LibraryCheck(NamedTuple):
+    snapshot: tuple
+    last_checked: str | None
+    stamp_key: str | None
+
+
+def checked_library(library, *, max_age=0, indexed_at=None):
+    """Read a source at most once per polling interval, retaining the last success on a failed attempt."""
+    global _lib, _last_check
+    if not library:
+        return LibraryCheck((None, None), None, None)
+    with _library_lock:
+        now = time.monotonic()
+        checked = datetime.now(timezone.utc).isoformat()
+        prior = _last_check if _last_check and _last_check[0] == library and _last_check[3].snapshot is _lib else None
+        if prior and now - prior[1] < max_age and (not indexed_at or indexed_at <= prior[2]):
+            return prior[3]
+        try:
+            stamp = library_stamp(library)
+            if _lib[0] != stamp:
+                _, photos = scan_library(library, stamp)
+                _lib = stamp, frozenset(photos)
+            result = LibraryCheck(_lib, checked, stamp_key(stamp))
+        except Exception:
+            _lib = (None, None)
+            result = LibraryCheck(_lib, prior[3].last_checked if prior else None, None)
+        _last_check = library, now, checked, result
+        return result
 
 
 def stamp_key(stamp):
     return hashlib.sha256(repr(stamp).encode()).hexdigest()
+
+
+def record_library_scan(con, stamp):
+    """Record a complete source scan in the same transaction as its stamp."""
+    con.executemany("insert or replace into meta values(?, ?)", (
+        ("library_scan", stamp_key(stamp)), ("library_verified_at", datetime.now(timezone.utc).isoformat())))
+
+
+def bump_generation(con):
+    """Advance the published generation inside the caller's index transaction."""
+    con.execute("insert into meta values('index_generation', '1') "
+                "on conflict(key) do update set value=cast(value as int)+1")
 
 
 def library_changed(con):
@@ -200,19 +246,7 @@ def library_changed(con):
 
 def library_uuids():
     """Visible UUIDs, including an empty set after a complete empty scan. None means the source is unavailable."""
-    global _lib
-    lib = index_library()
-    if not lib:
-        return None
-    try:
-        stamp = library_stamp(lib)
-        if _lib[0] != stamp:
-            _, photos = scan_library(lib, stamp)
-            _lib = stamp, frozenset(photos)
-        return _lib[1]
-    except Exception:
-        _lib = (None, None)
-        return None
+    return checked_library(index_library()).snapshot[1]
 
 
 def register(con):

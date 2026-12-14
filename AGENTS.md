@@ -131,7 +131,8 @@ Update this section when something finishes or starts.
   measured against Photos on the demo library (FINDINGS.md). Not tried on a real folder of scans or RAW files yet.
 - **New photos while serving:** done (`watch.py`): `serve` indexes them by itself, and on a fresh install starts the
   first index itself, with progress on the page, and carries on one that stopped part way. Tried end to end on the
-  demo library, not yet on a fresh Mac.
+  demo library, not yet on a fresh Mac. The published index generation refreshes open pages. Source verification
+  is reported separately, and `--pause-lan-when-stale` can pause guests while verification is pending.
 - **Library visibility:** built. The index removes Hidden and Recently Deleted items and their cached media after
   a successful scan. The watcher checks for removals and indexes restored items. Tested with synthetic libraries.
 - **Edited assets:** built. Indexing detects a new revision, clears the photo's derived media and re-indexes it under

@@ -29,10 +29,11 @@ function frameOff() {  // every way out of the frame (✕, Escape, back, another
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 async function frameNext(step = 1) {
+  const list = FR.list;
   if (FR.ambient && FR.at + step >= FR.list.length - 2) {  // the frame never runs out: fetch more
-    try { FR.list.push(...(await api("/api/rediscover", { n: 30 })).results); } catch {}
+    try { list.push(...(await api("/api/rediscover", { n: 30 })).results); } catch {}
   }
-  if (!frameOn()) return;  // closed while that loaded
+  if (!frameOn() || FR.list !== list) return;
   const n = FR.list.length; if (!n) return;
   FR.at = FR.ambient ? Math.max(0, FR.at + step) : (FR.at + step + n) % n;
   const x = FR.list[FR.at];
@@ -42,6 +43,7 @@ async function frameNext(step = 1) {
   el.innerHTML = `<div class="hb" style="background-image:url(/thumb/${x.uuid}.jpg)"></div><img alt="" class="${(x.ar || 1) < 1.15 && innerWidth > innerHeight ? "contain" : ""}">`;
   const img = el.querySelector("img");
   img.onload = () => {
+    if (!frameOn() || FR.list !== list) return;
     $("fslides").append(el);
     requestAnimationFrame(() => { el.classList.add("on"); });
     setTimeout(() => [...$("fslides").children].slice(0, -1).forEach(o => o.remove()), 1800);
@@ -51,10 +53,21 @@ async function frameNext(step = 1) {
     $("fpos").textContent = FR.ambient ? "" : `${FR.at + 1} / ${n}`;
     sharpen(img, x.uuid);
   };
-  img.src = `/photo/${x.uuid}.jpg`;
+  img.src = assetUrl(`/photo/${x.uuid}.jpg`);
   const nx = FR.list[FR.at + 1]; if (nx) new Image().src = `/photo/${nx.uuid}.jpg`;
   clearTimeout(FR.timer);
   if (!FR.paused) FR.timer = setTimeout(() => frameNext(), FRAME_MS);
+}
+async function refreshFrame(generation) {
+  const list = FR.list;
+  const visible = await visibleFrom(list.map(x => x.uuid));
+  if (generation !== IX.generation || FR.list !== list || !frameOn()) return;
+  const current = FR.list[FR.at];
+  FR.list = list.filter(x => visible.has(x.uuid));
+  FR.at = Math.max(0, FR.list.indexOf(current));
+  $("fslides").replaceChildren();
+  if (!FR.list.length && !FR.ambient) return closeFrame();
+  frameNext(0);
 }
 function tick() {
   const t = () => { const d = new Date(); $("fclock").textContent = d.toLocaleTimeString(undefined, { hour:"numeric", minute:"2-digit" });

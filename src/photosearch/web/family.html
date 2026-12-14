@@ -55,6 +55,7 @@
   const el = id => document.getElementById(id);
   const viewer = el("viewer"), tiles = el("tiles"), status = el("status"), who = el("who"), love = el("love");
   let query = "", offset = 0, request = 0, current = null, loved = [];
+  let generation = null, paused = false;
   try { who.value = JSON.parse(localStorage.getItem("who")) || ""; } catch {}
 
   async function api(path, body) {
@@ -84,6 +85,7 @@
   }
 
   async function load(reset = false) {
+    if (paused) return;
     const id = ++request;
     if (reset) { offset = 0; tiles.replaceChildren(); }
     const params = new URLSearchParams({q: query, offset});
@@ -103,6 +105,22 @@
     } catch (error) {
       if (id === request) status.textContent = error.message;
     }
+  }
+
+  async function followShare() {
+    try {
+      const r = await api("/api/share_status");
+      const changed = generation !== null && generation !== r.generation;
+      const resumed = paused && !r.paused;
+      generation = r.generation; paused = r.paused;
+      if (paused || changed) {
+        ++request; current = null; viewer.close(); el("photo").removeAttribute("src");
+        tiles.replaceChildren(); el("more").hidden = true;
+      }
+      if (paused) status.textContent = r.message;
+      else if (changed || resumed || request === 0) load(true);
+    } catch (error) { if (!request) status.textContent = error.message; }
+    setTimeout(followShare, 15000);
   }
 
   const picker = () => who.value.trim().replace(/\s+/g, " ");
@@ -157,6 +175,6 @@
       if (current === selection) love.disabled = false;
     }
   };
-  load();
+  followShare();
 </script>
 </html>

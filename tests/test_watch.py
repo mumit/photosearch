@@ -113,6 +113,7 @@ def test_a_fresh_install_starts_its_first_index_quick(lib, con, monkeypatch, run
     assert runs[0][0] == watch.FIRST_INDEX and runs[0][0][-1] == "--quick"
     assert said[0].startswith("nothing indexed yet") and said[1].startswith("the first index is done")
     assert watch.progress(con) == dict(stage="empty", job=None, since=watch.state["since"], photos=0, quick=0, library=None,
+                                       generation=0, source=dict(state="unconfigured", last_checked=None, last_indexed=None),
                                        error=None, hint=None, video=dict(stage="ready", total=0, read=0, pending=0, failed=0))
 
 

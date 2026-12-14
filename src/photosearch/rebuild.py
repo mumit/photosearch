@@ -15,11 +15,11 @@ from .dates import apply as apply_dates
 from .images import verify_jpeg
 from .index import META_COLS, asset_source, index, index_source, meta, updated_revision
 from .shared import held
-from .store import MEDIA_PREFIX, db, library_stamp, media_root, register, scan_library, stamp_key
+from .store import MEDIA_PREFIX, bump_generation, db, library_stamp, media_root, record_library_scan, register, scan_library
 
 DERIVED = ("photos", "skipped", "clips", "videos_done", "texts", "words")
 SETTINGS = ("model", "vision_tokens", "library", "visibility", "indexed", "library_scan",
-            "visibility_cleanup", "media_generation")
+            "library_verified_at", "visibility_cleanup", "media_generation")
 CANDIDATE = "candidate.sqlite"
 CHANGED = "the library changed during the rebuild; try again"
 
@@ -125,7 +125,7 @@ def verified_stamp(stage, library, stamp, visible, media):
         if changed or source != observed_source or moved_preview or meta(p) != tuple(recorded):
             raise ValueError(CHANGED)
     with stage:
-        stage.execute("update meta set value=? where key='library_scan'", (stamp_key(final),))
+        record_library_scan(stage, final)
     return final
 
 
@@ -158,6 +158,7 @@ def publish(con, media, library, stamp):
             con.execute(f"insert into main.meta select * from rebuilt.meta where key in ({slots})", SETTINGS)
             if old_media == DATA:
                 con.execute("insert or ignore into main.meta values('retire_legacy_media', 'yes')")
+            bump_generation(con)
             apply_dates(con)
     finally:
         con.execute("detach database rebuilt")

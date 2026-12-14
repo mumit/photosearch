@@ -12,17 +12,20 @@ function avatar(p, note) {
     <b>${esc(p.name)}</b><small>${note ?? p.n.toLocaleString() + " photos"}</small></a>`;
 }
 const PV = { name: null };
-views.person = async arg => {
+views.person = async (arg, {refresh = false} = {}) => {
   const name = decodeURIComponent(arg || "");
   if (!name) return go("home");
   if (PV.name === name) return;
-  PV.name = name; scrollTo(0, 0);
+  PV.name = name;
+  const generation = IX.generation;
+  const current = () => PV.name === name && generation === IX.generation;
+  if (!refresh) scrollTo(0, 0);
   $("pv").innerHTML = `<div class="phead"><div class="pportrait skel"></div><div><div class="kick">&nbsp;</div><h1>${esc(name)}</h1></div></div>`;
   let r, best, ppl;
   try {
     [r, best, ppl] = await Promise.all([api("/api/person", { name }), api("/api/search", { person: name, k: 48 }), loadPeople().catch(() => [])]);
-  } catch (e) { $("pv").innerHTML += `<p class="status pad">${esc(e.message)}</p>`; return; }
-  if (PV.name !== name) return;
+  } catch (e) { if (current()) $("pv").innerHTML += `<p class="status pad">${esc(e.message)}</p>`; return; }
+  if (!current()) return;
   r = r.results;
   const cover = new Map(ppl.map(p => [p.name, p.cover])), years = r.years, latest = years.at(-1);
   const span = r.first.slice(0, 4) === r.last.slice(0, 4) ? r.first.slice(0, 4) : `${r.first.slice(0, 4)}–${r.last.slice(0, 4)}`;
@@ -48,12 +51,24 @@ views.person = async arg => {
 const CAL = { year: null, years: [] };
 const nextDay = d => { const [y, m, dd] = d.split("-").map(Number); return new Date(Date.UTC(y, m - 1, dd + 1)).toISOString().slice(0, 10); };
 async function showCal(year) {
-  if (!CAL.years.length) CAL.years = (await loadStories()).filter(x => x.kind === "year").map(x => +x.id).sort((a, b) => a - b);
+  const generation = IX.generation;
+  if (!CAL.years.length) {
+    const years = (await loadStories()).filter(x => x.kind === "year").map(x => +x.id).sort((a, b) => a - b);
+    if (generation !== IX.generation) return;
+    CAL.years = years;
+  }
+  if (!CAL.years.length) {
+    CAL.year = null; CAL.by = new Map();
+    $("caly").textContent = ""; $("calp").textContent = "";
+    $("cal").replaceChildren(); $("caltip").hidden = true;
+    $("calprev").disabled = $("calnext").disabled = true;
+    return;
+  }
   year = Math.min(Math.max(year ?? CAL.years.at(-1), CAL.years[0]), CAL.years.at(-1));
   CAL.year = year; $("caly").textContent = year;
   $("calprev").disabled = year <= CAL.years[0]; $("calnext").disabled = year >= CAL.years.at(-1);
   const r = (await api("/api/days", { year })).results;
-  if (CAL.year !== year) return;
+  if (CAL.year !== year || generation !== IX.generation) return;
   const by = new Map(r.days.map(x => [x.d, x])), max = Math.max(1, ...r.days.map(x => x.n));
   const jan1 = new Date(Date.UTC(year, 0, 1)), lead = jan1.getUTCDay(), cells = [], months = [];
   for (let k = 0; k < lead; k++) cells.push(`<i class="pad"></i>`);

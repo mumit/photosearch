@@ -173,6 +173,8 @@ def main():
     p.set_defaults(fn=cmd_add_to_album)
     p = sub.add_parser("serve"); p.add_argument("--port", type=int, default=8765)
     p.add_argument("--lan", action="store_true", help="let phones and tablets sign in on this network (full library unless a share is selected)")
+    p.add_argument("--pause-lan-when-stale", action="store_true", help="with --lan: pause guest access until the "
+                   "index is verified against its source library")
     share = p.add_mutually_exclusive_group()
     share.add_argument("--share-album", metavar="ID", help="with --lan: share only this saved Photosearch smart album")
     share.add_argument("--share-photos-album", metavar="UUID", help="with --lan: share only this Apple Photos album (see library --albums)")
