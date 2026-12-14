@@ -1,6 +1,7 @@
 """Smart albums: a saved search that keeps itself up to date, and learns from what you take out."""
 import json, re
 from datetime import date, datetime
+from uuid import uuid4
 
 import numpy as np
 
@@ -58,9 +59,13 @@ def album_rank(con, a, k=400):
 def album_members(con, a):
     """Everything that scores at least the album's threshold, plus what's pinned: new photos that match join by
     themselves. An album of filters only holds every photo that passes them."""
-    ranked = album_rank(con, a, k=100000)
-    t, scored = a.get("threshold"), album_vector(con, a) is not None
-    ids = [u for u, sc in ranked if not scored or t is None or sc >= t]
+    threshold = a.get("threshold")
+    if a.get("q") or a.get("pinned"):
+        # A semantic album saved without candidates has no calibrated cutoff.
+        ids = ([u for u, score in album_rank(con, a, k=100000) if score >= threshold]
+               if threshold is not None and album_vector(con, a) is not None else [])
+    else:
+        ids = [u for u, _ in album_rank(con, a, k=100000)]
     have, out = set(ids), set(a.get("removed", []))
     pinned = a.get("pinned", [])
     visible = indexed_ids(con, pinned)
@@ -69,9 +74,30 @@ def album_members(con, a):
 
 def load_album(aid):
     f = ALBUMS / f"{aid}.json"
-    if not re.fullmatch(r"[a-z0-9-]{1,60}", aid or "") or not f.exists():
+    if not re.fullmatch(r"[a-z0-9-]{1,60}", aid or ""):
         raise LookupError(f"no album {aid!r}")
-    return json.loads(f.read_text())
+    try:
+        return json.loads(f.read_text())
+    except FileNotFoundError as ex:
+        raise LookupError(f"no album {aid!r}") from ex
+
+
+def album_with_identity(aid):
+    """Give a legacy album a creation ID before editing or sharing it."""
+    album = load_album(aid)
+    if album.get("collection_id"):
+        return album
+    with held("albums"):
+        album = load_album(aid)
+        if not album.get("collection_id"):
+            album["collection_id"] = uuid4().hex
+            write_json(ALBUMS / f"{aid}.json", album, indent=1, ensure_ascii=False)
+        return album
+
+
+def require_album_identity(album, expected):
+    if expected and expected != album.get("collection_id"):
+        raise LookupError("this album has been replaced; reopen it to make changes")
 
 
 def albums(con):
@@ -86,7 +112,7 @@ def albums(con):
 
 
 def album_view(con, aid):
-    a = load_album(aid)
+    a = album_with_identity(aid)
     ids = album_members(con, a)
     info = photo_info(con, ids)
     return dict(album=a, photos=[info[u] for u in ids if u in info])
@@ -118,6 +144,7 @@ def save_album(con, body):
     new = not body.get("id")
     # an update only of an album that exists (the id names its file); a new one's id is picked when it's written
     old = {} if new else load_album(str(body["id"]))
+    require_album_identity(old, body.get("collection_id"))
     aid = (slug(name)[:50].strip("-") or "album") if new else old["id"]
     a = dict(old, id=aid, name=name, q=q, exclude=[x.strip() for x in str(body.get("exclude") or "").split(",") if x.strip()][:5],
              filters={k: v for k, v in f.items() if v}, pinned=clean(body.get("pinned")), removed=clean(body.get("removed")),
@@ -137,29 +164,37 @@ def save_album(con, body):
             while (ALBUMS / f"{aid}.json").exists():
                 aid = f"{base}-{k}"; k += 1
             a["id"] = aid
-        elif synced := load_album(aid).get("photos_album"):
-            a["photos_album"] = synced  # a copy into Photos may have finished since `old` was read
+            a["collection_id"] = uuid4().hex
+        else:
+            current = load_album(aid)
+            require_album_identity(current, old.get("collection_id"))
+            a["collection_id"] = current.get("collection_id") or uuid4().hex
+            if synced := current.get("photos_album"):
+                a["photos_album"] = synced  # a copy into Photos may have finished since `old` was read
         write_json(ALBUMS / f"{aid}.json", a, indent=1, ensure_ascii=False)
-    return dict(id=aid, n=len(album_members(con, a)))
+    return dict(id=aid, collection_id=a["collection_id"], n=len(album_members(con, a)))
 
 
-def delete_album(aid):
+def delete_album(aid, collection_id=None):
     with held("albums"):
-        load_album(aid)
+        require_album_identity(load_album(aid), collection_id)
         (ALBUMS / f"{aid}.json").unlink()
     return {}
 
 
-def album_to_photos(con, aid):
+def album_to_photos(con, aid, collection_id=None):
     """Copy the album into the Photos app (an album of the same name). Adds only what isn't there yet; renamed since
     the last copy, it's a new album in Photos, so every photo goes in."""
-    a = load_album(aid)
+    a = album_with_identity(aid)
+    require_album_identity(a, collection_id)
+    identity = a["collection_id"]
     ids, name, was = album_members(con, a), a["name"], a.get("photos_album", {})
     done = set(was.get("synced", [])) if was.get("name") == name else set()
     n = photos_app.add_to_photos_album(name, [u for u in ids if u not in done])
     with held("albums"):  # the album as it is now: it may have been edited, or deleted, while Photos was busy
         try:
             a = load_album(aid)
+            require_album_identity(a, identity)
         except LookupError:
             return dict(added=n, total=len(ids))
         a["photos_album"] = dict(name=name, synced=sorted(done | set(ids)), at=datetime.now().isoformat(timespec="seconds"))

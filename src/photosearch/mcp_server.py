@@ -208,7 +208,8 @@ def save_story(story: str, title: str, intro: str, chapters: list[Chapter], outr
     if own:
         fields = stories.own_fields(con, story, uuids)
     stories.AUTHOR.next(was, "agent replaces" if replace else "agent saves")
-    stories.save_review(dict(fields, title=title, intro=intro, outro=outro, made_by="agent", agent=agent(ctx), chapters=chapters))
+    stories.save_review(dict(fields, title=title, intro=intro, outro=outro, made_by="agent", agent=agent(ctx), chapters=chapters),
+                        replace=replace)
     # full-size copies from iCloud for photos whose local preview is tiny (~1 s each), so the slideshow is sharp
     photos_app.fetch_in_subprocess(con, [p["uuid"] for c in chapters for p in c.get("photos", [])], wait=False)
     n = sum(len(c.get("photos", [])) for c in chapters)

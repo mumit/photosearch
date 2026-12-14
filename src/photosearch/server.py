@@ -389,8 +389,10 @@ def make_server(a, *, on_ready=None, publish=False):
             if path == "/login" and lan:
                 try:
                     body = json.loads(raw[:4096])
+                    if share:
+                        share.require_current()
                     token = lan.sign_in(self.client_address[0], body.get("code", ""))
-                except (PermissionError, ValueError, AttributeError) as ex:
+                except (PermissionError, ValueError, AttributeError, LookupError) as ex:
                     return self.send(json.dumps(dict(error=str(ex) or "that's not it")).encode(), "application/json", 403)
                 self.send_response(200); self.send_header("content-type", "application/json")
                 self.send_header("set-cookie", f"ps_session={token}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Strict")
@@ -405,8 +407,9 @@ def make_server(a, *, on_ready=None, publish=False):
                     return self.send(json.dumps(dict(error="Search can only be restarted on the Mac.")).encode(),
                                      "application/json", 403)
                 return self.send(json.dumps(dict(results=warmup.start(retry=True))).encode(), "application/json")
-            writes = {"/api/album": lambda b: save_album(con, b), "/api/album_preview": lambda b: album_preview(con, b), "/api/album_delete": lambda b: delete_album(str(b.get("id", ""))),
-                      "/api/album_photos": lambda b: album_to_photos(con, str(b.get("id", ""))),
+            writes = {"/api/album": lambda b: save_album(con, b), "/api/album_preview": lambda b: album_preview(con, b),
+                      "/api/album_delete": lambda b: delete_album(str(b.get("id", "")), b.get("collection_id")),
+                      "/api/album_photos": lambda b: album_to_photos(con, str(b.get("id", "")), b.get("collection_id")),
                       "/api/dupes": lambda b: dupes_choose(con, b),
                       "/api/dupes_send": lambda b: dupes_send(con, b.get("level") if b.get("level") in DUP_LEVELS else "same"),
                       "/api/recreate": lambda b: recreate_post(con, b),
@@ -467,7 +470,8 @@ def make_server(a, *, on_ready=None, publish=False):
     try:
         if share:
             title = share.validate()  # validate the collection before listening for guests
-            scope = share.kind, share.id
+            # A grant follows this creation of the collection, even if its public ID is reused later.
+            scope = share.kind, share.id, share.identity
         httpd = Server(("0.0.0.0" if a.lan else "127.0.0.1", a.port), H)
         lan = LanAccess(a.port, a.new_passcode, scope=scope) if a.lan else None
         allowed = {f"localhost:{a.port}", f"127.0.0.1:{a.port}"} | (lan.hosts if lan else set())

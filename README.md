@@ -341,14 +341,17 @@ editor address. Save the story before sharing it.
 
 Guests can browse the chosen collection, search within it, and love photos. The Mac running the server still has
 its full Photosearch interface. Changes to collection membership take effect on the next request, as do removals
-from the index. Smart albums can gain photos by themselves as new matches arrive. For full-library access from a
-phone, use `photosearch serve --lan` without a collection flag.
+from the index. Smart albums can gain photos as new matches arrive. If a smart album had no candidates when it was saved,
+open it and review the matches before saving it again. For full-library access from a phone, use
+`photosearch serve --lan` without a collection flag.
 
 The server prints an address like `http://192.168.4.112:8765` and a passcode like `maple-river-42` (kept in `data/lan.json`).
 On the Mac's page, the 📱 button shows a QR code: scan it with a phone camera and the phone is signed in. Or open the
 address and type the passcode. Restarting with a different collection, switching between scoped and full-library
-access, or adding `--new-passcode` to your serve command makes a new passcode and signs every device out. Five wrong
-guesses lock a device out for a minute, then longer each time.
+access, or adding `--new-passcode` to your serve command makes a new passcode and signs every device out. Deleting a
+shared collection closes guest access to it. To share a replacement, start the server again with that collection
+selected and use the new passcode, even if its name and address stayed the same. The first start after upgrading
+also issues a new passcode for an existing scoped share. Five wrong guesses lock a device out for a minute, then longer each time.
 
 In Safari, **Share → Add to Home Screen** keeps it as an app with its own icon, full screen. With full-library access,
 a spare iPad makes a good photo frame: open 🖼 Photo frame and pick what it shows. *Open in Photos* only appears on the
