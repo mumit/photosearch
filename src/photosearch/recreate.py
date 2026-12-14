@@ -41,7 +41,7 @@ def ideas(con, offset=0, limit=24):
         junk = {u for v in clutter_found(con).values() for u in v}
         old = f"{datetime.now().year - AGE}"
         rows = [r for r in con.execute(f"select uuid, date, persons from photos where kind='photo' and persons!='[]' "
-                                       f"and date < ? and {DATED}", (old,))
+                                       f"and date < ? and {DATED} order by rowid", (old,))
                 if r[0] in pos and r[0] not in junk and len(json.loads(r[2])) <= MAX_NAMED]
         out = []
         if rows:
@@ -77,7 +77,8 @@ def new_shot(con, uuid, person, picked, no):
     _, M, pos = vectors(con)
     if uuid not in pos:
         return None
-    rows = [r for r in con.execute("select uuid, persons from photos where kind='photo' and date >= ?", (picked[:10],))
+    rows = [r for r in con.execute("select uuid, persons from photos where kind='photo' and date >= ? order by rowid",
+                                  (picked[:10],))
             if r[0] in pos and r[0] != uuid and r[0] not in no]
     rows = [u for u, p in rows if person in json.loads(p) or p == "[]"]
     if not rows:

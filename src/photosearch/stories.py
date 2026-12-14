@@ -68,7 +68,7 @@ def span_photos(con, start, end, home=None, exact=False):
     _, _, pos = vectors(con)
     guessed = " and uuid not in (select uuid from redated where precision != 'day')" if exact else ""
     return [r[:3] for r in con.execute(f"select uuid, date, persons, lat, lon from photos where kind='photo' and date >= ? "
-                                       f"and date < ? and {DATED}{guessed} order by date", (start, day_after(end)))
+                                       f"and date < ? and {DATED}{guessed} order by date, rowid", (start, day_after(end)))
             if r[0] in pos and not (home and r[3] is not None and km(home, (r[3], r[4])) <= AWAY_KM)]
 
 
@@ -103,7 +103,8 @@ def highlights(con, start, end, n=40, home=None, exact=False, *, exclude=()):
 def cover(con, start, end, *, exclude=()):
     """The most interesting photo between two days, for a story's card."""
     uuids, M, pos = vectors(con)
-    rows = [r[0] for r in con.execute(f"select uuid from photos where kind='photo' and date >= ? and date < ? and {DATED}",
+    rows = [r[0] for r in con.execute(f"select uuid from photos where kind='photo' and date >= ? and date < ? "
+                                      f"and {DATED} order by rowid",
                                       (start, day_after(end))) if r[0] in pos and r[0] not in exclude]
     score = interest(con)
     return max(rows, key=lambda u: score[pos[u]]) if rows else None

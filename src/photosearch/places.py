@@ -49,7 +49,7 @@ def trips(con):
     """Runs of days spent mostly AWAY_KM+ from home, newest first. Home is worked out per year, so moving house
     doesn't make the new home a trip. A day without location in the middle stays inside the trip; a day
     photographed at home ends it."""
-    rows = con.execute(f"select date, lat, lon, geo from photos where {DATED} order by date").fetchall()
+    rows = con.execute(f"select date, lat, lon, geo from photos where {DATED} order by date, rowid").fetchall()
     home = homes(rows)
     days = {}
     for d, la, lo, g in rows:

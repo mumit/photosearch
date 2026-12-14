@@ -150,7 +150,7 @@ def publish(con, media, library, stamp):
             for table in DERIVED:
                 con.execute(f"delete from main.{table}")
                 if table == "photos":
-                    con.execute(f"insert into main.photos ({columns}) select {columns} from rebuilt.photos")
+                    con.execute(f"insert into main.photos ({columns}) select {columns} from rebuilt.photos order by rowid")
                 else:
                     con.execute(f"insert into main.{table} select * from rebuilt.{table}")
             slots = ",".join("?" * len(SETTINGS))
