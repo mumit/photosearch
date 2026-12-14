@@ -2,8 +2,10 @@
 // Plain scripts sharing one global scope, loaded in order by index.html; no build step.
 
 /* ---------- smart albums: a search that keeps itself up to date, taught by taking photos out ---------- */
-const AL = { a: null, ranked: [], pinnedExtra: [], n: 0, scored: true, timer: 0, isNew: false, del: false };  // timer: a save waiting, else 0
+const AL = { a: null, ranked: [], pinnedExtra: [], n: null, scored: true, timer: 0, isNew: false,
+             del: false, pending: false, request: 0, preview: null };
 const albumSummary = a => [a.q ? `“${esc(a.q)}”` : "", ...Object.entries(a.filters || {}).filter(([, v]) => v).map(([k, v]) => esc(CHIP[k] ? CHIP[k](v) : v))].filter(Boolean).join(" · ");
+const albumItemCount = n => `${n.toLocaleString()} ${n === 1 ? "item" : "items"}`;
 views.albums = async () => {
   $("albumgrid").innerHTML = skeleton(4, .75);
   try {
@@ -11,7 +13,7 @@ views.albums = async () => {
     $("albumgrid").innerHTML = r.map(x => `<a class="poster" href="#album/${x.id}">
         ${x.cover ? `<img loading="lazy" src="/thumb/${x.cover}.jpg" alt="">` : ""}
         ${x.new ? `<span class="by">+${x.new} new since copied to ${inPhotos("Photos", "a folder")}</span>` : ""}
-        <div class="pt"><h3>${esc(x.name)}</h3><small>${x.n.toLocaleString()} photos · ${albumSummary(x)}</small></div></a>`).join("")
+        <div class="pt"><h3>${esc(x.name)}</h3><small>${albumItemCount(x.n)} · ${albumSummary(x)}</small></div></a>`).join("")
       + `<a class="poster newalb" href="#album/new"><span>＋</span><div class="pt"><h3>New album</h3><small>from any search, person or place</small></div></a>`;
   } catch (e) { $("albumgrid").innerHTML = `<p class="status">${esc(e.message)}</p>`; }
   api("/api/dupes", { limit: 3 }).then(r => {
@@ -27,49 +29,73 @@ views.albums = async () => {
 };
 views.album = async arg => {
   const [id, ps] = (arg || "").split("?");
+  const request = ++AL.request;
   clearTimeout(AL.timer); AL.timer = 0; AL.del = false; $("albdel").textContent = "Delete album";
+  $("albguest").hidden = true;
+  AL.n = null;
   if (id === "new") {  // from a search: its words and filters
     const p = new URLSearchParams(ps || ""), q = p.get("q") || "";
     const filters = Object.fromEntries(FIELDS.filter(k => k !== "exclude" && p.get(k)).map(k => [k, p.get(k)]));
     AL.a = { name: q ? q[0].toUpperCase() + q.slice(1) : filters.person || filters.place || "", q, exclude: p.get("exclude") || "", filters, pinned: [], removed: [] };
-    AL.isNew = true; AL.n = 0;
+    AL.isNew = true;
   } else {
-    try { AL.a = (await api("/api/album", { id })).results.album; } catch (e) { $("albstatus").textContent = e.message; return; }
-    AL.a.exclude = (AL.a.exclude || []).join(", "); AL.isNew = false; AL.n = null;
+    try {
+      const r = (await api("/api/album", { id })).results;
+      if (request !== AL.request || tab !== "album") return;
+      AL.a = r.album;
+    } catch (e) { $("albstatus").textContent = e.message; return; }
+    AL.isNew = false;
   }
   $("albname").value = AL.a.name; $("albq").value = AL.a.q || "";
-  $("albchips").innerHTML = Object.entries(AL.a.filters || {}).map(([k, v]) => `<span class="fchip">${esc(CHIP[k] ? CHIP[k](v) : v)}</span>`).join("");
-  $("albsave").hidden = !AL.isNew; $("albdel").hidden = AL.isNew; $("albphotos").hidden = AL.isNew || !SERVER.local;
+  const filters = Object.entries(AL.a.filters || {});
+  const exclusions = Array.isArray(AL.a.exclude) ? AL.a.exclude.join(", ") : AL.a.exclude;
+  if (exclusions) filters.push(["exclude", exclusions]);
+  $("albchips").innerHTML = filters.map(([k, v]) => `<span class="fchip">${esc(CHIP[k] ? CHIP[k](v) : v)}</span>`).join("");
+  $("albdel").hidden = AL.isNew; $("albphotos").hidden = AL.isNew || !SERVER.local;
+  $("albshare").hidden = AL.isNew || !SERVER.local;
   $("albstatus").textContent = AL.isNew ? "" : "changes save as you go";
   albumRefresh(true);
 };
 async function albumRefresh(first = false) {
   const a = AL.a;
+  const request = ++AL.request;
   if (!a.q && !Object.values(a.filters || {}).some(Boolean) && !a.pinned.length) {
-    $("albgrid").innerHTML = `<p class="status">Type what the album is of, e.g. “kids at the beach”.</p>`; $("albmiss").hidden = true; return;
+    $("albgrid").innerHTML = `<p class="status">Type what the album is of, e.g. “kids at the beach”.</p>`;
+    $("albmiss").hidden = true; $("albcut").hidden = true; $("albcount").textContent = "";
+    $("albsave").hidden = !AL.isNew; $("albsave").disabled = false; $("albsave").textContent = "Create album";
+    return;
   }
   $("albcount").textContent = "…";
   let r;
-  try { r = await post("/api/album_preview", a); } catch (e) { $("albstatus").textContent = e.message; return; }
+  try { r = await post("/api/album_preview", a); }
+  catch (e) { if (request === AL.request) $("albstatus").textContent = e.message; return; }
+  if (request !== AL.request || tab !== "album") return;
+  AL.preview = r;
   AL.ranked = r.ranked; AL.pinnedExtra = r.pinned; AL.scored = r.scored;
-  if (AL.n == null || first) {  // an existing album: where its threshold falls now; a new one: close to the best match
-    AL.n = a.threshold != null && !AL.isNew ? r.ranked.filter(x => x.score >= a.threshold - 1e-6).length
-         : Math.min(150, Math.max(10, r.ranked.filter(x => x.score >= (r.ranked[0]?.score ?? 0) - 0.07).length));
-  }
-  AL.n = Math.max(1, Math.min(AL.n, r.ranked.length));
-  $("albcut").hidden = !AL.scored;
-  Object.assign($("albn"), { min: 1, max: r.ranked.length, value: AL.n });
+  if (first) AL.pending = !AL.isNew && r.scored && a.threshold == null;
+  if (AL.n == null && r.scored && a.threshold == null) AL.n = r.suggested || null;
+  if (AL.n != null) AL.n = Math.min(AL.n, r.ranked.length) || null;
+  const savedN = r.ranked.filter(x => a.threshold != null && x.score >= a.threshold).length;
+  $("albcut").hidden = !AL.scored || !r.ranked.length;
+  Object.assign($("albn"), { min: 1, max: r.ranked.length, value: AL.n ?? (savedN || r.suggested) });
+  $("albsave").hidden = !AL.isNew && !AL.pending;
+  $("albsave").disabled = AL.pending && !r.ranked.length;
+  $("albsave").textContent = AL.pending ? "Save reviewed matches" : "Create album";
   albumRender();
 }
 function albumMembers() {
-  const top = AL.scored ? AL.ranked.slice(0, AL.n) : AL.ranked;
+  const threshold = AL.n == null ? AL.a.threshold : AL.ranked[AL.n - 1]?.score;
+  const top = AL.scored ? AL.ranked.filter(x => threshold != null && x.score >= threshold) : AL.ranked;
   const have = new Set(top.map(x => x.uuid));
-  return [...top, ...AL.ranked.slice(AL.n).filter(x => x.pinned && !have.has(x.uuid)), ...AL.pinnedExtra];
+  return [...top, ...AL.ranked.filter(x => x.pinned && !have.has(x.uuid)), ...AL.pinnedExtra];
 }
 function albumRender() {
   const a = AL.a, members = albumMembers(), inSet = new Set(members.map(x => x.uuid));
-  const miss = AL.scored ? AL.ranked.slice(AL.n).filter(x => !inSet.has(x.uuid)).slice(0, 36) : [];
-  $("albcount").textContent = `${members.length.toLocaleString()} photos`;
+  const miss = AL.scored ? AL.ranked.filter(x => !inSet.has(x.uuid)).slice(0, 36) : [];
+  const proposed = AL.ranked[AL.n - 1]?.members;
+  const total = AL.pending ? AL.preview.pinned_total : proposed ?? AL.preview.n;
+  $("albcount").textContent = albumItemCount(total) + (AL.pending ? ` · ${albumItemCount(proposed ?? total)} after review`
+    : total > members.length ? ` · ${albumItemCount(members.length)} shown` : "");
   $("albtaught").textContent = a.removed.length || a.pinned.length
     ? `taught by ${[a.removed.length && `${a.removed.length} taken out`, a.pinned.length && `${a.pinned.length} always in`].filter(Boolean).join(", ")}` : "";
   const acts = (x, inAlbum) => `<div class="tacts">${inAlbum ? `<button data-a="out" title="not this one: take it out, and find fewer like it">✕</button>` : ""}
@@ -93,31 +119,88 @@ function albumRender() {
   if (miss.length) grid($("albmissgrid"), miss, false);
 }
 function albumChanged(rerank = false) {
-  if (rerank) albumRefresh(); else albumRender();
+  if (rerank) {
+    if (AL.n == null && AL.scored && AL.a.threshold != null) {
+      AL.n = AL.ranked.filter(x => x.score >= AL.a.threshold).length || null;
+    }
+    albumRefresh();
+  } else albumRender();
   if (AL.isNew) return;
   $("albstatus").textContent = "saving…"; clearTimeout(AL.timer);
   AL.timer = setTimeout(albumSave, 800);
 }
-async function albumSave() {
+async function albumSave(confirmMatches = false) {
   clearTimeout(AL.timer); AL.timer = 0;
   const a = AL.a;
   try {
-    const r = await post("/api/album", { ...a, name: $("albname").value.trim(), q: $("albq").value.trim(), n: AL.scored ? AL.n : undefined });
+    const r = await post("/api/album", { ...a, name: $("albname").value.trim(), q: $("albq").value.trim(),
+      n: AL.scored && (!AL.pending || confirmMatches) ? AL.n : undefined, confirm_matches: confirmMatches });
     if (AL.a !== a) return false;
     a.id = r.id; a.collection_id = r.collection_id;
+    a.threshold = r.threshold;
     if (AL.isNew) { AL.isNew = false; location.replace("#album/" + r.id); }
-    else $("albstatus").textContent = `saved ✓ · ${r.n.toLocaleString()} photos`;
+    else {
+      if (AL.preview) AL.preview.n = r.n;
+      AL.pending = AL.scored && r.threshold == null;
+      if (!AL.pending) AL.n = null;
+      $("albsave").hidden = !AL.pending;
+      $("albstatus").textContent = `saved ✓ · ${albumItemCount(r.n)}`;
+      if (AL.preview) albumRender();
+      if (!$("albguest").hidden) albumGuestPreview(AL.guestView);
+    }
     return true;
   } catch (e) {
     if (AL.a === a) $("albstatus").textContent = "not saved: " + e.message;
     return false;
   }
 }
-$("albn").oninput = () => { AL.n = +$("albn").value; albumChanged(); };
+
+async function albumGuestPreview(view, append = false) {
+  const a = AL.a;
+  const request = AL.guestRequest = (AL.guestRequest || 0) + 1;
+  const offset = append ? AL.guestPhotos.length : 0;
+  AL.guestView = view;
+  const status = $("albgueststatus"), more = $("albguestmore");
+  status.textContent = "Loading guest preview…";
+  more.hidden = true;
+  try {
+    const {results: r} = await api("/api/album_share_preview", {id: a.id, view, offset});
+    if (request !== AL.guestRequest || AL.a !== a || $("albguest").hidden) return;
+    AL.guestPhotos = [...(append ? AL.guestPhotos : []), ...r.items];
+    const mode = r.mode === "fixed" ? "Fixed selection" : r.mode === "live" ? "Includes new matches" : "No active share for this album";
+    status.textContent = r.totals[view] ? mode : mode + " · No items in this view";
+    const labels = { candidate: "Proposed selection", current: "Currently shared", added: "Would add", removed: "Would remove" };
+    const views = r.mode === "fixed" ? Object.keys(labels) : r.mode === "live" ? ["candidate", "current"] : ["candidate"];
+    $("albguesttabs").innerHTML = views.map(key => `<button class="ghost" data-view="${key}" aria-pressed="${key === view}">${labels[key]} · ${r.totals[key].toLocaleString()}</button>`).join(" ");
+    const command = `photosearch serve --lan --share-album ${a.id}${SERVER.lan?.pause_when_stale ? " --pause-lan-when-stale" : ""}`;
+    const fixedAction = r.mode === "fixed" ? "To replace the shared selection" : "To start a fixed share";
+    $("albguestcommand").innerHTML = `${fixedAction}, restart with <code>${esc(command + (r.mode === "fixed" ? " --refresh-share" : ""))}</code>.
+      The fixed selection uses the matches at startup, which can change after this preview.
+      To include new matches automatically after reviewing the changes, use <code>${esc(command + " --include-new-matches")}</code>.`;
+    bindGrid($("albguestgrid"), AL.guestPhotos);
+    more.hidden = !r.more;
+  } catch (e) {
+    if (request === AL.guestRequest && AL.a === a) status.textContent = e.message;
+  }
+}
+
+$("albshare").onclick = () => {
+  $("albguest").hidden = !$("albguest").hidden;
+  if (!$("albguest").hidden) albumGuestPreview("candidate");
+};
+$("albguesttabs").onclick = e => {
+  if (e.target.dataset.view) albumGuestPreview(e.target.dataset.view);
+};
+$("albguestmore").onclick = () => albumGuestPreview(AL.guestView, true);
+
+$("albn").oninput = () => { AL.n = +$("albn").value; if (AL.pending) albumRender(); else albumChanged(); };
 $("albname").oninput = () => { AL.a.name = $("albname").value; if (!AL.isNew) albumChanged(); };
 $("albq").onchange = () => { AL.a.q = $("albq").value.trim(); AL.a.threshold = null; AL.n = null; albumChanged(true); };  // new words: start from the default size
-$("albsave").onclick = () => { if (!$("albname").value.trim()) { $("albname").focus(); $("albstatus").textContent = "give it a name first"; return; } albumSave(); };
-$("albshow").onclick = () => openFrame({ list: albumMembers(), title: AL.a.name });
+$("albsave").onclick = () => { if (!$("albname").value.trim()) { $("albname").focus(); $("albstatus").textContent = "give it a name first"; return; } albumSave(AL.pending); };
+$("albshow").onclick = () => {
+  const list = albumMembers().filter(x => !AL.pending || x.pinned || AL.pinnedExtra.some(p => p.uuid === x.uuid));
+  if (list.length) openFrame({ list, title: AL.a.name });
+};
 $("albphotos").onclick = async () => {
   const a = AL.a;
   $("albphotos").disabled = true; $("albstatus").textContent = inPhotos("copying into Photos…", "making links…");

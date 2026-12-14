@@ -313,7 +313,8 @@ def indexed(con, uuid):
 
 
 def indexed_ids(con, uuids):
-    return {u for (u,) in con.execute(f"select uuid from photos where uuid in ({','.join('?' * len(uuids))})", list(uuids))}
+    return {u for (u,) in con.execute("select uuid from photos where uuid in (select value from json_each(?))",
+                                     (json.dumps(list(uuids)),))}
 
 
 def thumbnail_stamp(path):
@@ -346,7 +347,8 @@ def aspect(uuid, thumbs):
 
 def photo_info(con, uuids):
     rows = con.execute(f"select uuid, date, kind, place, persons, lat, lon, not ({DATED}), "
-                       f"(select precision from redated r where r.uuid = photos.uuid) from photos where uuid in ({','.join('?' * len(uuids))})", list(uuids))
+                       "(select precision from redated r where r.uuid = photos.uuid) from photos "
+                       "where uuid in (select value from json_each(?))", (json.dumps(list(uuids)),))
     thumbs = media_root(con) / "thumbs"
     return {r[0]: dict(uuid=r[0], date=r[1][:10], kind=r[2], place=r[3], persons=json.loads(r[4]), lat=r[5], lon=r[6],
                        ar=aspect(r[0], thumbs), **({"undated": True} if r[7] else {}),

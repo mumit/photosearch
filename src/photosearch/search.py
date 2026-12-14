@@ -1,4 +1,7 @@
 """Search by words or by example, with filters, and how interesting each photo looks."""
+from dataclasses import dataclass
+from typing import NamedTuple
+
 import numpy as np
 
 from . import embed, text, videos
@@ -55,7 +58,13 @@ def hub_penalty(con):
     return _hubs[1]
 
 
-def rank(con, qvec, k, sounds=False, words=False, **filters):
+class Candidate(NamedTuple):
+    uuid: str
+    score: float
+    moment: dict | None = None
+
+
+def rank_candidates(con, qvec, k=None, sounds=False, words=False, **filters):
     """A video scores by its best moment (videos.py): a later frame, or with sounds, what's heard. at: when.
     words: qvec is a search for words, so photos that match everything count for less (hub_penalty)."""
     uuids, M = filtered(con, **filters)
@@ -74,12 +83,50 @@ def rank(con, qvec, k, sounds=False, words=False, **filters):
                     scores[i] = s
                     if t or heard:  # the first frame is the poster
                         at[u] = dict(at=t, heard=heard, frame=frame)
-    top = np.argsort(-scores)[:k]
-    info = photo_info(con, [uuids[i] for i in top])
-    return [dict(info[uuids[i]], score=float(scores[i]), **at.get(uuids[i], {})) for i in top if uuids[i] in info]
+    return [Candidate(uuids[i], float(scores[i]), at.get(uuids[i])) for i in np.argsort(-scores)[:k]]
+
+
+def ranked_photos(con, ranked):
+    info = photo_info(con, [p.uuid for p in ranked])
+    return [dict(info[p.uuid], score=p.score, **(p.moment or {})) for p in ranked if p.uuid in info]
+
+
+def rank(con, qvec, k, sounds=False, words=False, **filters):
+    return ranked_photos(con, rank_candidates(con, qvec, k, sounds=sounds, words=words, **filters))
 
 
 EXCLUDE_W = 0.5  # how hard `exclude` pushes away; tested on "group photos at a party" minus "a selfie"
+
+
+@dataclass(frozen=True)
+class Query:
+    terms: str
+    phrases: tuple[str, ...]
+    exclude: tuple[str, ...]
+
+    @classmethod
+    def parse(cls, words, exclude=None):
+        phrases, terms = text.quoted(words)
+        values = exclude.split(",") if isinstance(exclude, str) else exclude or []
+        return cls(terms, tuple(phrases), tuple(x.strip() for x in values if isinstance(x, str) and x.strip()))
+
+    def filters(self, con, **filters):
+        if self.phrases:
+            written = text.written_in(con, self.phrases)
+            only = filters.get("only")
+            filters["only"] = written if only is None else written.intersection(only)
+        return filters
+
+    def vector(self):
+        q = embed.embed_query(self.terms or " ".join(self.phrases))
+        for term in self.exclude:
+            q = q - EXCLUDE_W * embed.embed_query(term)
+        if self.exclude:
+            norm = np.linalg.norm(q)
+            if norm:
+                q = (q / norm).astype(np.float32)
+        return q
+
 
 def search(con, query, k=24, exclude=None, **f):
     """exclude: what the photos should NOT show ("a selfie", or a list). The model is weak at negation inside the
@@ -87,18 +134,11 @@ def search(con, query, k=24, exclude=None, **f):
     Words in "quotes" must be written in the photo (text.py), and the rest of the search ranks those photos."""
     if not con.execute("select 1 from photos limit 1").fetchone():
         return []
-    phrases, query = text.quoted(query)
-    if phrases:
-        written = text.written_in(con, phrases)
-        only = f.get("only")
-        f["only"] = written if only is None else written.intersection(only)
-        query = query or " ".join(phrases)
-    q = embed.embed_query(query)
-    for x in [exclude] if isinstance(exclude, str) else exclude or []:
-        q = q - EXCLUDE_W * embed.embed_query(x)
-    if exclude:
-        q = (q / np.linalg.norm(q)).astype(np.float32)
-    return rank(con, q, k, sounds=True, words=True, **f)
+    query = Query.parse(query, exclude)
+    filters = query.filters(con, **f)
+    if filters.get("only") == set():
+        return []
+    return rank(con, query.vector(), k, sounds=True, words=True, **filters)
 
 
 def similar(con, uuid, k=24, **f):
@@ -113,6 +153,13 @@ def season_months(hemisphere):
 
 
 SEASONS = season_months(HEMISPHERE)
+
+
+def search_filters(fields):
+    return dict(person=[x.strip() for x in (fields.get("person") or "").split(",") if x.strip()],
+                place=fields.get("place") or None, after=fields.get("after") or None,
+                before=fields.get("before") or None, kind=fields.get("kind") or None,
+                months=SEASONS.get(fields.get("season")))
 
 
 INTERESTING = ["people at a party or celebration", "a family on vacation", "a beautiful landscape", "kids playing",
@@ -135,14 +182,17 @@ def interest(con):
     return _interest[1]
 
 
-def best_of(con, k=48, **f):
+def best_candidates(con, k=None, **f):
     """No words to search for, only filters (a person, a place, a season): their most interesting photos."""
     keep, _ = filtered(con, **f)
-    uuids, _, pos = vectors(con)
+    _, _, pos = vectors(con)
     score = interest(con)
     top = sorted(keep, key=lambda u: -score[pos[u]])[:k]
-    info = photo_info(con, top)
-    return [dict(info[u], score=float(score[pos[u]])) for u in top if u in info]
+    return [Candidate(u, float(score[pos[u]])) for u in top]
+
+
+def best_of(con, k=48, **f):
+    return ranked_photos(con, best_candidates(con, k, **f))
 
 
 # Highlights never include photos that look more boring than interesting (interest below 0: ~10% of the library,

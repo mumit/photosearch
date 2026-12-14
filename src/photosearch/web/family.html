@@ -62,7 +62,7 @@
     const res = await fetch(path, body && {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
     if (res.status === 401) location.replace("/login");
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
+    if (!res.ok) throw Object.assign(new Error(data.error), {startup: data.startup});
     return data.results;
   }
 
@@ -103,7 +103,11 @@
       status.textContent = offset ? `Showing ${offset} ${offset === 1 ? "item" : "items"}`
         : query ? "No matches in this collection." : "This collection has no photos yet.";
     } catch (error) {
-      if (id === request) status.textContent = error.message;
+      if (id !== request) return;
+      status.textContent = error.message;
+      if (["idle", "loading", "labels"].includes(error.startup?.stage)) {
+        setTimeout(() => { if (id === request) load(reset); }, 1000);
+      }
     }
   }
 

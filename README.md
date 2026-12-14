@@ -364,18 +364,29 @@ Photosearch smart album, use the ID after `#album/` in its web address. For a st
 editor address. Save the story before sharing it.
 
 Guests can browse the chosen collection, search within it, and love photos. The Mac running the server still has
-its full Photosearch interface. Changes to collection membership take effect on the next request, as do removals
-from the index. Smart albums can gain photos as new matches arrive. If a smart album had no candidates when it was saved,
-open it and review the matches before saving it again. For full-library access from a phone, use
-`photosearch serve --lan` without a collection flag.
+its full Photosearch interface. Apple Photos albums and saved stories follow edits. An item removed from the index
+or explicitly removed from a smart album becomes unavailable on the next guest request.
+
+For a smart album, open **Guest preview** on the Mac to see the saved album's proposed guest selection. By default
+`--share-album` shares the selection at the start of the grant and keeps it across restarts. Use `--refresh-share`
+to replace it with the current selection and issue a new passcode. To keep a share up to date automatically, review
+**Would add** and **Would remove** in Guest preview for the fixed share, then restart with `--include-new-matches`.
+That option lets future matches join and signs guests out when switching from fixed sharing. For full-library access
+from a phone, use `photosearch serve --lan` without a collection flag.
+
+Search and smart albums use the same quoted words, exclusions and video moments. A search with only quoted words
+keeps every literal match, plus any photos pinned by hand. A semantic album saved with zero candidates holds only
+its pins until you choose **Save reviewed matches** in the album. Existing semantic cutoffs are kept on upgrade.
+The updated scoring can change which items reach them, so check Guest preview before granting access again.
 
 The server prints an address like `http://192.168.4.112:8765` and a passcode like `maple-river-42` (kept in `data/lan.json`).
 On the Mac's page, the 📱 button shows a QR code: scan it with a phone camera and the phone is signed in. Or open the
 address and type the passcode. Restarting with a different collection, switching between scoped and full-library
 access, or adding `--new-passcode` to your serve command makes a new passcode and signs every device out. Deleting a
 shared collection closes guest access to it. To share a replacement, start the server again with that collection
-selected and use the new passcode, even if its name and address stayed the same. The first start after upgrading
-also issues a new passcode for an existing scoped share. Five wrong guesses lock a device out for a minute, then longer each time.
+selected and use the new passcode, even if its name and address stayed the same. Upgrading from version 0.3.0
+issues a new passcode when you explicitly start an existing scoped share again. Smart albums shared with the same
+command after upgrading start with a fixed selection. Five wrong guesses lock a device out for a minute, then longer each time.
 
 In Safari, **Share → Add to Home Screen** keeps it as an app with its own icon, full screen. With full-library access,
 a spare iPad makes a good photo frame: open 🖼 Photo frame and pick what it shows. *Open in Photos* only appears on the

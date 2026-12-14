@@ -9,7 +9,7 @@ from . import embed, evals, folders, keepday, memory, photos_app, smartbox, star
 from .config import DATA, LIBRARY, ROOT, WEB
 from .store import ThreadCon, index_library, indexed, indexed_ids, media_root, photo_info, photos_db
 from .images import photo_jpeg
-from .search import SEASONS, best_of, search, similar
+from .search import best_of, search, search_filters, similar
 from .checks import CHECK_N, check
 from .smartbox import parse_query
 from .places import near, world
@@ -27,7 +27,7 @@ from .videos import frame_list
 from .why import explain, vocab
 from .photos_app import Fetcher
 from .lan import LOGIN, LanAccess
-from .family import FamilyShare
+from .family import FamilyShare, album_share_preview
 from .shared import user_held
 
 VIDEO_FRAME = re.compile(r"[0-9A-F-]{36}/\d{1,6}\.jpg")  # a frame kept by `photosearch videos`
@@ -115,18 +115,35 @@ def make_server(a, *, on_ready=None, publish=False):
     if scopes and (not a.lan or len(scopes) != 1):
         raise LookupError("select one collection to share with --lan")
     scope = scopes[0] if scopes else None
+    live, refresh = getattr(a, "include_new_matches", False), getattr(a, "refresh_share", False)
+    if (live or refresh) and (not scope or scope[0] != "album"):
+        raise LookupError("--include-new-matches and --refresh-share require --lan --share-album")
+    if live and refresh:
+        raise LookupError("--refresh-share applies to fixed shares")
+    fixed_album = scope and scope[0] == "album" and not live
     con = ThreadCon()
-    warmup = startup.Warmup(lambda: embed.model(), lambda: vocab(con), on_ready, publish)
-    fetcher = Fetcher(con)
+    share_error = None
 
-    split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()]
+    def prepare():
+        nonlocal share_error
+        vocab(con)
+        if fixed_album and share.fixed is None:
+            try:
+                share.fixed = lan.fixed_selection(share.capture)
+            except Exception as ex:
+                reason = str(ex) if isinstance(ex, LookupError) else type(ex).__name__
+                share_error = f"Couldn't prepare the fixed album selection ({reason})."
+                if publish:
+                    print(share_error, flush=True)
+
+    warmup = startup.Warmup(lambda: embed.model(), prepare, on_ready, publish)
+    fetcher = Fetcher(con)
 
     def local_search(q):
         return getattr(a, "local_only", False) or q.get("local_only") == "1"
 
     def api_search(q):
-        f = dict(person=split(q.get("person")), after=q.get("after"), before=q.get("before"), kind=q.get("kind"),
-                 place=q.get("place"), months=SEASONS.get(q.get("season")))
+        f = search_filters(q)
         k = int(q.get("k", 48))
         if q.get("memories") == "1" and (muted := memory.muted(con)):
             f["only"] = {u for (u,) in con.execute("select uuid from photos")} - muted
@@ -135,7 +152,7 @@ def make_server(a, *, on_ready=None, publish=False):
         if not q.get("q"):  # just filters, e.g. a person picked from the suggestions
             return best_of(con, k, **f)
         use_jev = q.get("check") and smartbox.jev_enabled(local_search(q))
-        res = search(con, q["q"], max(k, CHECK_N) if use_jev else k, split(q.get("exclude")), **f)
+        res = search(con, q["q"], max(k, CHECK_N) if use_jev else k, q.get("exclude"), **f)
         if q.get("check"):
             if use_jev:
                 res, done = check(con, q["q"], res, local=local_search(q))
@@ -333,6 +350,16 @@ def make_server(a, *, on_ready=None, publish=False):
                 return self.send(json.dumps(dict(error="Keep this day is available on the Mac.")).encode(), "application/json", 403)
             if u.path == "/api/open" and (demo or not self.local()):
                 return self.send(json.dumps(dict(error="Open in Photos only works on the Mac")).encode(), "application/json", 403)
+            if u.path == "/api/album_share_preview":
+                if not self.local():
+                    return self.send(b'{"error":"Guest preview only works on the Mac"}', "application/json", 403)
+                try:
+                    result = album_share_preview(con, q.get("id", ""), q.get("view", "candidate"), int(q.get("offset", "0")))
+                except ValueError:
+                    return self.send(b'{"error":"invalid share preview"}', "application/json", 400)
+                except LookupError as ex:
+                    return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 404)
+                return self.send(json.dumps(dict(results=result)).encode(), "application/json")
             if u.path == "/":
                 # re-read, so edits show on reload; tell the page whether it's on this Mac, and (only then) how phones get in
                 generation = con.execute("select value from meta where key='index_generation'").fetchone()
@@ -343,6 +370,10 @@ def make_server(a, *, on_ready=None, publish=False):
                     server["lan"]["pause_when_stale"] = True
                 if share:
                     server["lan"]["share"] = dict(kind=share.kind, id=share.id)
+                    if share.kind == "album":
+                        server["lan"]["share"]["mode"] = "fixed" if fixed_album else "live"
+                        if share_error:
+                            server["lan"]["share"]["error"] = share_error
                 page = (WEB / "index.html").read_text().replace("/*SERVER*/{}", json.dumps(server).replace("</", "<\\/"), 1)
                 return self.send(page.encode(), "text/html; charset=utf-8")
             if u.path == "/api/startup":
@@ -524,15 +555,19 @@ def make_server(a, *, on_ready=None, publish=False):
             if share:
                 share.close()
 
-    share = FamilyShare(*scope) if scope else None
+    share = FamilyShare(*scope, fixed_album=fixed_album) if scope else None
     httpd = None
     try:
         if share:
             title = share.validate()  # validate the collection before listening for guests
             # A grant follows this creation of the collection, even if its public ID is reused later.
             scope = share.kind, share.id, share.identity
+            if share.kind == "album":
+                scope += ("fixed" if fixed_album else "live",)
         httpd = Server(("0.0.0.0" if a.lan else "127.0.0.1", a.port), H)
-        lan = LanAccess(a.port, a.new_passcode, scope=scope) if a.lan else None
+        lan = LanAccess(a.port, a.new_passcode, scope=scope, fixed=fixed_album, refresh=refresh) if a.lan else None
+        if fixed_album:
+            share.fixed = lan.st["members"]
         allowed = {f"localhost:{a.port}", f"127.0.0.1:{a.port}"} | (lan.hosts if lan else set())
     except BaseException:
         if httpd:
