@@ -25,19 +25,19 @@ def portraits(con, rows):
     return max(cand, key=lambda r: float(M[pos[r[0]]] @ q) - 0.02 * min(r[2], 4))[0]
 
 
-def people(con, n=30):
+def people(con, n=30, *, exclude=()):
     """The most photographed people, each with a portrait, for the home page."""
     _, _, pos = vectors(con)
     count, rows = Counter(), defaultdict(list)
     for u, ps, kind, y in con.execute(f"select uuid, persons, kind, cast(substr(date,1,4) as int) from photos where persons != '[]' and {DATED}"):
-        if u not in pos:
+        if u not in pos or u in exclude:
             continue
         names = json.loads(ps)
         count.update(names)
         if kind == "photo":
             for name in names:
                 rows[name].append((u, y, len(names) - 1))
-    mine = chosen(con)
+    mine = {n: u for n, u in chosen(con).items() if u not in exclude}
     return [dict(name=p, n=c, cover=mine.get(p) or (portraits(con, rows[p]) if rows[p] else None)) for p, c in count.most_common(n)]
 
 

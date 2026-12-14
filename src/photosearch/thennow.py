@@ -17,6 +17,7 @@ import json
 
 import numpy as np
 
+from . import memory
 from .clutter import found as clutter_found
 from .store import DATED, photo_info, vectors
 
@@ -115,6 +116,8 @@ def person_pairs(con):
 def then_and_now(con, person=False):
     """The pairs for the page: then, now (photo info), how many years apart, and for the same person, who."""
     ps = person_pairs(con) if person else [(s, None, a, b) for s, a, b in pairs(con)]
+    excluded = memory.muted(con)
+    ps = [(s, n, a, b) for s, n, a, b in ps if a not in excluded and b not in excluded]
     info = photo_info(con, [u for _, _, a, b in ps for u in (a, b)])
     return [dict(then=info[a], now=info[b], years=int(info[b]["date"][:4]) - int(info[a]["date"][:4]), score=round(s, 3),
-                 **({"who": n} if n else {})) for s, n, a, b in ps]
+                 **({"who": n} if n else {})) for s, n, a, b in ps if a in info and b in info]

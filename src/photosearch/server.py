@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import embed, evals, folders, keepday, photos_app, smartbox, startup, watch
+from . import embed, evals, folders, keepday, memory, photos_app, smartbox, startup, watch
 from .config import DATA, LIBRARY, ROOT, WEB
 from .store import ThreadCon, index_library, indexed, indexed_ids, media_root, photo_info, photos_db
 from .images import photo_jpeg
@@ -128,6 +128,8 @@ def make_server(a, *, on_ready=None, publish=False):
         f = dict(person=split(q.get("person")), after=q.get("after"), before=q.get("before"), kind=q.get("kind"),
                  place=q.get("place"), months=SEASONS.get(q.get("season")))
         k = int(q.get("k", 48))
+        if q.get("memories") == "1" and (muted := memory.muted(con)):
+            f["only"] = {u for (u,) in con.execute("select uuid from photos")} - muted
         if "like" in q:
             return similar(con, q["like"], k, **f)
         if not q.get("q"):  # just filters, e.g. a person picked from the suggestions
@@ -170,7 +172,7 @@ def make_server(a, *, on_ready=None, publish=False):
         return {}
 
     story_reads = {
-        "/api/stories": lambda q, own: stories(con, include_private=own),
+        "/api/stories": lambda q, own: stories(con, include_private=own, recommendations=q.get("memories") == "1"),
         "/api/story": lambda q, own: story_for_editor(con, q.get("id", ""), include_private=own),
         "/api/story_photos": lambda q, own: story_candidates(con, q.get("id", ""), q.get("q"), q.get("like"), include_private=own),
     }
@@ -191,7 +193,8 @@ def make_server(a, *, on_ready=None, publish=False):
            "/api/search": api_search, "/api/open": api_open, "/api/info": api_info, "/api/parse": api_parse,
            "/api/galaxy": lambda q: galaxy(con), "/api/overview": lambda q: overview(con),
            "/api/rediscover": lambda q: rediscover(con, min(60, int(q.get("n", 24)))),
-           "/api/world": lambda q: world(con), "/api/people": lambda q: people(con),
+           "/api/world": lambda q: world(con),
+           "/api/people": lambda q: people(con, exclude=memory.muted(con) if q.get("memories") == "1" else ()),
            "/api/albums": lambda q: albums(con), "/api/album": lambda q: album_view(con, q.get("id", "")),
            "/api/dupes": lambda q: dupes(con, q.get("level", "same") if q.get("level") in DUP_LEVELS else "same",
                                          int(q.get("offset", 0)), min(60, int(q.get("limit", 24)))),
@@ -200,11 +203,11 @@ def make_server(a, *, on_ready=None, publish=False):
            "/api/timeline": lambda q: timeline(con, q.get("q", ""), int(q.get("per", 1)), q.get("person")),
            "/api/game": lambda q: game_round(con, q.get("mode", "year")),
            "/api/clutter": lambda q: clutter(con, q.get("kind"), int(q.get("offset", 0)), min(200, int(q.get("limit", 60)))),
-           "/api/undated": lambda q: next_group(con, (q.get("skip") or "").split("|")),
+           "/api/undated": lambda q: next_group(con, (q.get("skip") or "").split("|"), exclude=memory.muted(con)),
            "/api/frames": lambda q: frame_list(con, q.get("uuid", "")),
            "/api/recreate": lambda q: recreate_ideas(con, int(q.get("offset", 0)), min(60, int(q.get("limit", 24)))) if q.get("view") == "ideas" else recreations(con),
            "/api/why": lambda q: explain(con, q.get("q", ""), q.get("uuid", "")),
-           "/api/picks": lambda q: picks(con, q.get("who")), "/api/loved": lambda q: loved_by(con, q.get("uuid", "")),
+           "/api/picks": lambda q: picks(con, q.get("who"), exclude=memory.muted(con) if q.get("memories") == "1" else ()), "/api/loved": lambda q: loved_by(con, q.get("uuid", "")),
            "/api/thennow": lambda q: then_and_now(con, q.get("by") == "person"),
            "/api/visible": lambda q: sorted(indexed_ids(con, q.get("uuids", "").split(",")[:150])),
            "/api/math": lambda q: photo_math(con, q["base"], q.get("plus", ""), q.get("minus", ""),
@@ -320,6 +323,12 @@ def make_server(a, *, on_ready=None, publish=False):
                 return self.paused_response()
             if share and not self.local():
                 return self.guest_get(u.path, q)
+            if u.path == "/api/memory_status":
+                return self.send(json.dumps(dict(results=memory.status(self.local()))).encode(), "application/json")
+            if u.path == "/api/memory":
+                if not self.local():
+                    return self.send(json.dumps(dict(error="Memory preferences are available on the Mac.")).encode(), "application/json", 403)
+                return self.send(json.dumps(dict(results=memory.rule_list(con))).encode(), "application/json")
             if u.path == "/api/keep_day" and not self.local():
                 return self.send(json.dumps(dict(error="Keep this day is available on the Mac.")).encode(), "application/json", 403)
             if u.path == "/api/open" and (demo or not self.local()):
@@ -449,9 +458,12 @@ def make_server(a, *, on_ready=None, publish=False):
                     return self.send(json.dumps(dict(error="Search can only be restarted on the Mac.")).encode(),
                                      "application/json", 403)
                 return self.send(json.dumps(dict(results=warmup.start(retry=True))).encode(), "application/json")
+            if path == "/api/memory" and not self.local():
+                return self.send(json.dumps(dict(error="Memory preferences are available on the Mac.")).encode(), "application/json", 403)
             if path == "/api/keep_day" and not self.local():
                 return self.send(json.dumps(dict(error="Keep this day is available on the Mac.")).encode(), "application/json", 403)
-            writes = {"/api/keep_day": lambda b: keepday.save_day(con, b),
+            writes = {"/api/memory": lambda b: memory.change(con, b),
+                      "/api/keep_day": lambda b: keepday.save_day(con, b),
                       "/api/album": lambda b: save_album(con, b), "/api/album_preview": lambda b: album_preview(con, b),
                       "/api/album_delete": lambda b: delete_album(str(b.get("id", "")), b.get("collection_id")),
                       "/api/album_photos": lambda b: album_to_photos(con, str(b.get("id", "")), b.get("collection_id")),

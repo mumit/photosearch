@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import numpy as np
 
+from . import memory
 from .config import DATA, WEB
 from .states import Machine
 from .store import DATED, index_library, indexed_ids, photo_info, vectors
@@ -71,16 +72,16 @@ def span_photos(con, start, end, home=None, exact=False):
             if r[0] in pos and not (home and r[3] is not None and km(home, (r[3], r[4])) <= AWAY_KM)]
 
 
-def highlights(con, start, end, n=40, home=None, exact=False):
+def highlights(con, start, end, n=40, home=None, exact=False, *, exclude=()):
     """A varied set of the best photos taken from day start to day end (inclusive), in date order: candidates for a
     review (home as in span_photos). Greedy pick of the most interesting photo (family photos count a little extra),
     skipping near-duplicates of anything already picked and spreading picks across events (runs of photos with no
     day-long gap)."""
     uuids, M, pos = vectors(con)
-    rows = span_photos(con, start, end, home, exact)
+    rows = [r for r in span_photos(con, start, end, home, exact) if r[0] not in exclude]
     if not rows:
         return []
-    times = [datetime.fromisoformat(r[1]) for r in rows]
+    times = [datetime.fromisoformat(r[1]).replace(tzinfo=None) for r in rows]
     event = np.cumsum([0] + [(b - a).total_seconds() > 86400 for a, b in zip(times, times[1:])])
     V = M[[pos[r[0]] for r in rows]]
     score = interest(con)[[pos[r[0]] for r in rows]]
@@ -99,11 +100,11 @@ def highlights(con, start, end, n=40, home=None, exact=False):
     return [dict(info[rows[i][0]], event=int(event[i]), interest=round(float(score[i]), 3)) for i in sorted(picked)]
 
 
-def cover(con, start, end):
+def cover(con, start, end, *, exclude=()):
     """The most interesting photo between two days, for a story's card."""
     uuids, M, pos = vectors(con)
     rows = [r[0] for r in con.execute(f"select uuid from photos where kind='photo' and date >= ? and date < ? and {DATED}",
-                                      (start, day_after(end))) if r[0] in pos]
+                                      (start, day_after(end))) if r[0] in pos and r[0] not in exclude]
     score = interest(con)
     return max(rows, key=lambda u: score[pos[u]]) if rows else None
 
@@ -145,9 +146,9 @@ def story_home(con, fields):
     return homes(con.execute("select date, lat, lon from photos where substr(date,1,4) = ?", (fields["start"][:4],)).fetchall()).get(fields["start"][:4])
 
 
-def story_highlights(con, rid, n=40):
+def story_highlights(con, rid, n=40, *, exclude=()):
     start, end, fields = story_span(con, rid)
-    return highlights(con, start, end, n, story_home(con, fields))
+    return highlights(con, start, end, n, story_home(con, fields), exclude=exclude)
 
 
 def auto_review(con, rid, n=30):
@@ -156,7 +157,7 @@ def auto_review(con, rid, n=30):
     start, end, fields = story_span(con, rid)
     trip = fields["kind"] == "trip"
     chapters = []
-    for h in story_highlights(con, rid, min(n, max(12, find_trip(con, rid)["photos"] // 10)) if trip else n):
+    for h in story_highlights(con, rid, min(n, max(12, find_trip(con, rid)["photos"] // 10)) if trip else n, exclude=memory.muted(con)):
         key = h["date"] if trip else MONTHS[int(h["date"][5:7]) - 1]
         if not chapters or chapters[-1]["key"] != key:
             chapters.append(dict(key=key, photos=[], places=Counter()))
@@ -286,21 +287,22 @@ def load_review(con, rid, make=False, *, include_private=True):
     return dict(r, id=rid, kind=r.get("kind", "year"))  # year reviews saved before trips existed
 
 
-def stories(con, *, include_private=True):
+def stories(con, *, include_private=True, recommendations=False):
     """Every trip and year, newest first: its saved review's title and author if it has one, else what was detected."""
     made = {f.stem: r for f in REVIEWS.glob("*.json") if STORY_ID.fullmatch(f.stem) and (r := saved_review(f.stem))}
     if not include_private:
         made = {rid: r for rid, r in made.items() if not r.get("private")}
+    excluded = memory.muted(con)
     own = sorted((r for r in made.values() if r.get("kind") == "own"), key=lambda r: r["end"], reverse=True)
     def story(rid, start, end, **x):
         r = made.get(rid, {})
         uuids = story_uuids(r) if r else []
         present = indexed_ids(con, uuids)
-        first = next((u for u in (r.get("anchor"), *uuids) if u in present), None)
+        first = next((u for u in (r.get("anchor"), *uuids) if u in present and u not in excluded), None)
         if x["kind"] == "own":
             x["photos"] = sum(u in present for u in uuids)
         return dict(x, id=rid, start=start, end=end, title=r.get("title", x.get("title")), made_by=r.get("made_by"), agent=r.get("agent"), edited=r.get("edited"),
-                    cover=first if x["kind"] == "own" else first or cover(con, start, end))
+                    cover=first if r or x["kind"] == "own" else cover(con, start, end, exclude=excluded))
     found = {t["id"]: t for t in trips(con)}
     for rid, r in made.items():  # a saved trip that new photos have since merged into another, or moved
         if r.get("kind") == "trip" and rid not in found:
@@ -309,10 +311,15 @@ def stories(con, *, include_private=True):
     out = [story(t["id"], t["start"], t["end"], kind="trip", title=t["name"], photos=t["photos"])
            for t in sorted(found.values(), key=lambda t: t["start"], reverse=True)]
     years = con.execute(f"select substr(date,1,4) y, count(*) from photos where {DATED} group by y order by y desc")
-    return ([story(r["id"], r["start"], r["end"], kind="own", title=r["title"],
+    items = ([story(r["id"], r["start"], r["end"], kind="own", title=r["title"],
                     **({"private": True, "kept_day": r.get("kept_day")} if r.get("private") else {}))
              for r in own] + out +
             [story(y, f"{y}-01-01", f"{y}-12-31", kind="year", title=y, photos=n) for y, n in years.fetchall()])
+    if not excluded:
+        return items
+    if recommendations:
+        return [r for r in items if r["cover"] and not (r["id"] in made and excluded.intersection(story_uuids(made[r["id"]])))]
+    return [r for r in items if r["made_by"] or r["cover"]]
 
 
 def story_photos(con, uuids):

@@ -60,6 +60,7 @@ $("keepdayopen").onclick = async () => {
     const { results } = await api("/api/keep_day", { uuid: anchor });
     if (keepDay !== state) return;
     Object.assign(state, results);
+    state.automatic = new Set(state.picks.map(p => p.uuid));
     $("keepdaytitle").value = state.title;
     $("keepdaycaption").value = "";
     $("keepdaychoices").open = !state.day;
@@ -74,6 +75,7 @@ function keepDayAdd(p) {
   if (!p || picks.length >= limit || picks.some(x => x.uuid === p.uuid)) return;
   const time = x => Date.parse(x.taken || x.date);
   const index = day ? picks.findIndex(x => time(x) > time(p)) : -1;
+  keepDay.automatic.delete(p.uuid);
   picks.splice(index < 0 ? picks.length : index, 0, p);
   keepDayRender();
 }
@@ -83,6 +85,7 @@ $("keepdaypicks").onclick = e => {
   if (!remove && !move) return;
   if (remove) {
     const [p] = keepDay.picks.splice(+remove.dataset.remove, 1);
+    keepDay.automatic.delete(p.uuid);
     if (!keepDay.choices.some(x => x.uuid === p.uuid) && p.uuid !== keepDay.ending?.uuid) keepDay.choices.unshift(p);
   } else {
     const at = +move.dataset.at, to = at + +move.dataset.move;
@@ -139,3 +142,34 @@ $("keepdaysave").onclick = async () => {
     if (keepDay === state) $("keepdayedit").inert = false;
   }
 };
+
+
+addEventListener("memorychange", async () => {
+  const state = keepDay, epoch = memoryEpoch;
+  if (!state?.automatic || $("keepdayedit").inert || !$("keepdaysaved").hidden) return;
+  const showingPreview = !$("keepdaypreview").hidden;
+  $("keepdayguesttiles").replaceChildren();
+  if (showingPreview) keepDayScreen("edit");
+  state.picks = state.picks.filter(p => p.uuid === state.anchor || !state.automatic.has(p.uuid));
+  const automatic = state.automatic;
+  const prior = state.picks;
+  if (!state.query) state.choices = [];
+  state.ending = null;
+  keepDayRender();
+  try {
+    const { results } = await api("/api/keep_day", { uuid: state.anchor });
+    if (keepDay !== state || epoch !== memoryEpoch || state.picks !== prior) return;
+    const manual = new Set(prior.map(p => p.uuid));
+    for (const p of results.picks) {
+      if (automatic.has(p.uuid) && !manual.has(p.uuid) && state.picks.length < state.limit) {
+        keepDayAdd(p);
+        automatic.add(p.uuid);
+      }
+    }
+    if (!state.query) state.choices = results.choices;
+    state.ending = results.ending;
+    keepDayRender();
+  } catch (e) {
+    if (keepDay === state && epoch === memoryEpoch) $("keepdaystatus").textContent = e.message;
+  }
+});

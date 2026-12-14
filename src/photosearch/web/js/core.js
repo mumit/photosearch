@@ -91,13 +91,13 @@ const PLACEHOLDER = { home: "Search your photos… e.g. “kids in the snow”",
 const composingKey = e => e.isComposing || e.keyCode === 229;
 const editingKey = e => composingKey(e) || e.target?.isContentEditable || e.target?.matches?.("input, textarea, select");
 addEventListener("keydown", e => {  // "?": the shortcuts
-  if ($("arounddialog").open || editingKey(e)) return;
+  if (document.querySelector("dialog[open]") || editingKey(e)) return;
   if (e.key === "?") $("keys").hidden = !$("keys").hidden;
   else if (e.key === "Escape") $("keys").hidden = true;
 });
 $("keys").onclick = () => { $("keys").hidden = true; };
 addEventListener("keydown", e => {  // "/" or ⌘K: to the search box from anywhere
-  if ($("arounddialog").open || editingKey(e)) return;
+  if (document.querySelector("dialog[open]") || editingKey(e)) return;
   if (e.key === "/" || ((e.metaKey || e.ctrlKey) && e.key === "k")) {
     e.preventDefault(); lbOff(); $("q").focus(); $("q").select();
   }
@@ -241,7 +241,7 @@ $("lbfilm").onclick = e => {
 };
 function lbOff({restoreFocus = true} = {}) {
   const opened = $("lb").classList.contains("on"), restore = LB.restore;
-  $("arounddialog").close(); LB.aroundReturn = null;
+  $("arounddialog").close(); $("memorydialog").close(); LB.aroundReturn = null;
   $("lb").classList.remove("on"); LB.simsFor = null; WHY.on = false; whyClear(); $("lbwho").hidden = true;
   if (opened && restoreFocus && restore) {
     const replacement = restore.container?.querySelector(`[data-photo="${CSS.escape(restore.uuid)}"] .tileopen`);
@@ -365,14 +365,14 @@ $("lbopen").hidden = !SERVER.local || SERVER.demo;  // it opens Photos on the Ma
 $("lbopen").onclick = () => fetch("/api/open?uuid=" + LB.list[LB.at].uuid);
 $("lbmoreactions").onclick = e => {
   const action = e.target.closest("button");
-  if (!action) return;
+  if (!action || document.querySelector("dialog[open]")) return;
   const focused = document.activeElement === action;
   $("lbmore").open = false;
   if (focused) $("lbmore").querySelector("summary").focus();
 };
 addEventListener("keydown", e => {
   const viewer = $("lb");
-  if (!viewer.classList.contains("on") || $("arounddialog").open || composingKey(e)) return;
+  if (!viewer.classList.contains("on") || document.querySelector("dialog[open]") || composingKey(e)) return;
   if (e.key === "Tab") {
     const controls = [...viewer.querySelectorAll("button:not(:disabled), summary, input, a[href]")].filter(
       el => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");

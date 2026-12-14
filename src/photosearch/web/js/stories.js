@@ -24,9 +24,9 @@ function poster(x, acts = false) {
   </a>`;
 }
 views.stories = async () => {
-  const generation = IX.generation;
+  const generation = IX.generation, epoch = memoryEpoch;
   const r = await loadStories.fresh();
-  if (generation !== IX.generation) return;
+  if (generation !== IX.generation || epoch !== memoryEpoch || tab !== "stories") return;
   const own = r.filter(x => x.kind === "own");
   const lead = own.find(x => x.cover) || r.find(x => x.cover);
   $("storylead").hidden = !lead;

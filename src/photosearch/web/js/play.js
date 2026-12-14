@@ -64,8 +64,12 @@ function playMenu() {
     if (players().some(p => p.toLowerCase() === n.toLowerCase())) { $("pname").value = ""; return; }  // already playing
     store.set("players", [...players(), n].slice(0, 6)); playMenu(); $("pname").focus();
   };
-  loadCollage().then(r => document.querySelectorAll("#playroot .collage").forEach((c, k) =>
-    c.innerHTML = r.slice((k * 2) % 8, (k * 2) % 8 + 3).map(x => `<img src="/thumb/${x.uuid}.jpg" alt="">`).join(""))).catch(() => {});
+  const epoch = memoryEpoch;
+  loadCollage().then(r => {
+    if (epoch !== memoryEpoch) return;
+    document.querySelectorAll("#playroot .collage").forEach((c, k) =>
+      c.innerHTML = r.slice((k * 2) % 8, (k * 2) % 8 + 3).map(x => `<img src="/thumb/${x.uuid}.jpg" alt="">`).join(""));
+  }).catch(() => {});
 }
 async function startGame(mode) {
   const ps = players();
@@ -201,14 +205,16 @@ const DT = { skip: [], g: null, out: new Set() };
 const MONTH_NAMES = Array.from({ length: 12 }, (_, k) => new Date(2000, k, 1).toLocaleDateString(undefined, { month: "long" }));
 async function detective(done) {
   P.mode = "detective"; scrollTo(0, 0);
+  const epoch = memoryEpoch;
   let r;
   try { r = (await api("/api/undated", { skip: DT.skip.join("|") })).results; }
   catch (e) { $("playroot").innerHTML = `<p>${esc(e.message)}</p>`; return; }
+  if (epoch !== memoryEpoch || P.mode !== "detective") return;
   const g = DT.g = r.group; DT.out = new Set();
   const head = `<div class="ghead"><span>Date Detective</span><span class="sp"></span>
     <span>${r.left ? `${r.left.toLocaleString()} photos left, in ${r.groups} groups` : ""}</span><a href="#play" id="quit">done</a></div>`;
   if (!g) {
-    $("playroot").innerHTML = head + `<h2 class="ask">Every photo has a date.</h2>${done || ""}`;
+    $("playroot").innerHTML = head + `<h2 class="ask">No photos to date here.</h2>${done || ""}`;
     $("quit").onclick = e => { e.preventDefault(); playMenu(); }; return;
   }
   const shown = g.photos.slice(0, 24), more = g.photos.length - shown.length;
@@ -259,10 +265,14 @@ async function detective(done) {
 const TN = { by: store.get("tnby", "place"), lists: {}, at: 0 };
 async function thenNow(at = 0) {
   P.mode = "thennow"; scrollTo(0, 0);
-  const by = TN.by;
+  const by = TN.by, epoch = memoryEpoch;
   if (!TN.lists[by]) {
     $("playroot").innerHTML = `<p class="status">Looking for photos ${by === "person" ? "of the same person" : "from the same spot"}, years apart…</p>`;
-    try { TN.lists[by] = (await api("/api/thennow", { by })).results; }
+    try {
+      const { results } = await api("/api/thennow", { by });
+      if (epoch !== memoryEpoch || P.mode !== "thennow" || TN.by !== by) return;
+      TN.lists[by] = results;
+    }
     catch (e) { $("playroot").innerHTML = `<p>${esc(e.message)}</p>`; return; }
   }
   const L = TN.lists[by], n = L.length;
@@ -305,9 +315,17 @@ const RC = { tab: "ideas", ideas: [], more: true, state: null };
 async function recreate(tab = RC.tab, note = "") {
   if (P.mode !== "recreate" || tab !== RC.tab) scrollTo(0, 0);
   P.mode = "recreate"; RC.tab = tab;
+  const epoch = memoryEpoch;
+  const current = () => epoch === memoryEpoch && P.mode === "recreate" && RC.tab === tab;
   try {
-    RC.state = (await api("/api/recreate")).results;
-    if (tab === "ideas" && !RC.ideas.length) { RC.ideas = (await api("/api/recreate", { view: "ideas" })).results; RC.more = RC.ideas.length === 24; }
+    const { results } = await api("/api/recreate");
+    if (!current()) return;
+    RC.state = results;
+    if (tab === "ideas" && !RC.ideas.length) {
+      const { results } = await api("/api/recreate", { view: "ideas" });
+      if (!current()) return;
+      RC.ideas = results; RC.more = results.length === 24;
+    }
   } catch (e) { $("playroot").innerHTML = `<p>${esc(e.message)}</p>`; return; }
   const st = RC.state, found = st.todo.filter(x => x.shot).length;
   const tabs = [["ideas", "💡 Ideas"], ["todo", `📋 To do${st.todo.length ? ` (${st.todo.length})` : ""}${found ? " ✨" : ""}`], ["done", `✅ Done${st.done.length ? ` (${st.done.length})` : ""}`]];
@@ -359,8 +377,19 @@ async function recreate(tab = RC.tab, note = "") {
   if (more) more.onclick = async () => {
     more.disabled = true;
     const r = (await api("/api/recreate", { view: "ideas", offset: RC.ideas.length })).results;
-    RC.ideas.push(...r); RC.more = r.length === 24; recreate("ideas");
+    if (current()) { RC.ideas.push(...r); RC.more = r.length === 24; recreate("ideas"); }
   };
+}
+
+function refreshMemoryPlay() {
+  loadCollage.reset();
+  TN.lists = {};
+  RC.ideas = [];
+  if (tab !== "play") return;
+  if (P.mode === "thennow") { thenNow(); return; }
+  if (P.mode === "recreate") { recreate(); return; }
+  if (P.mode === "detective") { detective(); return; }
+  playMenu();
 }
 
 function loadLeaflet() {

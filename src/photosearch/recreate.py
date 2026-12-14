@@ -13,7 +13,7 @@ from datetime import datetime
 
 import numpy as np
 
-from . import embed
+from . import embed, memory
 from .states import Machine
 from .clutter import found as clutter_found
 from .store import DATED, photo_info, vectors
@@ -53,7 +53,8 @@ def ideas(con, offset=0, limit=24):
                     days.add(rows[i][1][:10]); out.append((rows[i][0], json.loads(rows[i][2])[0]))
         _ideas = (M, out)
     picked = {r[0] for r in con.execute("select uuid from recreate")}
-    page = [x for x in _ideas[1] if x[0] not in picked][offset:offset + limit]
+    reserved = picked | memory.muted(con)
+    page = [x for x in _ideas[1] if x[0] not in reserved][offset:offset + limit]
     info = photo_info(con, [u for u, _ in page])
     return [dict(info[u], who=who) for u, who in page]
 
