@@ -4,10 +4,12 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
-from photosearch import config, dates, dupes, embed, index, rebuild, shared, store, stories
+from photosearch import config, dates, dupes, embed, index, rebuild, shared, store, stories, text
 from server import Server
 from test_index import Model, run as _index
+from test_text import vision  # noqa: F401
 from test_visibility import source  # noqa: F401
 
 
@@ -22,6 +24,57 @@ def local_source(con, source, monkeypatch):  # noqa: F811
 
 def run(**options):
     _index(**dict(dict(rebuild=True, no_videos=False, only_new=False), **options))
+
+
+def test_rebuild_preserves_searchable_text_on_failure_and_accepts_a_blank_edit(con, lib, local_source, vision):
+    u = lib["beach0"]
+    con.execute("insert into texts values (?, 'RECEIPT123', '')", (u,))
+    con.commit()
+    assert text.written_in(con, ["RECEIPT123"]) == {u}
+    with pytest.raises(LookupError, match="Vision did not finish reading 1 photos with searchable text"):
+        run()
+    assert store.media_root(con) == config.DATA
+    assert text.written_in(con, ["RECEIPT123"]) == {u}
+
+    edited = Path(local_source.assets[u].path).with_name("cropped.jpg")
+    Image.new("RGB", (45, 90), "white").save(edited)
+    local_source.assets[u].path_edited = str(edited)
+    local_source.assets[u].hasadjustments = True
+    vision.ok = True
+    run()
+    assert store.media_root(con) != config.DATA
+    assert con.execute("select text from texts where uuid=?", (u,)).fetchone() == ("",)
+    assert not text.written_in(con, ["RECEIPT123"])
+
+
+def test_rebuild_rejects_targeted_retry(con, local_source):
+    with pytest.raises(LookupError, match="Run --rebuild and --retry-skipped separately"):
+        run(skipped="only")
+    assert store.media_root(con) == config.DATA
+
+
+@pytest.mark.parametrize("rebuilt", [False, True])
+def test_thumbnail_repair_uses_the_active_directory(con, lib, local_source, rebuilt):
+    if rebuilt:
+        run()
+    thumb = store.media_root(con) / "thumbs" / f"{lib['beach0']}.jpg"
+    with closing(Server()) as server:
+        shutil.rmtree(thumb.parent)
+        assert server.get(f"/thumb/{thumb.name}")[0] == 404
+        index.cmd_thumbs(None)
+        status, _, jpeg = server.get(f"/thumb/{thumb.name}")
+        assert status == 200
+        thumb.write_bytes(jpeg[:len(jpeg) // 2])  # valid headers alone are insufficient
+        index.cmd_thumbs(None)
+        assert server.get(f"/thumb/{thumb.name}")[2] == jpeg
+
+
+def test_thumbnail_repair_reports_unavailable_sources(con, lib, local_source):
+    u = lib["beach0"]
+    Path(local_source.assets[u].path).unlink()
+    (config.THUMBS / f"{u}.jpg").unlink()
+    with pytest.raises(LookupError, match="Could not repair 1 thumbnail.*Make the source images available"):
+        index.cmd_thumbs(None)
 
 
 def test_rebuild_publishes_for_running_readers_and_preserves_legacy_choices(con, lib, local_source, monkeypatch):

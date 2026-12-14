@@ -33,7 +33,9 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 - Folder libraries use whole-file hashes to distinguish files with matching prefixes and suffixes. Copies and
   moves keep their ID, and old IDs are kept when their original file can be identified.
 
-- `photosearch index --rebuild` builds and checks a replacement before publishing it, with saved dates, stories, picks and other choices kept in place.
+- `photosearch index --rebuild` checks for a complete scan and re-reads previously searchable text before publishing.
+  It keeps saved dates, stories, picks and other choices. `photosearch thumbs` repairs missing and corrupt JPEGs,
+  and the watcher retries skipped previews in small batches.
 
 - The page opens during model startup and label preparation. Startup progress and failures are visible on the page, in `status`, and through MCP. Retry from the Mac's page.
 
