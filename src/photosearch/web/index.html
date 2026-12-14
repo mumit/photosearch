@@ -174,12 +174,19 @@
 
   <section id="album"><div class="pad" id="alb">
     <div class="edtop"><a href="#albums">← Albums</a><span class="status" id="albstatus"></span><span class="sp"></span>
+      <button class="ghost" id="albshare" hidden>Guest preview</button>
       <button class="ghost" id="albshow">▶ Slideshow</button><button class="ghost" id="albphotos" hidden data-folder="Copy to a folder">Copy to Photos</button>
       <button id="albsave">Create album</button></div>
     <input id="albname" placeholder="Album name" maxlength="80">
     <div class="albdef"><input id="albq" placeholder="What's in it… e.g. kids at the beach"><span id="albchips"></span></div>
-    <div class="albcut" id="albcut"><span>Fewer, closest matches</span><input type="range" id="albn" min="1" max="400" value="60"><span>More</span>
-      <b id="albcount"></b><span class="status" id="albtaught"></span></div>
+    <div class="albcut" id="albcut"><span>Fewer, closest matches</span><input type="range" id="albn" min="1" max="400" value="60"><span>More</span></div>
+    <p><b id="albcount"></b> <span class="status" id="albtaught"></span></p>
+    <div id="albguest" hidden role="region" aria-label="Guest preview">
+      <h2 class="sec">Guest preview</h2><p id="albgueststatus" class="status" role="status"></p>
+      <div id="albguesttabs"></div><div id="albguestgrid"></div>
+      <button id="albguestmore" class="ghost" hidden>Show more</button>
+      <p id="albguestcommand" class="status"></p>
+    </div>
     <p class="status albhelp">✕ takes a photo out and teaches the album to find fewer like it · ☆ keeps one in for good. New photos join when they match as well as these.</p>
     <div id="albgrid"></div>
     <div id="albmiss" hidden><h2 class="sec">Just missed</h2><p class="status">Not in the album. ＋ puts one in for good, which also teaches it.</p><div id="albmissgrid"></div></div>

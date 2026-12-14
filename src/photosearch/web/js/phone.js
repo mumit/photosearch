@@ -14,6 +14,9 @@ $("phonebtn").onclick = async () => {
       <div id="qr"></div>
       <p>Or open <b>${esc(lan.url)}</b> and type the passcode <b class="code">${esc(lan.code)}</b></p>
       <p>${scope ? "Guests can browse, search and love items in the selected collection." : "Guests can open the full library."}</p>
+      ${scope?.error ? `<p class="status">${esc(scope.error)}</p>` : ""}
+      ${scope?.mode === "live" ? `<p>This share includes new matches as they arrive.</p>` : scope?.mode === "fixed"
+        ? `<p>This share has a fixed selection. Preview it on the album page. To share the album’s current matches, restart with <code>${esc(command + " --refresh-share")}</code>.</p>` : ""}
       <p class="status">On the same Wi-Fi, use <b>Share → Add to Home Screen</b> to keep it as an app.
         To sign every device out, restart with <code>${esc(restart)}</code>.</p>`
     : `<div class="kick">On your phone or iPad</div><h2>Turn on home Wi-Fi access</h2>

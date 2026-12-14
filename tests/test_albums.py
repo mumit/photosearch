@@ -1,4 +1,5 @@
 import json
+import sqlite3
 
 import numpy as np
 import pytest
@@ -19,14 +20,14 @@ def test_create_keeps_the_chosen_size(con):
 def test_an_edit_keeps_the_identity_assigned_while_a_legacy_album_ranks(con, monkeypatch):
     aid = "beach"
     write_json(albums.ALBUMS / f"{aid}.json", dict(id=aid, name="Beach", q="beach", threshold=0.9))
-    rank = albums.album_rank
+    rank = albums.album_candidates
     migrated = []
 
     def rank_after_migration(*args, **kwargs):
         migrated.append(albums.album_with_identity(aid)["collection_id"])
         return rank(*args, **kwargs)
 
-    monkeypatch.setattr(albums, "album_rank", rank_after_migration)
+    monkeypatch.setattr(albums, "album_candidates", rank_after_migration)
     saved = albums.save_album(con, dict(id=aid, name="Summer", q="beach", n=4))
     assert saved["collection_id"] == migrated[0] == albums.load_album(aid)["collection_id"]
     assert albums.load_album(aid)["name"] == "Summer"
@@ -98,6 +99,22 @@ def test_identical_copies_go_in_together(lib, con):
     n = min(ranked.index(lib["copy0"]), ranked.index(lib["copy1"])) + 1
     albums.save_album(con, dict(name="Beach", q="beach", n=n))
     assert {lib["copy0"], lib["copy1"]} <= set(albums.album_members(con, albums.load_album("beach")))
+
+
+def test_preview_counts_members_even_when_ties_exceed_the_shown_candidates(lib, con):
+    body = dict(name="Beach", q="beach")
+    ranked = [u for u, _ in albums.album_rank(con, body)]
+    n = min(ranked.index(lib["copy0"]), ranked.index(lib["copy1"])) + 1
+    preview = albums.album_preview(con, body, k=n)
+    assert len(preview["ranked"]) == n
+    saved = albums.save_album(con, dict(body, n=n))
+    assert saved["n"] == preview["ranked"][-1]["members"] > n
+
+
+def test_album_view_supports_more_photos_than_the_sqlite_bind_limit(con):
+    saved = albums.save_album(con, dict(name="This century", filters=dict(after="2000-01-01")))
+    con.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 10)
+    assert len(albums.album_view(con, saved["id"])["photos"]) == saved["n"] > 10
 
 
 @pytest.mark.parametrize("body, msg", [

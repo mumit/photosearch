@@ -176,9 +176,11 @@ def main():
     p.add_argument("--pause-lan-when-stale", action="store_true", help="with --lan: pause guest access until the "
                    "index is verified against its source library")
     share = p.add_mutually_exclusive_group()
-    share.add_argument("--share-album", metavar="ID", help="with --lan: share only this saved Photosearch smart album")
+    share.add_argument("--share-album", metavar="ID", help="with --lan: share the current selection from this saved smart album")
     share.add_argument("--share-photos-album", metavar="UUID", help="with --lan: share only this Apple Photos album (see library --albums)")
     share.add_argument("--share-story", metavar="ID", help="with --lan: share only this saved reviewed story")
+    p.add_argument("--include-new-matches", action="store_true", help="with --share-album: guests see the album as matches change")
+    p.add_argument("--refresh-share", action="store_true", help="with --share-album: share a fresh fixed selection with a new passcode")
     p.add_argument("--new-passcode", action="store_true", help="with --lan: a new passcode, and every device signs in again")
     p.add_argument("--demo", action="store_true", help="presenter mode, for recording: only a demo's index (PHOTOSEARCH_DATA), "
                    "nothing about this Mac or how phones get in")

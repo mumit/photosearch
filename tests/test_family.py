@@ -2,6 +2,7 @@
 import json
 import sys
 from contextlib import contextmanager
+from threading import Event
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
@@ -10,6 +11,7 @@ import pytest
 from photosearch import albums, cli, family, lan, stories
 from photosearch.config import THUMBS
 from photosearch.shared import write_json
+from library import axis
 from server import Server
 
 
@@ -134,7 +136,7 @@ def test_smart_album_uses_current_membership(lib, con, guest_server):
     before, after = lib["beach0"], lib["dog0"]
     body = dict(name="Family favourites", filters=dict(person="Sam"))
     aid = albums.save_album(con, body)["id"]
-    with guest_server(share_album=aid) as srv:
+    with guest_server(share_album=aid, include_new_matches=True) as srv:
         signed = guest(login(srv)[1])
         assert srv.get(f"/thumb/{before}.jpg", **signed)[0] == 200
         assert srv.get(f"/thumb/{after}.jpg", **signed)[0] == 404
@@ -153,7 +155,7 @@ def test_smart_album_defers_membership_and_denies_access_if_it_cannot_rank(lib, 
         raise OSError("model unavailable")
 
     monkeypatch.setattr(albums, "album_members", broken)
-    with guest_server(share_album=aid) as srv:
+    with guest_server(share_album=aid, include_new_matches=True) as srv:
         assert calls == []
         signed = guest(login(srv)[1])
         assert srv.get("/api/share", **signed)[0] == 404
@@ -263,6 +265,144 @@ def test_pending_semantic_album_does_not_admit_future_candidates(lib, con, guest
         assert srv.json("/api/share", **signed)["items"] == []
         for uuid in candidates:
             assert srv.get(f"/thumb/{uuid}.jpg", **signed)[0] == 404
+
+        renamed = srv.json("/api/album", dict(body, id=aid, name="Next holiday"))
+        assert renamed["n"] == 0 and renamed["threshold"] is None
+        reviewed = srv.json("/api/album", dict(body, id=aid, confirm_matches=True))
+        assert reviewed["n"] == 1
+        assert srv.json("/api/share", **signed)["items"] == []  # the fixed grant is still empty
+
+
+def test_fixed_album_share_survives_restart_and_previews_live_diff(lib, con, guest_server):
+    selected, new = lib["beach0"], lib["dog0"]
+    body = dict(name="Holiday", filters=dict(after="2100-01-01"))
+    con.execute("update photos set date='2100-01-02' where uuid=?", (selected,))
+    con.commit()
+    aid = albums.save_album(con, body)["id"]
+    preview = f"/api/album_share_preview?id={aid}"
+    path = f"/thumb/{selected}.jpg"
+    scope = dict(share_album=aid)
+
+    with guest_server(**scope) as srv:
+        code, cookie = login(srv)
+        signed = guest(cookie)
+        assert srv.get(preview, **signed)[0] == 403
+        assert srv.get(path, **signed)[0] == 200
+        assert [p["uuid"] for p in srv.json(preview + "&view=current")["items"]] == [selected]
+        con.execute("update photos set date='2100-01-02' where uuid=?", (new,))
+        con.execute("update photos set date='2000-01-02' where uuid=?", (selected,))
+        con.commit()
+        diff = srv.json(preview + "&view=added")
+        assert diff["totals"] == dict(candidate=1, current=1, added=1, removed=1)
+        assert [p["uuid"] for p in diff["items"]] == [new]
+        removed = srv.json(preview + "&view=removed")
+        assert [p["uuid"] for p in removed["items"]] == [selected]
+        assert [p["uuid"] for p in srv.json("/api/share", **signed)["items"]] == [selected]
+    with guest_server(**scope) as srv:
+        assert srv.get(path, **signed)[0] == 200
+        con.execute("delete from photos where uuid=?", (selected,))
+        con.commit()
+        assert srv.get(path, **signed)[0] == 404
+    with guest_server(**scope, include_new_matches=True) as srv:
+        assert srv.post("/login", dict(code=code), **guest())[0] == 403
+        assert [p["uuid"] for p in srv.json("/api/share", **guest(login(srv)[1]))["items"]] == [new]
+
+
+def test_fixed_selection_honors_explicit_removal_and_refresh(lib, con, guest_server):
+    selected, other = lib["beach0"], lib["dog0"]
+    body = dict(name="Holiday", filters=dict(after="2100-01-01"))
+    con.executemany("update photos set date='2100-01-02' where uuid=?", [(selected,), (other,)])
+    con.commit()
+    aid = albums.save_album(con, body)["id"]
+    scope = dict(share_album=aid)
+    with guest_server(**scope) as srv:
+        code, cookie = login(srv)
+        signed = guest(cookie)
+        assert len(srv.json("/api/share", **signed)["items"]) == 2
+        srv.json("/api/album", dict(body, id=aid, removed=[selected]))
+        assert srv.get(f"/thumb/{selected}.jpg", **signed)[0] == 404
+        assert [p["uuid"] for p in srv.json("/api/share", **signed)["items"]] == [other]
+    with guest_server(**scope, refresh_share=True) as srv:
+        assert srv.get("/api/share", **signed)[0] == 401
+        assert srv.post("/login", dict(code=code), **guest())[0] == 403
+        assert json.loads(lan.LAN_FILE.read_text())["members"] == [other]
+
+
+def test_fixed_grant_waits_for_snapshot_without_blocking_owner_startup(lib, con, monkeypatch, guest_server):
+    aid = albums.save_album(con, dict(name="Holiday", q="beach", n=4))["id"]
+    started, release = Event(), Event()
+    evaluate = albums.album_members
+
+    def delayed(*args):
+        started.set()
+        assert release.wait(5)
+        return evaluate(*args)
+
+    monkeypatch.setattr(albums, "album_members", delayed)
+    with guest_server(share_album=aid, wait=False) as srv:
+        try:
+            assert started.wait(5)
+            signed = guest(login(srv)[1])
+            assert srv.json("/api/startup")["stage"] == "labels"
+            assert srv.get("/api/share", **signed)[0] == 503
+            assert srv.get(f"/thumb/{lib['beach0']}.jpg", **signed)[0] == 503
+            assert json.loads(lan.LAN_FILE.read_text())["members"] is None
+        finally:
+            release.set()
+        srv.wait_for_startup("ready")
+        assert srv.json("/api/share", **signed)["items"]
+
+
+def test_failed_fixed_capture_leaves_owner_search_ready(lib, con, monkeypatch, guest_server):
+    aid = albums.save_album(con, dict(name="Holiday", q="beach", n=4))["id"]
+
+    def broken(*args):
+        raise LookupError("the album changed")
+
+    monkeypatch.setattr(albums, "album_members", broken)
+    with guest_server(share_album=aid) as srv:
+        assert srv.json("/api/startup")["stage"] == "ready"
+        assert b"the album changed" in srv.get("/")[2]
+        assert srv.json("/api/search?q=beach")
+        assert srv.get("/api/share", **guest(login(srv)[1]))[0] == 503
+
+
+@pytest.mark.parametrize("case", ["quotes", "exclude", "video"])
+def test_saved_album_uses_search_matches_in_preview_and_guest_view(lib, con, guest_server, case):
+    options = {}
+    if case == "quotes":
+        con.execute("insert into texts values(?, 'OnlyHere', '')", (lib["beach0"],))
+        query, leading = '"OnlyHere"', lib["beach0"]
+    elif case == "video":
+        con.execute("update photos set vec=? where uuid=?", (axis("snow").tobytes(), lib["video"]))
+        con.execute("insert into clips values(?, 'frame', 6, ?)", (lib["video"], axis("dog").tobytes()))
+        options = dict(kind="video")
+        query, leading = "dog", lib["video"]
+    else:
+        options = dict(exclude="dog")
+        query, leading = "beach dog", None
+    con.commit()
+
+    with guest_server(False) as owner:
+        search = owner.json("/api/search?" + urlencode(dict(q=query, **options)))
+        kwargs = dict(exclude=options["exclude"]) if "exclude" in options else dict(filters=options)
+        body = dict(name="Test criteria", q=query, n=7 if case == "exclude" else 1, **kwargs)
+        preview = owner.json("/api/album_preview", body)
+        assert [(p["uuid"], p["score"]) for p in preview["ranked"][:len(search)]] == [
+            (p["uuid"], p["score"]) for p in search]
+        if leading:
+            assert search[0]["uuid"] == leading
+        if case == "quotes":
+            assert [p["uuid"] for p in preview["ranked"]] == [leading]
+        saved = owner.json("/api/album", body)
+        threshold = saved["threshold"]
+        expected = [p["uuid"] for p in preview["ranked"] if threshold is None or p["score"] >= threshold]
+        reopened = owner.json("/api/album?id=" + saved["id"])
+        assert [p["uuid"] for p in reopened["photos"]] == expected
+        if case == "video":
+            assert search[0]["at"] == preview["ranked"][0]["at"] == reopened["photos"][0]["at"] == 6
+    with guest_server(share_album=saved["id"]) as srv:
+        assert [p["uuid"] for p in srv.json("/api/share", **guest(login(srv)[1]))["items"]] == expected
 
 
 def test_native_album_uses_bound_library_uuid_and_live_membership(lib, con, tmp_path, monkeypatch, guest_server, capsys):
