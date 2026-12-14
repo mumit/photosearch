@@ -66,8 +66,7 @@ def test_legacy_reconciliation_removes_hidden_and_trashed_assets_for_both_client
     story = dict(id=rid, kind="own", start="2025-01-01", end="2025-12-31", title="Summer", made_by="you",
                  chapters=[dict(title="July", photos=[dict(uuid=u, caption=c) for u, c in
                                                      ((photo, "First beach"), (keep, "Second beach"))])])
-    stories.save_review(story)
-    story = stories.saved_review(rid)
+    story = stories.save_review(story)
     con.execute("update photos set faces=? where uuid=?", (json.dumps({"Sam": [.5, .5, .2]}), photo))
     con.execute("insert into texts values(?, 'KEEP THIS WORD', '')", (photo,))
     con.execute("insert into clips select uuid, 'frame', 3, vec from photos where uuid=?", (video,))

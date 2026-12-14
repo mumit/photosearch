@@ -120,6 +120,6 @@ def test_a_storys_author(con):
     assert stories.author(None) == "auto"
     assert stories.author(dict(made_by="claude")) == "agent"  # from before other agents
     assert stories.author(dict(made_by="agent", edited=True)) == "edited"
-    r = stories.auto_review(con, "2024")
-    stories.edit_review(con, dict(id="2024", title="Mine", chapters=r["chapters"]))
+    r = stories.story_for_editor(con, "2024")
+    stories.edit_review(con, dict(r, title="Mine"))
     assert stories.author(stories.saved_review("2024")) == "you"

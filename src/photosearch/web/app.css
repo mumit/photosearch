@@ -310,11 +310,14 @@ footer { padding:40px clamp(16px, 4vw, 48px) 48px; color:var(--mut); font-size:1
 
 /* ---------- story editor ---------- */
 #edit .pad { max-width:1140px; padding-bottom:80px; }
+#edform { border:0; margin:0; padding:0; min-width:0; }
+#eddrafts { margin:10px 0; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+#eddrafts[hidden], #edretry[hidden], #edrecoversave[hidden] { display:none; }
 .edtop { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:14px; }
 .btn { padding:9px 16px; border-radius:999px; background:var(--acc); color:var(--on-acc); text-decoration:none; font-weight:600; }
-#ed > input { display:block; width:100%; margin:6px 0; background:transparent; border-color:transparent; padding-left:0; }
-#ed > input:hover { border-color:var(--line); padding-left:12px; }
-#ed > input:focus { border-color:var(--acc); padding-left:12px; }
+#edform > input { display:block; width:100%; margin:6px 0; background:transparent; border-color:transparent; padding-left:0; }
+#edform > input:hover { border-color:var(--line); padding-left:12px; }
+#edform > input:focus { border-color:var(--acc); padding-left:12px; }
 #edtitle { font:600 clamp(30px, 4vw, 46px)/1.1 var(--serif); letter-spacing:-.02em; }
 #edintro { font-size:18px; color:var(--mut); }
 .ch { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:14px 16px; margin:18px 0; }

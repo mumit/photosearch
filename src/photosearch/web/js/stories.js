@@ -41,21 +41,98 @@ document.addEventListener("click", e => {
 
 /* ---------- story editor ---------- */
 // E.story is the story being edited; every change snapshots it for undo, re-renders, and saves after a pause.
-const E = { story: null, undo: [], timer: 0, typed: null, drag: null, pick: null, found: [] };
+const E = { session: null, undo: [], typed: null, drag: null, pick: null, found: [],
+            get story() { return this.session?.story; },
+            set story(story) { this.session.story = story; } };
 const shortDate = d => { const [y, m, day] = d.split("-").map(Number); return new Date(y, m - 1, day).toLocaleDateString(undefined, { month:"short", day:"numeric" }); };
 const firstNames = p => (p.persons || []).slice(0, 3).map(n => n.split(" ")[0]).join(" & ");
 const used = () => new Set(E.story.chapters.flatMap(c => c.photos.map(p => p.uuid)));
 
+function storyEntryId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+}
+function storyContents(s) {
+  return { id: s.id, title: s.title, intro: s.intro || "", outro: s.outro || "",
+           chapters: s.chapters.map(c => ({ id: c.id, title: c.title, text: c.text || "",
+                                           photos: c.photos.map(p => ({ id: p.id, uuid: p.uuid, caption: p.caption || "" })) })) };
+}
+const storyItems = s => s.chapters.flatMap(c => c.photos);
+const storyDraftPrefix = scope => `photosearch-story-draft:${scope}/`;
+const sameStoryValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function storyStatus(session, message) {
+  if (E.session === session) $("edstatus").textContent = message;
+}
+function rememberStoryDraft(session) {
+  try {
+    localStorage.setItem(session.key, JSON.stringify({ at: Date.now(), revision: session.revision,
+                                                       base: session.base, draft: storyContents(session.story) }));
+    return true;
+  } catch { return false; }
+}
+function readStoryDraft(key) {
+  try { return JSON.parse(localStorage.getItem(key)); }
+  catch { return null; }
+}
+function forgetStoryDraft(key) {
+  try { localStorage.removeItem(key); }
+  catch { /* The browser may disable local storage. */ }
+}
+function showStoryDrafts(session) {
+  if (E.session !== session) return;
+  const select = $("eddraftlist"), previous = select.value;
+  select.replaceChildren();
+  try {
+    const keys = Object.keys(localStorage).filter(key => key.startsWith(storyDraftPrefix(session.scope)));
+    const found = keys.map(key => [key, readStoryDraft(key)])
+      .filter(([, d]) => d?.draft?.id === session.id)
+      .sort((a, b) => b[1].at - a[1].at);
+    for (const [key, d] of found) select.add(new Option(new Date(d.at).toLocaleString(), key));
+  } catch { /* The browser may disable local storage. */ }
+  if ([...select.options].some(o => o.value === previous)) select.value = previous;
+  $("eddrafts").hidden = !select.options.length;
+  $("edretry").hidden = !session.error;
+  $("edrecoversave").hidden = !session.recovered;
+}
+
 views.edit = async id => {
-  if (E.timer) await saveStory();
-  closePick();
-  $("edstatus").textContent = "loading…"; $("edchapters").innerHTML = "";
-  try { E.story = (await api("/api/story", { id })).results; }
-  catch (e) { $("edstatus").textContent = e.message; return; }
-  E.undo = []; renderEdit(); $("edstatus").textContent = "";
+  if (E.session?.id === id) return;
+  leaveEdit();
+  const session = { id };
+  E.session = session;
+  E.undo = []; E.typed = null; E.drag = null;
+  $("edstatus").textContent = "Loading…"; $("edchapters").innerHTML = "";
+  $("edform").disabled = true; $("edplay").removeAttribute("href");
+  $("eddrafts").hidden = true;
+  $("edretry").hidden = true;
+  $("edrecoversave").hidden = true;
+  for (const f of ["title", "intro", "outro"]) $("ed" + f).value = "";
+  try {
+    const story = (await api("/api/story", { id })).results;
+    if (E.session !== session) return;
+    session.story = story;
+    session.base = storyContents(story);
+    session.revision = story.revision;
+    session.scope = story.draft_scope;
+    session.key = storyDraftPrefix(session.scope) + storyEntryId();
+  } catch (e) {
+    storyStatus(session, e.message);
+    if (E.session === session) E.session = null;
+    return;
+  }
+  $("edform").disabled = false;
+  renderEdit(); storyStatus(session, "");
+  showStoryDrafts(session);
 };
-function leaveEdit() { closePick(); if (E.timer) saveStory(); }
-addEventListener("pagehide", () => { if (E.timer) saveStory(true); });
+function leaveEdit() {
+  closePick();
+  const session = E.session;
+  E.session = null;
+  if (session?.pending && !session.blocked && !session.recovered) saveStory(session, true);
+}
+addEventListener("pagehide", () => {
+  if (E.session?.pending && !E.session.blocked && !E.session.recovered) saveStory(E.session, true);
+});
 
 function renderEdit() {
   const s = E.story;
@@ -93,23 +170,175 @@ function snapshot() {
 function changed(rerender = true) {
   if (rerender) renderEdit();
   $("edundo").disabled = !E.undo.length;
-  $("edstatus").textContent = "editing…";
-  clearTimeout(E.timer); E.timer = setTimeout(saveStory, 700);
+  const session = E.session;
+  session.pending = true; session.error = false;
+  const kept = rememberStoryDraft(session);
+  const message = session.blocked ? "This story changed. Review your draft to recover the edits."
+    : session.recovered ? "Review your recovered edits, then save them." : "Editing…";
+  storyStatus(session, kept ? message : "Browser storage is unavailable. Keep this tab open until saved.");
+  clearTimeout(session.timer);
+  if (!session.blocked && !session.recovered) session.timer = setTimeout(() => saveStory(session), 700);
 }
-async function saveStory(leaving = false) {
-  clearTimeout(E.timer); E.timer = 0;
-  const s = E.story;
-  const body = { id: s.id, title: s.title, intro: s.intro || "", outro: s.outro || "",
-                 chapters: s.chapters.map(c => ({ title: c.title, text: c.text || "",
-                                                   photos: c.photos.map(p => ({ uuid: p.uuid, caption: p.caption || "" })) })) };
+
+async function saveStory(session, leaving = false) {
+  clearTimeout(session.timer); session.timer = 0;
+  if (session.saving || !session.pending || session.blocked || session.recovered) return;
+  const draft = storyContents(session.story), base = session.base;
+  const ids = new Set(storyItems(draft).map(p => p.id));
+  const chapters = new Set(draft.chapters.map(c => c.id));
+  const body = { ...draft, revision: session.revision, draft_scope: session.scope,
+                 removed_photos: storyItems(base).filter(p => !ids.has(p.id)).map(p => p.id),
+                 removed_chapters: base.chapters.filter(c => !chapters.has(c.id)).map(c => c.id) };
+  session.saving = true; session.pending = false;
+  storyStatus(session, "Saving…");
   try {
     const r = await fetch("/api/story", { method: "POST", headers: { "content-type": "application/json" },
                                           body: JSON.stringify(body), keepalive: leaving });
     const j = await r.json();
-    if (!r.ok || j.error) throw new Error(j.error || r.statusText);
-    if (location.hash.startsWith("#edit/" + s.id)) $("edstatus").textContent = "saved ✓";
-  } catch (e) { $("edstatus").textContent = "not saved: " + e.message; }
+    if (!r.ok || j.error) {
+      session.blocked = r.status === 409;
+      throw new Error(j.error || r.statusText);
+    }
+    session.revision = j.results.revision;
+    session.base = draft;
+    if (session.pending) rememberStoryDraft(session);
+    else {
+      forgetStoryDraft(session.key);
+      if (session.recoveredFrom) {
+        const { key, data } = session.recoveredFrom;
+        if (sameStoryValue(readStoryDraft(key), data)) forgetStoryDraft(key);
+        session.recoveredFrom = null;
+      }
+      storyStatus(session, "saved ✓");
+    }
+  } catch (e) {
+    session.pending = true;
+    session.error = !session.blocked;
+    clearTimeout(session.timer); session.timer = 0;
+    rememberStoryDraft(session);
+    storyStatus(session, session.blocked ? "This story changed. Review your draft to recover the edits." : "Couldn’t save. " + e.message);
+  } finally {
+    session.saving = false;
+    showStoryDrafts(session);
+    if (session.pending && !session.error && !session.timer && !session.blocked) saveStory(session, leaving || E.session !== session);
+  }
 }
+
+const storyShape = s => s.chapters.map(c => [c.id, c.photos.map(p => p.id)]);
+async function mergeStoryDraft(latest, { base, draft }) {
+  const original = storyShape(base), edited = storyShape(draft), current = storyShape(latest);
+  if (!sameStoryValue(edited, original) && !sameStoryValue(current, original) && !sameStoryValue(current, edited)) {
+    throw new Error("The chapter or photo order changed in both versions.");
+  }
+  const useDraftOrder = !sameStoryValue(edited, original);
+  function mergeFields(fields, before, desired, fresh) {
+    const out = { ...fresh };
+    for (const field of fields) {
+      if (before?.[field] === desired?.[field]) continue;
+      if (!fresh || fresh[field] === before?.[field] || fresh[field] === desired?.[field]) out[field] = desired?.[field];
+      else throw new Error("The same text changed in both versions.");
+    }
+    return out;
+  }
+  async function mergeList(before, desired, fresh, make) {
+    const map = rows => new Map(rows.map(x => [x.id, x]));
+    const b = map(before), d = map(desired), f = map(fresh);
+    for (const item of desired) {
+      if (b.has(item.id) && !f.has(item.id) && !sameStoryValue(item, b.get(item.id))) {
+        throw new Error("A changed photo or chapter is no longer available.");
+      }
+    }
+    return Promise.all((useDraftOrder ? desired : fresh).map(x => make(x.id, b.get(x.id), d.get(x.id), f.get(x.id))));
+  }
+  const merged = mergeFields(["title", "intro", "outro"], base, draft, storyContents(latest));
+  const photos = new Map(storyItems(latest).map(p => [p.id, p]));
+  const basePhotos = new Map(storyItems(base).map(p => [p.id, p]));
+  const draftPhotos = new Map(storyItems(draft).map(p => [p.id, p]));
+  const latestChapters = new Map(latest.chapters.map(c => [c.id, c]));
+  const desiredChapterIds = new Set(draft.chapters.map(c => c.id));
+  for (const c of base.chapters) {
+    const fresh = latestChapters.get(c.id);
+    if (!desiredChapterIds.has(c.id) && fresh && (fresh.title !== c.title || (fresh.text || "") !== c.text)) {
+      throw new Error("A chapter you removed was edited in the saved story.");
+    }
+  }
+  for (const [id, p] of basePhotos) {
+    if (!draftPhotos.has(id) && photos.has(id) && photos.get(id).caption !== p.caption) {
+      throw new Error("A photo you removed was edited in the saved story.");
+    }
+  }
+  async function chapter(id, before, desired, fresh) {
+    const c = mergeFields(["title", "text"], before, desired || before, fresh);
+    c.id = id;
+    const ordered = (useDraftOrder ? desired : fresh).photos;
+    c.photos = await Promise.all(ordered.map(async ({ id: itemId }) => {
+      const old = basePhotos.get(itemId), changed = draftPhotos.get(itemId) || old;
+      const now = photos.get(itemId);
+      if (now) return mergeFields(["caption"], old, changed, now);
+      const uuid = changed.uuid;
+      try {
+        const info = (await api("/api/info", { uuid })).results;
+        return { ...info, id: itemId, uuid, taken: info.date, caption: changed.caption };
+      } catch { throw new Error("A photo in the draft is no longer available."); }
+    }));
+    return c;
+  }
+  // A draft that only changes text can be applied over later moves. Missing changed photos
+  // cannot be recovered in place, but the draft can still be downloaded.
+  if (!useDraftOrder) {
+    for (const [id, p] of draftPhotos) {
+      if (!photos.has(id) && p.caption !== basePhotos.get(id)?.caption) throw new Error("A photo in the draft is no longer available.");
+    }
+  }
+  const fresh = latest.chapters.map(c => ({ ...c, text: c.text || "" }));
+  const result = await mergeList(base.chapters, draft.chapters, fresh, chapter);
+  return { ...latest, ...merged, chapters: result };
+}
+
+$("edrecover").onclick = async () => {
+  const session = E.session, key = $("eddraftlist").value, data = readStoryDraft(key);
+  if (!session || !data || session.saving || (session.pending && !session.blocked)) return;
+  $("edform").disabled = true;
+  try {
+    const latest = (await api("/api/story", { id: session.id })).results;
+    if (latest.draft_scope !== session.scope) throw new Error("This story was replaced after the draft was made.");
+    const merged = await mergeStoryDraft(latest, data);
+    if (E.session !== session) return;
+    session.story = merged;
+    session.revision = latest.revision; session.base = storyContents(latest);
+    if (key !== session.key) session.recoveredFrom = { key, data };
+    session.blocked = false; session.recovered = true;
+    E.undo = [JSON.stringify(latest)]; E.typed = null;
+    changed();
+  } catch (e) {
+    storyStatus(session, `${e.message} Download the draft to keep a copy and reapply its edits manually.`);
+  } finally {
+    if (E.session === session) { $("edform").disabled = false; showStoryDrafts(session); }
+  }
+};
+$("eddraftdownload").onclick = () => {
+  const data = readStoryDraft($("eddraftlist").value);
+  if (!data) return;
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data.draft, null, 2)], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url; link.download = `${data.draft.id}-draft.json`; link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$("eddraftdiscard").onclick = () => {
+  const session = E.session, key = $("eddraftlist").value;
+  if (!session || (key === session.key && session.saving)) return;
+  forgetStoryDraft(key);
+  if (key === session.key) {
+    E.session = null;
+    views.edit(session.id);
+  } else showStoryDrafts(session);
+};
+$("edretry").onclick = () => saveStory(E.session);
+$("edrecoversave").onclick = () => {
+  E.session.recovered = false;
+  $("edrecoversave").hidden = true;
+  saveStory(E.session);
+};
 $("edundo").onclick = () => {
   if (!E.undo.length) return;
   E.story = JSON.parse(E.undo.pop()); E.typed = null; changed();
@@ -152,7 +381,7 @@ $("edchapters").onclick = e => {
   if (a === "drop") cs.splice(ci, 1);
   changed();
 };
-$("edaddch").onclick = () => { snapshot(); E.story.chapters.push({ title: "New chapter", text: "", photos: [] }); changed(); };
+$("edaddch").onclick = () => { snapshot(); E.story.chapters.push({ id: storyEntryId(), title: "New chapter", text: "", photos: [] }); changed(); };
 
 // drag and drop: onto a photo puts it before that photo; onto the rest of a strip puts it at the end
 $("edchapters").addEventListener("dragstart", e => {
@@ -227,11 +456,15 @@ $("pickf").onsubmit = e => {
   loadPick(q ? { q } : p.mode === "swap" ? { like: E.story.chapters[p.ci].photos[p.i].uuid } : {});
 };
 async function loadPick(params) {
+  const session = E.session, pick = E.pick, request = {};
+  pick.request = request;
+  const current = () => E.session === session && E.pick === pick && pick.request === request;
   const what = params.q ? `matches for “${params.q}”` : params.like ? "look-alikes" : "photos";
   $("pickstatus").textContent = `finding ${what} ${E.story.kind === "own" ? "in the library" : "from these days"}…`; $("pickgrid").innerHTML = "";
-  try { E.found = (await api("/api/story_photos", { id: E.story.id, ...params })).results; }
-  catch (e) { $("pickstatus").textContent = e.message; return; }
-  renderPick(what);
+  try {
+    const found = (await api("/api/story_photos", { id: session.id, ...params })).results;
+    if (current()) { E.found = found; renderPick(what); }
+  } catch (e) { if (current()) $("pickstatus").textContent = e.message; }
 }
 function renderPick(what) {
   const have = used();
@@ -244,11 +477,11 @@ $("pickgrid").onclick = e => {
   const p = E.found[fig.dataset.k], { mode, ci, i } = E.pick, photos = E.story.chapters[ci].photos;
   snapshot();
   if (mode === "swap") {  // keep the caption: a look-alike is usually the same moment
-    photos[i] = { ...p, caption: photos[i].caption };
+    photos[i] = { ...p, id: storyEntryId(), caption: photos[i].caption };
     closePick();
   } else {  // slot it in by time, and stay open to add more
     const at = photos.findIndex(x => x.taken > p.taken);
-    photos.splice(at < 0 ? photos.length : at, 0, { ...p, caption: firstNames(p) });
+    photos.splice(at < 0 ? photos.length : at, 0, { ...p, id: storyEntryId(), caption: firstNames(p) });
     fig.classList.add("used");
   }
   changed();

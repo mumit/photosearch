@@ -159,7 +159,7 @@ def test_dupes_round_trip(srv, lib, photos_app):
 def test_editing_a_story(srv, lib):
     story = srv.json("/api/story?id=2024")
     first = story["chapters"][0]
-    body = dict(id="2024", title="Our year", chapters=[dict(title="One", photos=[dict(uuid=first["photos"][0]["uuid"], caption="hi")])])
+    body = dict(story, title="Our year", chapters=[dict(first, title="One", photos=[dict(first["photos"][0], caption="hi")])])
     assert srv.json("/api/story", body)["made_by"] == "you"
     assert srv.json("/api/story?id=2024")["title"] == "Our year"
     status, _, _ = srv.post("/api/story", dict(id="2024", chapters=[dict(photos=[dict(uuid="NOT-A-PHOTO")])]))

@@ -9,7 +9,7 @@ def test_a_trip_story_is_told_day_by_day(con):
     r = stories.load_review(con, "trip-2025-03-10", make=True)
     assert r["title"] == "Lisbon" and r["made_by"] == "auto" and r["intro"].startswith("March 10–14, 2025")
     assert [c["title"] for c in r["chapters"]] == [f"Day {d} · Lisbon" for d in range(1, 6)]
-    assert (stories.REVIEWS / "trip-2025-03-10.json").exists()
+    assert not (stories.REVIEWS / "trip-2025-03-10.json").exists()
 
 
 def test_a_year_story_by_month(con):
@@ -27,8 +27,11 @@ def test_editing_keeps_claudes_name_but_marks_it_edited(con):
     r = stories.auto_review(con, "2024")
     stories.save_review(dict(r, made_by="claude"))
     uuid = r["chapters"][0]["photos"][0]["uuid"]
-    out = stories.edit_review(con, dict(id="2024", chapters=[dict(title="", photos=[dict(uuid=uuid, caption="x" * 999)])]))
-    assert out == dict(photos=1, chapters=1, made_by="claude")
+    draft = stories.story_for_editor(con, "2024")
+    chapter, photo = draft["chapters"][0], draft["chapters"][0]["photos"][0]
+    assert photo["uuid"] == uuid
+    out, _ = stories.edit_review(con, dict(draft, chapters=[dict(chapter, title="", photos=[dict(photo, caption="x" * 999)])]))
+    assert out["made_by"] == "claude" and out["revision"] != draft["revision"]
     saved = stories.load_review(con, "2024")
     assert saved["edited"] and saved["chapters"][0]["title"] == "Untitled" and len(saved["chapters"][0]["photos"][0]["caption"]) == 300
 
@@ -104,8 +107,8 @@ def test_a_story_an_agent_saves_carries_its_name(con, ctx, by):
     mcp_server.save_story("2024", "Our year", "", r["chapters"], ctx=ctx)
     listed = next(s for s in stories.stories(con) if s["id"] == "2024")
     assert (listed["made_by"], listed["agent"]) == ("agent", by)
-    uuid = r["chapters"][0]["photos"][0]["uuid"]
-    stories.edit_review(con, dict(id="2024", chapters=[dict(title="", photos=[dict(uuid=uuid, caption="")])]))
+    draft = stories.story_for_editor(con, "2024")
+    stories.edit_review(con, dict(draft, title="Edited by me"))
     saved = stories.load_review(con, "2024")
     assert (saved["made_by"], saved["agent"], saved["edited"]) == ("agent", by, True)
 
@@ -147,7 +150,10 @@ def test_a_story_of_any_photos_spans_its_photos(con, lib):
 
 def test_editing_a_story_of_any_photos_moves_its_days(con, lib):
     own_story(lib)
-    stories.edit_review(con, dict(id="story-sam-over-the-years", chapters=[dict(title="x", photos=[dict(uuid=lib["beach0"])])]))
+    draft = stories.story_for_editor(con, "story-sam-over-the-years")
+    stories.edit_review(con, dict(draft, chapters=[dict(id="1" * 32, title="x", photos=[dict(id="2" * 32, uuid=lib["beach0"])])],
+                                  removed_photos=[p["id"] for c in draft["chapters"] for p in c["photos"]],
+                                  removed_chapters=[c["id"] for c in draft["chapters"]]))
     r = stories.load_review(con, "story-sam-over-the-years")
     assert (r["start"], r["end"], r["made_by"], r["edited"]) == ("2018-07-10", "2018-07-10", "agent", True)
 

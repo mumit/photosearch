@@ -15,7 +15,7 @@ from .smartbox import parse_query
 from .places import near, world
 from .people import people, person, choose as choose_portrait, face
 from .explore import around, days, galaxy, game_round, on_this_day, overview, photo_math, rediscover, timeline
-from .stories import STORY_ID, edit_review, export_name, load_review, render_review, stories, story_candidates, story_for_editor, story_uuids
+from .stories import STORY_ID, RevisionConflict, edit_review, export_name, load_review, render_review, stories, story_candidates, story_for_editor, story_uuids
 from .albums import album_preview, album_to_photos, album_view, albums, delete_album, save_album
 from .dupes import DUP_LEVELS, dupes, dupes_choose, dupes_send
 from .clutter import clutter, clutter_choose, clutter_send
@@ -444,8 +444,10 @@ def make_server(a, *, on_ready=None, publish=False):
                     uuids = [str(u)[:64] for u in body.get("uuids", [])][:200]
                     fetcher.add(uuids)
                     return self.send(json.dumps(dict(results={u: fetcher.status(u) for u in uuids})).encode(), "application/json")
-                res = edit_review(con, body)
-                fetcher.add(story_uuids(load_review(con, body["id"])))
+                res, uuids = edit_review(con, body)
+                fetcher.add(uuids)
+            except RevisionConflict as ex:
+                return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 409)
             except (ValueError, LookupError, AttributeError, TypeError) as ex:
                 return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 400)
             self.send(json.dumps(dict(results=res)).encode(), "application/json")

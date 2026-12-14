@@ -117,6 +117,8 @@ Update this section when something finishes or starts.
 - **Quick first index:** done (`index --quick`, about 4× faster; the next `index` redoes those photos at full quality, newest first).
 - **Jev checks results:** done (`checks.py`, part of ✨ smart search). Judged by Claude alone; worth a second judge.
 - **Photo book:** built (📖 on a story, `photosearch book`, `book.py`). Not printed yet: worth one real print before trusting the layout and the 150 dpi cut-off.
+- **Story revisions:** built. Generated previews are read-only, and web and agent saves use the same per-story
+  lock. A stale browser edit stays in that browser for recovery. Hidden story entries keep their slots and captions.
 - **Gifts an agent makes:** built. Stories of any photos (`story-…`), `make_book` and `make_calendar` for agents, and
   calendars (`photosearch calendar`, 📅 on a year). Not tried with an agent on my library or printed yet.
 - **Index recovery:** built. A failed OCR request leaves the item eligible for retry. A rebuild must preserve prior
