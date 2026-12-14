@@ -96,7 +96,7 @@ def groups(con):
     return result
 
 
-def clues(con, g, k=10):
+def clues(con, g, k=10, *, exclude=()):
     """What points to a date for this group, strongest first, and the guess they make: {guess, clues, alike}."""
     out, guess = [], None
     if g["album"] and (nd := name_date(g["album"])):
@@ -121,7 +121,7 @@ def clues(con, g, k=10):
         if first:
             out.append(f"{p} is in dated photos from {first}" + (f" to {last}." if last != first else "."))
     uuids, M, pos = vectors(con)
-    dated = [r[0] for r in con.execute(f"select uuid from photos where {DATED}") if r[0] in pos]
+    dated = [r[0] for r in con.execute(f"select uuid from photos where {DATED}") if r[0] in pos and r[0] not in exclude]
     alike = []
     if dated:
         D = M[[pos[u] for u in dated]]
@@ -154,17 +154,18 @@ def series_dates(con):
     return {a: statistics.median_low(ds) for a, ds in out.items()}
 
 
-def next_group(con, skip=()):
+def next_group(con, skip=(), *, exclude=()):
     """The next group to date, with its photos and clues, and how many photos are left: groups with a strong clue
     first, then the largest."""
-    gs = groups(con)
+    gs = [dict(g, uuids=[u for u in g["uuids"] if u not in exclude]) for g in groups(con)]
+    gs = [g for g in gs if g["uuids"]]
     left, total = sum(len(g["uuids"]) for g in gs), len(gs)
     gs = [g for g in gs if g["id"] not in set(skip)] or gs
     if not gs:
         return dict(left=0, groups=0, group=None)
     scored = []
     for i, g in enumerate(gs[:40]):
-        c = clues(con, g)
+        c = clues(con, g, exclude=exclude)
         strong = c["guess"] and c["guess"]["how"] != "look-alikes"
         scored.append((not strong, -len(g["uuids"]), i, g, c))
         if strong:

@@ -55,15 +55,17 @@
 
 <main>
   <section id="home">
+    <div id="memorybar" hidden><button type="button" class="ghost" id="memoryopen" aria-haspopup="dialog">Memory preferences</button></div>
+    <div id="homefeatures" hidden>
     <div id="hero">
       <div id="hslides"></div>
       <div class="hshade"></div>
-      <div class="htext"><div class="kick" id="hkick">On this day</div><h1 id="hago">&nbsp;</h1><p id="hsub"></p></div>
+      <div class="htext"><div class="kick" id="hkick">On this day</div><h1 id="hago">&nbsp;</h1><p id="hsub"></p><button type="button" id="hphoto" class="pill" hidden>View photo</button> <a id="hopen" class="pill" hidden>Open this day</a></div>
       <div class="hctl">
         <button class="ibtn" id="hprev" title="the day before">‹</button>
         <button class="ibtn" id="hnext" title="the day after">›</button>
         <span class="status" id="hday" style="color:#ddd"></span><span class="sp"></span>
-        <div id="hdots"></div><span id="hcount"></span>
+        <button class="ibtn" id="hpause" hidden aria-label="Pause memories">❚❚</button><div id="hdots"></div><span id="hcount"></span>
       </div>
     </div>
     <div class="hsec" id="hmore" hidden><div class="shead"><h2 id="hmoreh">More from this day</h2><p id="hmorep"></p></div><div class="shelf" id="todayshelf"></div></div>
@@ -89,6 +91,7 @@
       <div id="cal"></div><div id="caltip" hidden></div></div>
     <div class="hsec"><div class="shead"><h2>Your years</h2><p>each one as a story</p></div><div class="shelf" id="yearshelf"></div></div>
     <footer id="hfoot"></footer>
+    </div>
   </section>
 
   <section id="search">
@@ -305,6 +308,7 @@
           <button id="lbmath" title="use in Photo Math">∑ Math</button>
           <button id="lbportrait" title="use this photo as their portrait everywhere" hidden>👤 Portrait</button>
           <button id="lbopen" title="show it in the Photos app" data-folder="Show in Finder">Open in Photos</button>
+          <button id="lbmemory" hidden aria-haspopup="dialog">Don’t bring this back</button>
         </div>
       </details>
     </div>
@@ -370,6 +374,21 @@
   </div>
 </dialog>
 
+<dialog id="memorydialog" aria-labelledby="memorytitle">
+  <div class="aroundhead">
+    <div><h2 id="memorytitle">Memory preferences</h2><p>Choose what Photosearch brings up on its own.</p></div>
+    <form method="dialog"><button class="pill" autofocus>Done</button></form>
+  </div>
+  <p class="status" id="memorystatus" role="status"></p>
+  <label id="memoryquietrow"><input type="checkbox" id="memoryquiet"> Quiet Home · start with search</label>
+  <form id="memoryform">
+    <label>Mute <select id="memorykind"></select></label>
+    <div id="memoryvalue"></div>
+    <button type="submit">Mute in memories</button>
+  </form>
+  <div id="memoryrules"></div>
+</dialog>
+
 <script>const SERVER = /*SERVER*/{};</script>
 <script src="/js/core.js"></script>
 <script src="/js/search.js"></script>
@@ -385,4 +404,5 @@
 <script src="/js/phone.js"></script>
 <script src="/js/albums.js"></script>
 <script src="/js/judge.js"></script>
+<script src="/js/memory.js"></script>
 <script>renderChips(); route();</script>

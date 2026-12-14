@@ -45,6 +45,7 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 - Around this photo: from the large view on desktop or phone, browse photos and videos before, after, or at the
   same capture time. Widen the window and return to the original photo without moving the search results.
+- Memory preferences: mute a photo, person, place or date range from suggestions, restore any rule and start with quiet Home.
 - Keep this day: turn the open photo into a short editable private story from Around, with manual picking for unknown
   dates, a guest selection preview, and a return to the original photo.
 

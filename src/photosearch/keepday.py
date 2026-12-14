@@ -4,7 +4,7 @@ import math
 import re
 from datetime import date
 
-from . import clutter, stories
+from . import clutter, memory, stories
 from .places import km
 from .search import search
 from .store import DATED, load_matrix
@@ -27,7 +27,7 @@ def _memory_candidates(con, uuids):
     """Filter automatic suggestions. An owner can always choose an indexed photo by hand."""
     candidates = set(uuids)
     excluded = {u for rows in clutter.found(con, only=candidates).values() for u in rows}
-    return candidates - excluded
+    return candidates - excluded - memory.muted(con)
 
 
 def _later_match(con, anchor, vector):

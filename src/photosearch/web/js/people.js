@@ -51,12 +51,14 @@ views.person = async (arg, {refresh = false} = {}) => {
 const CAL = { year: null, years: [] };
 const nextDay = d => { const [y, m, dd] = d.split("-").map(Number); return new Date(Date.UTC(y, m - 1, dd + 1)).toISOString().slice(0, 10); };
 async function showCal(year) {
-  const generation = IX.generation;
+  const generation = IX.generation, epoch = memoryEpoch;
+  const current = () => generation === IX.generation && epoch === memoryEpoch && tab === "home";
   if (!CAL.years.length) {
-    const years = (await loadStories()).filter(x => x.kind === "year").map(x => +x.id).sort((a, b) => a - b);
-    if (generation !== IX.generation) return;
+    const years = (await api("/api/stories", { memories: 1 })).results.filter(x => x.kind === "year").map(x => +x.id).sort((a, b) => a - b);
+    if (!current()) return;
     CAL.years = years;
   }
+  $("calbox").hidden = !CAL.years.length;
   if (!CAL.years.length) {
     CAL.year = null; CAL.by = new Map();
     $("caly").textContent = ""; $("calp").textContent = "";
@@ -68,7 +70,7 @@ async function showCal(year) {
   CAL.year = year; $("caly").textContent = year;
   $("calprev").disabled = year <= CAL.years[0]; $("calnext").disabled = year >= CAL.years.at(-1);
   const r = (await api("/api/days", { year })).results;
-  if (CAL.year !== year || generation !== IX.generation) return;
+  if (CAL.year !== year || !current()) return;
   const by = new Map(r.days.map(x => [x.d, x])), max = Math.max(1, ...r.days.map(x => x.n));
   const jan1 = new Date(Date.UTC(year, 0, 1)), lead = jan1.getUTCDay(), cells = [], months = [];
   for (let k = 0; k < lead; k++) cells.push(`<i class="pad"></i>`);

@@ -5,7 +5,7 @@ from datetime import date, timedelta
 
 import numpy as np
 
-from . import embed
+from . import embed, memory
 from .store import DATED, media_root, photo_info, vec_of, vectors
 from .search import interest, rank
 from .places import short_place, trips
@@ -117,7 +117,11 @@ def rediscover_pool(con, n=24):
     uuids, _, _ = vectors(con)
     score = interest(con)
     ok = {r[0] for r in con.execute(f"select uuid from photos where kind='photo' and {DATED}")}
-    return [uuids[i] for i in np.argsort(-score)[: max(n, len(uuids) * 2 // 5)] if uuids[i] in ok]
+    excluded = memory.muted(con)
+    if not excluded:
+        return [uuids[i] for i in np.argsort(-score)[:max(n, len(uuids) * 2 // 5)] if uuids[i] in ok]
+    ok -= excluded
+    return [uuids[i] for i in np.argsort(-score) if uuids[i] in ok][:max(n, len(uuids) * 2 // 5)]
 
 
 def rediscover(con, n=24):
@@ -125,7 +129,7 @@ def rediscover(con, n=24):
     cand = rediscover_pool(con, n)
     pick = random.sample(cand, min(n, len(cand)))
     info = photo_info(con, pick)
-    return [info[u] for u in pick]
+    return [info[u] for u in pick if u in info]
 
 
 def overview(con):
@@ -142,8 +146,9 @@ def days(con, year):
     uuids, _, pos = vectors(con)
     score = interest(con)
     out = {}
+    excluded = memory.muted(con)
     for u, d in con.execute(f"select uuid, substr(date,1,10) from photos where substr(date,1,4) = ? and {DATED}", (str(year),)):
-        if u not in pos:
+        if u not in pos or u in excluded:
             continue
         c = out.setdefault(d, [0, -9, None])
         c[0] += 1
@@ -158,7 +163,13 @@ def game_round(con, mode="year"):
     score = interest(con)
     where = "kind='photo'" + (" and lat is not null" if mode == "place" else f" and {DATED}")
     ok = {r[0] for r in con.execute(f"select uuid from photos where {where}")}
-    cand = [i for i in np.argsort(-score)[: max(20, len(uuids) * 2 // 5)] if uuids[i] in ok]
+    excluded = memory.muted(con)
+    pool, cap = np.argsort(-score), max(20, len(uuids) * 2 // 5)
+    if excluded:
+        ok -= excluded
+    else:
+        pool = pool[:cap]
+    cand = [i for i in pool if uuids[i] in ok][:cap]
     if not cand:
         raise LookupError("no photos to play with yet")
     u = uuids[random.choice(cand)]
@@ -189,6 +200,7 @@ def on_this_day(con, day=None, per_year=4):
         raise LookupError(f"not a day: {day!r} (MM-DD, e.g. 08-14)")
     years = [int(y) for (y,) in con.execute(f"select distinct substr(date,1,4) from photos where {DATED} order by 1 desc")]
     found = trips(con)
+    excluded = memory.muted(con)
     for window in (0, 3):
         out = []
         for y in years:
@@ -196,7 +208,7 @@ def on_this_day(con, day=None, per_year=4):
             if center >= today:
                 continue
             a, b = (center - timedelta(days=window)).isoformat(), (center + timedelta(days=window)).isoformat()
-            picks = highlights(con, a, b, per_year, exact=True)  # a guessed month isn't this day
+            picks = highlights(con, a, b, per_year, exact=True, exclude=excluded)  # a guessed month isn't this day
             if picks:
                 t = next((t for t in found if t["start"] <= center.isoformat() <= t["end"]), None)
                 out.append(dict(year=y, ago=today.year - y, date=center.isoformat(), photos=picks,

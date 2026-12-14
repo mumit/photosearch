@@ -281,6 +281,16 @@ Private stories can be opened or edited on the Mac, including through the CLI or
 still browse the original photos, but the private title, selection and captions are available to guests only when
 you explicitly share that story.
 
+**Memory preferences.** On the Mac, open **Memory preferences** on Home or **Don’t bring this back** in the photo
+viewer. Mute one photo, an exact tagged name, a place, or an inclusive range of dates. Choose a full place such as
+“Portland, Oregon, USA” for that place alone. A city name by itself applies to tagged places with that city name.
+Each rule has an **Unmute** action. **Quiet Home** starts with the search box and the preference control.
+
+These rules affect suggested photos and covers on Home, Stories, Play, the photo frame and **Keep this day**.
+Search, photos opened deliberately and the contents of saved stories stay available. Rules live in the index’s
+`memory.json` on the Mac and don’t modify Apple Photos. The Home and frame slideshows pause by default when your
+system requests reduced motion. Home previews use existing thumbnails.
+
 **📖 Photo books.** Any story becomes a PDF to print: landscape A4 (or `--size letter`), 300 dpi, a cover from its
 first photos, then each chapter opening on its title and words, and the rest two to a page with their captions, dates
 and places. Photos are fitted, never cropped, except on the cover; videos are left out. Full-size copies are fetched

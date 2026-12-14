@@ -150,7 +150,7 @@ OVERFLOW = """document.documentElement.scrollWidth > innerWidth + 1 ? [...docume
 }).slice(0, 4).map(e => e.tagName + '#' + e.id + '.' + e.className) : null"""
 
 
-def tour(url, width, height, phone, shots=None, steps=STEPS):
+def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=False):
     """Problems found, as text: [] when every step was clean."""
     import websockets
     port, profile = free_port(), tempfile.mkdtemp(prefix="photosearch-chrome-")
@@ -198,6 +198,8 @@ def tour(url, width, height, phone, shots=None, steps=STEPS):
                 await cmd("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=2 if phone else 1, mobile=phone)
                 if phone:
                     await cmd("Emulation.setTouchEmulationEnabled", enabled=True)
+                if reduced_motion:
+                    await cmd("Emulation.setEmulatedMedia", features=[dict(name="prefers-reduced-motion", value="reduce")])
                 await cmd("Page.navigate", url=url)
                 for step, js, wait in steps:
                     if js.startswith("KEY:"):
@@ -468,5 +470,139 @@ def test_keep_this_day_returns_to_original_photo_after_preview_and_save(con, lib
         assert story["title"] == "A day with kites"
         assert [(p["uuid"], p["caption"]) for p in story["chapters"][0]["photos"]] == [
             (anchor, "We went for a picnic."), (after, "")]
+    finally:
+        s.close()
+
+
+def test_memory_preferences_refresh_home_and_respect_reduced_motion(con, lib):
+    """Owner-only controls leave an intentional search intact and update the current shelves."""
+    from test_keepday import candidate_day
+    from library import axis, unit
+
+    anchor, before, after = candidate_day(con, lib)
+    for u, concept in [(anchor, "beach"), (before, "dog"), (after, "face")]:
+        con.execute("update photos set vec=? where uuid=?", (unit(axis("fun") + axis(concept)).tobytes(), u))
+    con.commit()
+    s = Server()
+    try:
+        steps = [
+            ("initial home", "", 2),
+            ("pause default and open preferences", """
+              if (!HOME.slides.length || !HOME.paused || HOME.timer || getComputedStyle(document.querySelector('.hs.on img')).animationName !== 'none')
+                throw new Error('Home moved with reduced motion');
+              if (!document.querySelector('.hs.on img').src.includes('/thumb/')) throw new Error('hero did a full photo request');
+              if (document.getElementById('indexing').hidden) throw new Error('fixture needs a visible freshness notice');
+              const pause = document.getElementById('hpause');
+              const box = pause.getBoundingClientRect();
+              const dock = document.getElementById('tabs').getBoundingClientRect();
+              if (box.height < 44 || box.top < 0 || box.bottom > dock.top
+                  || document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) !== pause)
+                throw new Error('pause is out of reach with the freshness notice');
+              for (const id of ['hphoto', 'hopen']) {
+                const action = document.getElementById(id), rect = action.getBoundingClientRect();
+                if (document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) !== action)
+                  throw new Error('the hero overlay intercepts ' + id);
+              }
+              pause.click();
+              if (HOME.paused || pause.getAttribute('aria-label') !== 'Pause memories') throw new Error('could not resume');
+              pause.click();
+              if (!HOME.paused || pause.getAttribute('aria-label') !== 'Resume memories') throw new Error('could not pause');
+              document.getElementById('memoryopen').click();
+            """, 1),
+            ("quiet home", """
+              const quiet = document.getElementById('memoryquiet');
+              if (quiet.checked) throw new Error('Home was already quiet');
+              quiet.click();
+            """, 1),
+            ("reload quiet home", """
+              if (!document.getElementById('homefeatures').hidden) throw new Error('quiet left suggestions on Home');
+              location.reload();
+            """, 2),
+            ("restore home", """
+              if (!document.getElementById('homefeatures').hidden) throw new Error('quiet did not survive reload');
+              document.getElementById('memoryopen').click();
+            """, 1),
+            ("resume home", """
+              const quiet = document.getElementById('memoryquiet');
+              if (!quiet.checked) throw new Error('checkbox did not reflect server');
+              quiet.click();
+            """, 1),
+            ("viewer", f"""
+              document.getElementById('memorydialog').close();
+              if (document.getElementById('homefeatures').hidden) throw new Error('Home did not come back');
+              const i = HOME.slides.findIndex(x => x.uuid === '{anchor}');
+              if (i < 0) throw new Error('fixture anchor did not reach Home');
+              heroShow(i);
+              document.getElementById('hphoto').focus();
+              if (document.activeElement.id !== 'hphoto') throw new Error('hero view button cannot receive focus');
+              document.getElementById('hphoto').click();
+              if (LB.list[LB.at].uuid !== HOME.slides[i].uuid) throw new Error('hero did not open the displayed photo');
+              const more = document.getElementById('lbmore');
+              if (more.open || !more.contains(document.getElementById('lbmemory'))) throw new Error('memory action outside More');
+              more.querySelector('summary').click();
+              document.getElementById('lbmemory').click();
+            """, 1),
+            ("mute original", "document.getElementById('memoryform').requestSubmit()", 1),
+            ("verify home update", f"""
+              if (HOME.slides.some(x => x.uuid === '{anchor}')) throw new Error('mute left a cached Home slide');
+              if (!document.getElementById('memoryrules').textContent.includes('Unmute')) throw new Error('no reversible rule');
+              document.getElementById('memorydialog').close();
+              lbOff();
+              location.hash = '#search/beach';
+            """, 1),
+            ("check deliberate search", f"""
+              if (![...document.querySelectorAll('#grid img')].some(img => img.src.includes('{anchor}'))) throw new Error('search lost muted photo');
+              const fetchNow = window.fetch;
+              window.fetch = async (url, ...args) => {{
+                const result = await fetchNow(url, ...args);
+                const path = String(url);
+                if (!window.frameHeld && path.startsWith('/api/search?q=beach') && path.includes('memories=1')) {{
+                  window.frameHeld = true;
+                  await new Promise(resolve => window.releaseFrame = resolve);
+                }}
+                if (window.publishIndex && path.startsWith('/api/indexing')) {{
+                  const data = await result.json();
+                  data.results.generation += 1;
+                  return new Response(JSON.stringify(data));
+                }}
+                return result;
+              }};
+              location.hash = '#frame/?q=beach';
+            """, 1),
+            ("publish index while Frame loads", """
+              if (!window.frameHeld || !$('fempty').textContent.includes('Finding photos'))
+                throw new Error('Frame request was not held');
+              window.publishIndex = true;
+              indexing();
+            """, 2),
+            ("check frame paused by default", f"""
+              if (!frameOn() || !FR.paused || FR.timer) throw new Error('frame moved with reduced motion');
+              if (!FR.list.length || FR.list.some(x => x.uuid === '{anchor}')) throw new Error('frame included muted photo');
+              window.freshFrame = FR.request;
+              releaseFrame();
+            """, 0.5),
+            ("ignore old Frame reply", """
+              if (!frameOn() || !FR.paused || FR.request !== window.freshFrame)
+                throw new Error('old reply replaced current Frame');
+            """, 0),
+            ("empty frame selection", """
+              location.hash = '#frame/?q=' + encodeURIComponent('"No indexed word matches this test"');
+            """, 1),
+            ("check empty frame", """
+              const empty = document.getElementById('fempty');
+              if (!frameOn() || empty.hidden || empty.textContent !== 'No photos match this photo frame.'
+                  || FR.list.length || FR.ambient || document.getElementById('fslides').childElementCount)
+                throw new Error('empty frame fell back to unrelated photos');
+              location.hash = '#home/07-10';
+            """, 1),
+            ("unmute", "document.getElementById('memoryopen').click()", 1),
+            ("remove rule", "document.querySelector('[data-unmute]').click()", 1),
+            ("check restored", f"""
+              if (document.querySelector('[data-unmute]') || !HOME.slides.some(x => x.uuid === '{anchor}'))
+                throw new Error('unmute did not restore the photo to Home');
+            """, 0),
+        ]
+        problems = tour(f"http://localhost:{s.port}/#home/07-10", 390, 844, True, steps=steps, reduced_motion=True)
+        assert not problems, "\n".join(problems)
     finally:
         s.close()

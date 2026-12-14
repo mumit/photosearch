@@ -158,6 +158,10 @@ section.on { display:block; }
 .hctl { position:absolute; left:clamp(16px, 4vw, 48px); right:clamp(16px, 4vw, 48px); bottom:22px; display:flex; align-items:center; gap:10px; color:#fff; }
 .hctl .ibtn { color:#fff; border-color:rgba(255,255,255,.3); background:rgba(0,0,0,.25); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
 .hctl .ibtn:hover { background:rgba(0,0,0,.5); }
+@media (max-width: 760px) {
+  .hctl { top:16px; bottom:auto; gap:8px; }
+  .hctl .ibtn { flex:none; width:44px; height:44px; }
+}
 #hdots { display:flex; gap:5px; flex-wrap:wrap; }
 #hdots i { width:22px; height:3px; border-radius:2px; background:rgba(255,255,255,.3); cursor:pointer; overflow:hidden; }
 #hdots i.on::after { content:""; display:block; height:100%; background:#fff; animation:dot var(--hd, 7s) linear forwards; }
@@ -757,3 +761,30 @@ nav#tabs { view-transition-name:dock; }
 #keepdayfind { display:flex; gap:6px; margin-bottom:8px; }
 #keepdayfind input { min-width:0; }
 #keepdayending { margin:8px 0; }
+
+/* ---------- memory preferences ---------- */
+#memorybar { padding:8px clamp(12px, 3vw, 32px); display:flex; justify-content:flex-end; }
+#memorybar[hidden], #homefeatures[hidden], #memorydialog [hidden] { display:none; }
+#memorydialog { width:min(560px, calc(100% - 24px)); max-height:calc(100dvh - 24px); padding:clamp(12px, 4vw, 24px);
+  border:1px solid var(--line); border-radius:16px; background:var(--bg); color:var(--fg); overscroll-behavior:contain; }
+#memorydialog::backdrop { background:rgba(0,0,0,.65); }
+#memorydialog h2 { margin:0; }
+#memorydialog button, #memorydialog select { min-height:44px; }
+#memoryquietrow { display:flex; gap:8px; align-items:center; min-height:44px; }
+#memoryquiet { width:auto; }
+#memoryform { display:grid; gap:8px; align-items:start; margin:12px 0; }
+#memoryform label { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+#memoryvalue { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap:8px; }
+#memoryvalue:empty { display:none; }
+#memoryvalue input { max-width:100%; }
+#memoryrules ul { margin:0; padding:0; list-style:none; }
+#memoryrules li { display:flex; gap:8px; justify-content:space-between; align-items:center; border-top:1px solid var(--line); padding:8px 0; }
+#memoryrules li span { overflow-wrap:anywhere; }
+#memoryrules small { color:var(--mut); text-transform:capitalize; }
+#hopen, #hphoto { display:inline-block; margin-top:8px; pointer-events:auto; }
+#hopen[hidden], #hphoto[hidden] { display:none; }
+#hero.paused .hs.on img, #frame.paused .fs.on img { animation-play-state:paused; }
+@media (prefers-reduced-motion: reduce) {
+  .hs, .fs { transition:none; }
+  .hs.on img, .fs.on img { animation:none; }
+}

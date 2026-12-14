@@ -2,7 +2,7 @@
 // Plain scripts sharing one global scope, loaded in order by index.html; no build step.
 
 /* ---------- home: on this day as a slow slideshow, then shelves ---------- */
-const HOME = { day: null, slides: [], at: 0, timer: 0, data: null };
+const HOME = { day: null, slides: [], at: 0, timer: 0, data: null, paused: null };
 const md = d => `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 const shiftDay = (day, n) => { const [m, d] = day.split("-").map(Number); return md(new Date(2000, m - 1, d + n)); };  // 2000: has Feb 29
 const dayName = day => { const [m, d] = day.split("-").map(Number); return new Date(2000, m - 1, d).toLocaleDateString(undefined, { month:"long", day:"numeric" }); };
@@ -11,16 +11,32 @@ function invalidateHome() {
   HOME.day = null; HOME.slides = []; clearTimeout(HOME.timer);
   shelvesDone = false; CAL.years = [];
 }
-views.home = arg => {
+views.home = async arg => {
+  const routeHash = location.hash, generation = IX.generation, epoch = memoryEpoch;
+  const { quiet } = await memoryReady();
+  if (tab !== "home" || location.hash !== routeHash || generation !== IX.generation || epoch !== memoryEpoch) return;
+  $("homefeatures").hidden = !!quiet;
+  if (quiet) return;
+  if (HOME.paused === null) HOME.paused = memoryMotion.matches;
   const day = /^\d{2}-\d{2}$/.test(arg) ? arg : md(new Date());
   if (day !== HOME.day) loadHero(day); else heroShow(HOME.at);
   loadShelves(); loadPicks();
 };
 leave.home = () => clearTimeout(HOME.timer);
+
+function refreshMemoryHome() {
+  invalidateHome();
+  for (const id of ["hslides", "hago", "hsub", "hdots", "todayshelf", "rediscover", "pickshelf", "peopleshelf",
+                    "tripshelf", "yearshelf", "cal", "caltip"]) $(id).replaceChildren();
+  $("hphoto").hidden = $("hopen").hidden = $("caltip").hidden = $("hpause").hidden = true;
+  CAL.year = null; CAL.by = new Map();
+  if (tab === "home") views.home(location.hash.slice(6));
+}
+
 async function loadHero(day) {
+  const generation = IX.generation, epoch = memoryEpoch;
+  const current = () => HOME.day === day && generation === IX.generation && epoch === memoryEpoch && tab === "home";
   HOME.day = day; clearTimeout(HOME.timer);
-  const generation = IX.generation;
-  const current = () => HOME.day === day && IX.generation === generation;
   const isToday = day === md(new Date());
   $("hday").innerHTML = isToday ? "" : `<a href="#home">back to today</a>`;
   $("hprev").onclick = e => { e.stopPropagation(); go("home/" + shiftDay(day, -1)); };
@@ -35,21 +51,24 @@ async function loadHero(day) {
   for (let k = 0; per.some(p => p[k]); k++) per.forEach(p => p[k] && slides.push(p[k]));
   const empty = !slides.length;
   if (empty) {
-    try { slides = (await api("/api/rediscover", { n: 8 })).results; } catch { slides = []; }
+    try { slides = (await api("/api/rediscover", { n: 8 })).results; }
+    catch { slides = []; }
   }
   if (!current()) return;
   HOME.empty = empty;
   HOME.slides = slides.slice(0, 16);
-  $("hkick").textContent = HOME.empty ? `Nothing from ${dayName(day)} in other years · from the archive` : `${isToday ? "On this day" : dayName(day)}${r.window ? " · the week around it" : ""}`;
+  $("hkick").textContent = HOME.empty ? "From your library" : `${isToday ? "On this day" : dayName(day)}${r.window ? " · the week around it" : ""}`;
   $("hslides").innerHTML = HOME.slides.map((x, k) => `<div class="hs" data-k="${k}" style="--kx:${(k % 3 - 1) * 2}%;--ky:${(k % 2 ? -1 : 1) * 1.5}%">
     <div class="hb"></div><img alt="" class="${x.ar < 1.15 && innerWidth > 760 ? "contain" : ""}"></div>`).join("");
   $("hdots").innerHTML = HOME.slides.length > 1 ? HOME.slides.map((_, k) => `<i data-k="${k}"></i>`).join("") : "";
   $("hdots").style.setProperty("--hd", HERO_MS + "ms");
-  if (!HOME.slides.length) {
+  if (HOME.slides.length) heroShow(0);
+  else {
     $("hago").textContent = "Your photos appear here once they’re indexed.";
-    $("hsub").textContent = ""; $("hcount").textContent = "";
+    $("hsub").textContent = "";
+    $("hcount").textContent = "";
+    $("hphoto").hidden = $("hopen").hidden = $("hpause").hidden = true;
   }
-  heroShow(0);
   // the rest of the day's photos, by year
   const all = byYear.flat();
   $("hmore").hidden = all.length <= 1;
@@ -62,14 +81,16 @@ function heroShow(k) {
   HOME.at = k = (k + n) % n;
   const x = HOME.slides[k], el = $("hslides").children[k];
   const img = el.querySelector("img");
-  if (!img.src) { img.src = assetUrl(`/photo/${x.uuid}.jpg`); el.querySelector(".hb").style.backgroundImage = `url(${tileSrc(x)})`; sharpen(img, x.uuid); }
+  if (!img.getAttribute("src")) {
+    img.src = assetUrl(`/thumb/${x.uuid}.jpg`);
+    el.querySelector(".hb").style.backgroundImage = `url(${img.src})`;
+  }
   [...$("hslides").children].forEach((s, j) => s.classList.toggle("on", j === k));
   [...$("hdots").children].forEach((d, j) => d.classList.toggle("on", j === k));
   $("hcount").textContent = n > 1 ? `${k + 1} / ${n}` : "";
-  const nx = HOME.slides[(k + 1) % n]; if (nx) new Image().src = `/photo/${nx.uuid}.jpg`;
   if (HOME.empty) {
-    $("hago").textContent = x.undated ? "From the archive" : x.date.slice(0, 4);
-    $("hsub").innerHTML = `${x.undated ? "" : longDate(x.date)}${x.place ? " · " + esc(short(x.place)) : ""}`;
+    $("hago").textContent = x.place ? `A day in ${short(x.place)}` : x.undated ? "From the archive" : longDate(x.date);
+    $("hsub").textContent = !x.undated && x.place ? longDate(x.date) : "";
   } else {
     $("hago").textContent = ago(x.ago);
     $("hsub").innerHTML = `${longDate(x.date)}${x.place ? " · " + esc(short(x.place)) : ""}`
@@ -77,10 +98,23 @@ function heroShow(k) {
       + (x.persons?.length ? `<br>${esc(x.persons.slice(0, 4).join(", "))}` : "");
   }
   clearTimeout(HOME.timer);
-  if (n > 1 && tab === "home") HOME.timer = setTimeout(() => heroShow(HOME.at + 1), HERO_MS);
+  $("hphoto").hidden = false;
+  $("hopen").hidden = !!(x.undated || x.approx);
+  if (!$("hopen").hidden) $("hopen").href = `#${searchHash("", { after:x.date, before:nextDay(x.date) }, new Set())}`;
+  $("hpause").hidden = n < 2;
+  $("hpause").textContent = HOME.paused ? "▶" : "❚❚";
+  $("hpause").setAttribute("aria-label", HOME.paused ? "Resume memories" : "Pause memories");
+  $("hero").classList.toggle("paused", HOME.paused);
+  if (n > 1 && tab === "home" && !HOME.paused) HOME.timer = setTimeout(() => heroShow(HOME.at + 1), HERO_MS);
 }
 $("hdots").onclick = e => { e.stopPropagation(); const k = e.target.dataset.k; if (k != null) heroShow(+k); };
-$("hero").onclick = e => { if (HOME.slides.length && !e.target.closest("a, button, #hdots")) lightbox(HOME.slides, HOME.at); };
+$("hpause").onclick = () => { HOME.paused = !HOME.paused; heroShow(HOME.at); };
+$("hphoto").onclick = () => { if (HOME.slides.length) lightbox(HOME.slides, HOME.at); };
+$("hero").onclick = e => { if (!e.target.closest("a, button, #hdots")) $("hphoto").click(); };
+addEventListener("memorymotion", () => {
+  HOME.paused = memoryMotion.matches;
+  if (tab === "home" && HOME.slides.length) heroShow(HOME.at);
+});
 
 const loadStories = once(async () => (await api("/api/stories")).results);
 const ASKS = ["birthday cake with candles", "sunset at the beach", "kids playing in the snow", "dinner with family", "mountains and a lake",
@@ -88,29 +122,30 @@ const ASKS = ["birthday cake with candles", "sunset at the beach", "kids playing
 let shelvesDone = false;
 async function loadShelves() {
   if (shelvesDone) return; shelvesDone = true;
-  const generation = IX.generation;
+  const generation = IX.generation, epoch = memoryEpoch;
+  const current = () => generation === IX.generation && epoch === memoryEpoch;
   $("asks").innerHTML = ASKS.map(a => `<a class="pill" href="#${searchHash(a, {}, new Set())}">${esc(a)}</a>`).join("");
   $("rediscover").innerHTML = skeleton(8); $("tripshelf").innerHTML = skeleton(6, .75); $("yearshelf").innerHTML = skeleton(8, 1);
   shuffle();
-  loadPeople().then(p => {  // no one tagged (a new library, a demo): no shelf at all
-    if (generation !== IX.generation) return;
+  api("/api/people", { memories:1 }).then(({ results:p }) => {
+    if (!current()) return;
     $("peopleshelf").innerHTML = p.map(x => avatar(x)).join(""); $("peopleshelf").closest(".hsec").hidden = !p.length;
   }).catch(() => {});
   showCal(CAL.year).catch(() => {});
   try {
-    const s = await loadStories();
-    if (generation !== IX.generation) return;
+    const s = (await api("/api/stories", { memories:1 })).results;
+    if (!current()) return;
     $("tripshelf").innerHTML = s.filter(x => x.kind === "trip").map(x => poster(x)).join("") || `<p class="status">No trips found yet: they need photos with locations.</p>`;
     $("yearshelf").innerHTML = s.filter(x => x.kind === "year").map(x => poster(x)).join("");
     const n = s.filter(x => x.kind === "year").reduce((a, x) => a + x.photos, 0);
     $("hfoot").textContent = `${n.toLocaleString()} dated photos across ${s.filter(x => x.kind === "year").length} years and ${s.filter(x => x.kind === "trip").length} trips · press / to search from anywhere, ? for all shortcuts`;
-  } catch (e) { if (generation === IX.generation) $("tripshelf").innerHTML = `<p class="status">${esc(e.message)}</p>`; }
+  } catch (e) { if (current()) $("tripshelf").innerHTML = `<p class="status">${esc(e.message)}</p>`; }
 }
 // Family picks: the photos anyone loved (♡ in the big photo view), most loved first
 async function loadPicks() {
-  const generation = IX.generation;
-  let r; try { r = (await api("/api/picks")).results; } catch { return; }
-  if (generation !== IX.generation) return;
+  const generation = IX.generation, epoch = memoryEpoch;
+  let r; try { r = (await api("/api/picks", { memories:1 })).results; } catch { return; }
+  if (generation !== IX.generation || epoch !== memoryEpoch) return;
   $("pickbox").hidden = !r.photos.length;
   if (!r.photos.length) { $("pickshelf").replaceChildren(); return; }
   const me = picker();
@@ -120,8 +155,11 @@ async function loadPicks() {
   if ($("pickme")) $("pickme").onclick = e => { e.preventDefault(); store.set("who", ""); loadPicks(); };
 }
 async function shuffle() {
-  const generation = IX.generation;
-  try { const r = (await api("/api/rediscover", { n: 24 })).results; if (generation === IX.generation) bindShelf($("rediscover"), r, x => x.date.slice(0, 4)); }
-  catch (e) { if (generation === IX.generation) $("rediscover").innerHTML = `<p class="status">${esc(e.message)}</p>`; }
+  const generation = IX.generation, epoch = memoryEpoch;
+  const current = () => generation === IX.generation && epoch === memoryEpoch;
+  try {
+    const r = (await api("/api/rediscover", { n: 24 })).results;
+    if (current()) bindShelf($("rediscover"), r, x => x.date.slice(0, 4));
+  } catch (e) { if (current()) $("rediscover").innerHTML = `<p class="status">${esc(e.message)}</p>`; }
 }
 $("shuffle").onclick = shuffle;
