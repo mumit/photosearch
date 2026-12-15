@@ -100,3 +100,5 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 - `photosearch eval`: compares two variants of the index (vision tokens, shorter or compressed vectors, another index), with blind sheets to judge. It reproduced the vision-token numbers (de6e9da).
 - Vision tokens judged by eye: 70 is 4.7× faster and only slightly worse (552f91d).
 - Writing to the main library tested: `album` from the terminal, `make_album` through Claude, Copy to Photos and Send the extras.
+- A first full-quality MPS index publishes its first four photos in a smaller batch. The synthetic M3 Pro run
+  reproduced the same stored vectors and search results. [Benchmark](FINDINGS.md#first-full-quality-index-on-mps).

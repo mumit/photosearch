@@ -326,6 +326,12 @@ def index(con, a, *, staging=False):
               f"`photosearch index --quick` makes them searchable in about a quarter of that (stop this with ^C), "
               f"and a later plain `index` redoes them at full quality, newest first", flush=True)
     m = embed.model() if todo else None
+    batch_size = a.batch
+    if batch_size is None:
+        device = getattr(m, "device", None)
+        first_full_index = not done and not staging and not quick and embed.VISION_TOKENS == 280
+        # Four at a time commits the first photos sooner and is faster than 16 on the measured M3 Pro.
+        batch_size = 4 if first_full_index and getattr(device, "type", None) == "mps" else 16
     if quick and todo:
         embed.set_vision_tokens(m, QUICK_TOKENS); shift = quick_shift()
     t0, n, skipped, batch = time.time(), 0, 0, []
@@ -378,7 +384,7 @@ def index(con, a, *, staging=False):
             skip(p, UNAVAILABLE); continue
         except Exception as ex:
             skip(p, "unreadable"); print(f"\n  skip {p.uuid} ({ex.__class__.__name__}: {ex})"); continue
-        if len(batch) >= a.batch:
+        if len(batch) >= batch_size:
             flush()
     flush()
     if not a.limit and not unavailable and not retry:  # a first index that stops before this is carried on by the watcher

@@ -157,7 +157,7 @@ def main():
     retry.add_argument("--skipped", choices=("defer", "due"), help=argparse.SUPPRESS)
     p.add_argument("--here", action="store_true", help="start an index in this data folder even if this Mac has another "
                    "of the same library")
-    p.add_argument("--batch", type=int, default=16)
+    p.add_argument("--batch", type=int, help="photos per batch (default: 4 for a first full-quality index on MPS, 16 otherwise)")
     p.add_argument("--quick", action="store_true", help="a first index about 5x faster, at slightly lower quality; "
                    "a plain `index` later redoes it at full quality, newest first (stop it any time)")
     p.add_argument("--no-videos", action="store_true", help="skip reading new videos' sound and frames (`photosearch videos` does it later)")
