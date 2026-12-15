@@ -129,7 +129,7 @@ def read_words(text, today=None):
 
 def mask(con, text):
     """Replace indexed tags and unambiguous first names in the submitted text."""
-    people = sorted({p for (j,) in con.execute("select persons from photos") for p in json.loads(j) if p.split()},
+    people = sorted({p for (j,) in con.execute("select distinct persons from photos") for p in json.loads(j) if p.split()},
                     key=lambda name: (-len(name), name))
     if not people:
         return [], text

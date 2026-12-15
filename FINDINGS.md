@@ -274,6 +274,44 @@ PYTHONPATH=src uv run python experiments/performance/search_hot_path.py 17000
 PYTHONPATH=src uv run python experiments/performance/search_hot_path.py 100000
 ```
 
+## SQLite metadata reads
+
+The index on `(persons, place, uuid)` lets SQLite scan name and place filters without visiting vector pages.
+These filters restore vector order before ranking, so equal scores keep their order. Searches with additional
+date or media filters keep their existing SQL order. Smart Search masks names from distinct tag lists, so repeated
+lists are only decoded once. A partial index on the UUIDs of video rows lets the indexing progress check visit
+just the videos and their read status.
+
+On an M3 Pro with SQLite 3.50.4, five warm reads per case on 100,000 synthetic rows gave the following medians.
+Each layout has the date and quick-vector indexes. The wide index includes kind and date in addition to the
+narrow index's columns. The split layout stores the 3 KiB embedding in a separate table keyed by UUID.
+
+| Operation | Stock | Narrow | Wide | Narrow + video | Split |
+|---|---:|---:|---:|---:|---:|
+| Person filter | 86.73 ms | 24.12 ms | 24.96 ms | 24.19 ms | 37.47 ms |
+| Place filter | 87.03 ms | 27.15 ms | 29.29 ms | 26.43 ms | 31.20 ms |
+| Person and date range | 7.23 ms | 7.87 ms | 7.83 ms | 7.90 ms | 6.22 ms |
+| Smart Search name masking | 132.60 ms | 6.00 ms | 6.74 ms | 5.98 ms | 19.14 ms |
+| Video counts | 62.97 ms | 63.61 ms | 6.60 ms | 0.88 ms | 6.83 ms |
+| Index progress | 66.41 ms | 66.55 ms | 8.73 ms | 2.71 ms | 8.93 ms |
+| Read all vectors | 125.92 ms | 120.90 ms | 120.23 ms | 120.89 ms | 118.20 ms |
+| Database space | 400.77 MiB | 409.08 MiB | 412.09 MiB | 409.28 MiB | 425.27 MiB |
+
+The compact pair adds 8.51 MiB at 100,000 items and 1.46 MiB at 17,000. Adding both indexes to the existing
+fixtures and checkpointing took 220 ms and 31 ms respectively. At 17,000 items, the person filter went from
+15.24 ms to 3.85 ms and progress from 13.76 ms to 0.49 ms. The compact pair had the lowest progress read time,
+and its name and place reads were faster than the split layout. The application keeps the vectors in the photos
+table and creates the new indexes when opening an existing database.
+
+The benchmark checks identical results across layouts, including filter order and masked names. It times SQL
+filter matching before scoring and runs the actual name masking and progress functions with synthetic metadata.
+Exact counts and timing vary with the number of distinct names, places and videos.
+
+```bash
+PYTHONPATH=src uv run python experiments/performance/metadata_storage.py --rows 17000
+PYTHONPATH=src uv run python experiments/performance/metadata_storage.py --rows 100000
+```
+
 ## Why did this match (`why.py`)
 
 **Where.** A photo's vector is the mean of its squares' vectors (a grid of about 19 × 14), so each square's score is
