@@ -19,6 +19,9 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 ## Done
 
+- SQLite uses compact indexes for quick-vector counts, date ranges and placeholder dates. Existing databases
+  migrate when opened. [Synthetic benchmark](FINDINGS.md#sqlite-indexes-for-dates-and-quick-vectors).
+
 - Tidy up refreshes duplicate groups when a date or thumbnail changes. On 100,000 synthetic photo vectors,
   the [cold scan](FINDINGS.md#cold-duplicate-scans) took 49% less time and used 57% less peak memory.
 

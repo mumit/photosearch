@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from photosearch import config, dates, dupes, embed, index, rebuild, shared, store, stories, text
+from photosearch import config, dates, dupes, embed, index, rebuild, search, shared, store, stories, text
 from server import Server
 from test_index import Model, run as _index
 from test_text import vision  # noqa: F401
@@ -104,6 +104,7 @@ def test_rebuild_publishes_for_running_readers_and_preserves_legacy_choices(con,
         def validate(live, stage, visible, media):
             assert store.vectors(live)[1] is before
             assert server.get(f"/thumb/{hidden}.jpg")[0] == 200
+            assert [r[2] for r in stage.execute("pragma index_info(photos_date)")] == ["date"]
             with store.db() as author:
                 dates.set_date(author, [photo], 2002, 4, 5)
             real_validate(live, stage, visible, media)
@@ -121,6 +122,7 @@ def test_rebuild_publishes_for_running_readers_and_preserves_legacy_choices(con,
     assert store.index_library(con) == str(local_source.db.parent.parent)
     assert con.execute("select value from meta where key='vision_tokens'").fetchone() == ("140",)
     assert con.execute("select date from photos where uuid=?", (photo,)).fetchone() == ("2002-04-05T12:00:00",)
+    assert search.filtered(con, after="2002-04-05", before="2002-04-06")[0] == [photo]
     assert con.execute("select uuid, photos_date from redated").fetchone() == (photo, old_date)
     assert con.execute("select uuid, who from picks").fetchone() == (photo, "Sam")
     assert con.execute("select uuid, name from portrait").fetchone() == (photo, "Sam")

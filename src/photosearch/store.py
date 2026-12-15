@@ -32,6 +32,9 @@ def db(path=None):
             con.execute("begin immediate")
             for c in additions.keys() - photo_columns(con):
                 con.execute(f"alter table photos add column {c} {additions[c]}")
+    # Let polling count rows without reading vector pages, and serve date ranges and DATED from the index.
+    con.execute("create index if not exists photos_quick on photos(quick)")
+    con.execute("create index if not exists photos_date on photos(date)")
     con.execute("create table if not exists meta(key text primary key, value text)")
     # dates I gave photos whose date in Photos is a placeholder (dates.py), with the date Photos has
     con.execute("""create table if not exists redated(uuid text primary key, date text, photos_date text,

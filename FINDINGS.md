@@ -43,6 +43,43 @@ can now judge the same sheets in the page (Play → Judge a Test), and the repor
 
 Videos take about 6 s each, mostly for the frames.
 
+## SQLite indexes for dates and quick vectors
+
+`photos(quick)` covers the count and row stamp used by progress and the warm vector cache. `photos(date)` covers
+the grouping used to recognize placeholder capture times and serves date-range lookups. Date-filtered rankings
+still take equal scores in the previous row order. Stories keep chronological order and retain the previous
+order for equal timestamps. SQLite updates the date index as dates are corrected, restored or republished.
+
+From the checkout root, run the same workload with either library size:
+
+```sh
+PYTHONPATH=src uv run python experiments/performance/measure.py --rows 17000
+PYTHONPATH=src uv run python experiments/performance/measure.py --rows 100000
+```
+
+The benchmark uses a disposable synthetic database, fake 768-dimensional vectors and synthetic video moments.
+Both runs use the current code, alternating rounds with and without the two SQLite indexes. It compares outputs
+for every timed input and prints the SQLite query plans. Times are warm medians over ten calls per case. Model
+inference, the first load of the matrix and source library checks are outside these timings.
+
+On an M3 Pro with SQLite 3.50.4 and NumPy 2.5.4, both sizes returned identical results in all timed reads.
+
+| Operation | 17,000 stock → indexed (ms) | 100,000 stock → indexed (ms) |
+|---|---:|---:|
+| Vector cache poll | 11.89 → 0.57 | 79.40 → 3.78 |
+| Index progress | 26.96 → 13.22 | 153.44 → 87.18 |
+| Word search | 50.36 → 9.18 | 292.36 → 65.10 |
+| One-day search | 56.56 → 5.36 | 342.00 → 42.41 |
+| One-year search | 61.49 → 8.32 | 362.06 → 60.78 |
+| Person search | 76.52 → 36.53 | 489.94 → 275.38 |
+| Story cover | 57.26 → 4.97 | 418.75 → 41.25 |
+| Around | 49.60 → 19.97 | 420.69 → 149.35 |
+| Trips | 54.34 → 45.54 | 349.25 → 337.00 |
+
+The two indexes took 35 ms to build and used 1.12 MiB of extra pages at 17,000 items. At 100,000 items they took
+332 ms and 4.05 MiB. SQLite dropped the temporary sort for grouping timestamps. Trips still visits nearly every
+dated photo to find home and travel days, so the date index made less difference there.
+
 ## Vision tokens (70 against 280)
 
 The model cuts a photo into squares ("vision tokens"). 280 is the default; 70 is 4.7× faster.

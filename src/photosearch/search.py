@@ -30,7 +30,9 @@ def filtered(con, person=None, after=None, before=None, kind=None, place=None, m
     uuids, M, pos = vectors(con)
     if not clauses and only is None:
         return uuids, M
-    keep = [r[0] for r in con.execute("select uuid from photos where " + " and ".join(clauses), params)] if clauses else uuids
+    # Keep the vector order for equal scores even when a date range selects rows through its index.
+    keep = [r[0] for r in con.execute("select uuid from photos where " + " and ".join(clauses) + " order by rowid",
+                                      params)] if clauses else uuids
     keep = [u for u in keep if u in pos and (only is None or u in only)]
     return keep, M[[pos[u] for u in keep]]
 

@@ -314,7 +314,8 @@ def index(con, a, *, staging=False):
     todo = [p for u, p in lib.items() if u in pending]
     todo.sort(key=lambda p: p.date, reverse=True)
     redo = [] if retry or quick or getattr(a, "only_new", False) or embed.VISION_TOKENS != 280 else \
-        sorted((lib[u] for (u,) in con.execute("select uuid from photos where quick") if u in lib), key=lambda p: p.date, reverse=True)
+        sorted((lib[u] for (u,) in con.execute("select uuid from photos where quick order by rowid") if u in lib),
+               key=lambda p: p.date, reverse=True)
     todo += redo
     if a.limit:
         todo = todo[: a.limit]

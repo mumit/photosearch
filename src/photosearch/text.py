@@ -65,7 +65,7 @@ def readings(jobs):
 def read_all(con, limit=None, *, uuids=None):
     """Read pending photos, newest first, optionally restricted to the supplied IDs."""
     todo = con.execute("select uuid, src from photos where kind='photo' and uuid not in (select uuid from texts) "
-                       "order by date desc").fetchall()
+                       "order by date desc, rowid").fetchall()
     if uuids is not None:
         todo = [(u, src) for u, src in todo if u in uuids]
     todo = todo[:limit] if limit else todo
