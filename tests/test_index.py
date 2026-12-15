@@ -86,6 +86,44 @@ def test_quick_then_full(con, photos):
     assert m.calls == []  # nothing left to redo
 
 
+@pytest.mark.parametrize("device, empty, quick, tokens, batch, expected", [
+    ("mps", True, False, 280, None, [4, 4, 4, 4, 2]),
+    ("mps", True, False, 280, 8, [8, 8, 2]),
+    ("mps", False, False, 280, None, [16, 2]),
+    ("mps", True, True, 280, None, [16, 2]),
+    ("mps", True, False, 70, None, [16, 2]),
+    ("cpu", True, False, 280, None, [16, 2]),
+    (None, True, False, 280, None, [16, 2]),
+])
+def test_index_publishes_each_batch(con, photos, monkeypatch, device, empty, quick, tokens, batch, expected):
+    ps, m = photos
+    ps += [SimpleNamespace(**dict(vars(ps[i % 3]), uuid=f"NEW-{i}")) for i in range(3, 18)]
+    if empty:
+        pdb = SimpleNamespace(library_path=str(config.DATA), photos=lambda intrash=False: ps)
+        monkeypatch.setattr(store, "photos_db", lambda library=None: pdb)
+        con.execute("delete from photos")
+        con.commit()
+    before = con.execute("select count(*) from photos").fetchone()[0]
+    monkeypatch.setattr(index.embed, "VISION_TOKENS", tokens)
+    if device:
+        m.device = SimpleNamespace(type=device)
+    m.proc.image_seq_length = tokens
+    encode, sizes = m.encode, []
+
+    def check_published(items, **kwargs):
+        # `cmd_index` owns the writer. This separate connection sees committed batches only.
+        assert con.execute("select count(*) from photos").fetchone()[0] == before + sum(sizes)
+        assert len(items) == kwargs["batch_size"]
+        sizes.append(len(items))
+        return encode(items, **kwargs)
+
+    m.encode = check_published
+    run(limit=len(ps), batch=batch, quick=quick, only_new=True)
+
+    assert sizes == expected
+    assert con.execute("select count(*) from photos").fetchone()[0] == before + len(ps)
+
+
 def test_an_index_through_the_whole_library_is_recorded(con, photos):
     con.execute("delete from meta where key='indexed'"); con.commit()
     run(quick=True, limit=1)  # a trial isn't the whole library

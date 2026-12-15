@@ -64,6 +64,44 @@ sample again in a new blind order gave 192 and 185, and the same 4, 2 and 22.
 **Decision:** 280 stays the default. 70 mostly reorders results and is only slightly worse, which is why the quick
 first index uses it.
 
+## First full-quality index on MPS
+
+An offline run on an Apple M3 Pro used 32 generated JPEGs across eight aspect ratios, PyTorch 2.14.1, Transformers
+5.19.0 and Sentence Transformers 6.1.0. The cached EmbeddingGemma 2 model ran with MPS bfloat16 and 280 vision tokens.
+Model loading took 4.8–5.7 s. Each trial rewrote the index from empty. The first encountered a cold folder scan;
+later trials reused folder metadata and the loaded model. OCR and video indexing were outside this trial.
+
+| Photos per batch | Warm photos/s | Time to first commit after model load |
+|---:|---:|---:|
+| 4 | 2.08–2.15 | 1.86 s warm, 2.97 s cold |
+| 8 | 2.12–2.17 | 3.71 s in the timed trial |
+| 16 | 1.94–2.08 | 7.74–8.45 s warm, 8.73 s cold |
+| 32 | 1.99 | 16.11 s |
+
+At batch 16 the encode call took 89–92% of the cold trial after model load. Preprocessing within that call took
+0.16–0.17 s, JPEG decoding took 0.37–0.38 s, and reading the cold folder took 0.25–0.47 s. Both the vision and text
+towers used scaled dot-product attention. Batch 32 increased the MPS driver's allocation sampled after each trial by
+about 2 GiB in the same process. The driver metric includes cached allocations and is a snapshot.
+
+About 5–10% of the allocated vision patch positions were padding. Trimming the trailing padding common to every
+image in a batch took the timed batch-16 trial to 2.15 photos/s and batch 4 to 2.24 photos/s. Reshaping the inputs
+depends on the processor and model agreeing on patch order and pooling, so that experiment stayed in the benchmark.
+Batch sizes 4, 8 and 32 and the padding experiment each reproduced all 32 baseline vectors component for component.
+`photosearch eval run` found the same first result on all 12 searches and complete top-10 and top-24 overlap.
+
+A first full-quality MPS index defaults to four photos per batch at 280 tokens. That made the first SQLite commit
+about three seconds after model load in the cold folder trial. The page has its own refresh schedule. Existing indexes
+use larger batches by default, where a smaller batch would invalidate search's full in-memory vector cache more often
+as new photos become searchable. Steady throughput varied across these short runs. The trial measured JPEGs in a
+synthetic folder on one Mac, with no active search traffic.
+
+Reproduce with a cached model and installed dependencies. The benchmark makes its own temporary photos, index and
+registry, and runs offline. Append `auto 16` to try the checkout's default first, followed by the 16-photo baseline.
+
+```bash
+PYTHONPATH=src uv run --offline python experiments/performance/initial_index.py
+```
+
 ## Quick first index (`index --quick`)
 
 `index --quick` reads photos at 70 tokens (about 9 a second against 2), then the next plain `index` redoes them at

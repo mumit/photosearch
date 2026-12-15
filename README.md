@@ -139,6 +139,10 @@ It prints progress, photos per second and an estimated time remaining. Then inde
 uv run photosearch index
 ```
 
+On Macs using MPS, a first full-quality index commits photos four at a time so the newest ones are searchable
+sooner. Use `--batch N` to choose the batch size. When `serve` starts with an empty index, it builds the quick
+index automatically. [First full-quality index measurements](FINDINGS.md#first-full-quality-index-on-mps).
+
 **Photos not in Apple Photos?** Index a folder instead (and the folders in it): a drive of scans, Lightroom's
 folders, a Google Photos export. Give it its own data folder, so it doesn't mix with your Photos index:
 

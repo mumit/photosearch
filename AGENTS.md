@@ -152,3 +152,5 @@ Update this section when something finishes or starts.
 - **Judge a test:** built (Play → Judge a Test). The `jev` and `hubs` tests in `data/eval/` wait for me as a second judge.
 - **Words in photos:** done (`text.py`, searches in "quotes"). An automatic boost was measured and made search worse (FINDINGS.md).
 - **Vision tokens:** done. 70 tokens is 4.7× faster, changes the first result in more than half of searches, but is only slightly worse when judged by eye (see FINDINGS.md). 280 stays the default.
+- **First full-quality MPS index:** built. A first index at 280 tokens publishes every four photos by default.
+  [Synthetic benchmark](FINDINGS.md#first-full-quality-index-on-mps).
