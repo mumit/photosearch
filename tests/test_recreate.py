@@ -44,6 +44,11 @@ def test_ideas_are_old_posed_photos_one_a_day(con, sam):
     assert sam["crowd"] not in got and sam["recent"] not in got  # too many people; too new
     first = recreate.ideas(con, limit=60)[0]
     assert first["uuid"].startswith("SAM-") and first["who"] == "Sam Lee"
+    matrix = store.vectors(con)[1]
+    with con:
+        con.execute("update photos set persons='[\"Ada Lee\"]' where uuid like 'SAM-%'")
+    assert store.vectors(con)[1] is matrix
+    assert recreate.ideas(con, limit=60)[0]["who"] == "Ada Lee"
 
 
 def test_a_new_shot_is_offered_and_confirmed(con, sam):

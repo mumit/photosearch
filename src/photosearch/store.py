@@ -55,7 +55,49 @@ def db(path=None):
     con.execute("create table if not exists texts(uuid text primary key, text text, at text)")
     # photos in the library that `index` couldn't read, and when it last tried
     con.execute("create table if not exists skipped(uuid text primary key, reason text, at text)")
+    _init_cache_revisions(con)
     return con
+
+
+def _init_cache_revisions(con):
+    # The revision rows and their triggers appear together, including on concurrent first opens.
+    if con.execute("select 1 from sqlite_schema where type='table' and name='cache_revisions'").fetchone():
+        return
+    with con:
+        con.execute("begin immediate")
+        con.execute("""create table if not exists cache_revisions(
+            id integer primary key check (id = 1), vectors blob not null, metadata blob not null,
+            membership blob not null, clips blob not null)""")
+        con.execute("insert or ignore into cache_revisions values(1, randomblob(16), randomblob(16), "
+                    "randomblob(16), randomblob(16))")
+        # SQLite rolls these writes back with the source rows. A fresh token also distinguishes databases and
+        # prevents cache hits on one transaction's revision after it rolled back and another wrote in its place.
+        for table, revision in (("photos", "metadata"), ("redated", "metadata"), ("clips", "clips")):
+            for action in ("insert", "update", "delete"):
+                change = f"{revision}=randomblob(16)"
+                if table == "photos" and action != "update":
+                    change += ", vectors=randomblob(16), membership=randomblob(16)"
+                elif table == "photos":
+                    # The matrix reads vectors in row order. Changing a rowid or UUID can replace another photo.
+                    change += (", vectors=case when old.rowid is not new.rowid or old.uuid is not new.uuid "
+                               "or old.vec is not new.vec or old.quick is not new.quick "
+                               "then randomblob(16) else vectors end, "
+                               "membership=case when old.rowid is not new.rowid or old.uuid is not new.uuid "
+                               "then randomblob(16) else membership end")
+                con.execute(f"""create trigger if not exists cache_{table}_{action} after {action} on {table}
+                    begin update cache_revisions set {change} where id=1; end""")
+
+
+def cache_revision(con, *, clips=False):
+    """Version of the photo matrix or the video moment matrix and its photo membership join."""
+    fields = "membership, clips" if clips else "vectors"
+    return con.execute(f"select {fields}, (select value from meta where key='visibility') "
+                       "from cache_revisions where id=1").fetchone()
+
+
+def metadata_revision(con):
+    """Version of metadata used to select, group or label already cached vectors."""
+    return con.execute("select metadata from cache_revisions where id=1").fetchone()[0]
 
 
 MEDIA_PREFIX = ".index-media-"
@@ -121,7 +163,8 @@ def coverage(con):
 # Timestamps shared by 50+ photos aren't real dates: scans, or a camera whose clock was reset (here 1,042 photos
 # say 2002-01-01 00:00). Year-based features (time machine, games, year in review) leave these out. Photos I've
 # dated (dates.py) have a new date, and their old one stays a placeholder however few photos are left on it.
-DATED = ("date not in (select date from photos group by date having count(*) >= 50 "
+PLACEHOLDER_COUNT = 50
+DATED = (f"date not in (select date from photos group by date having count(*) >= {PLACEHOLDER_COUNT} "
          "union select photos_date from redated)")
 
 
@@ -135,15 +178,16 @@ def load_matrix(con, where="", params=()):
 _vecs = (None, [], np.zeros((0, DIM), np.float32), {})
 
 def vectors(con):
-    """All vectors, held in memory and reloaded only when the index changes (e.g. while `index` runs, or redoes quick
-    first vectors in place)."""
+    """All vectors, held in memory until their contents, order, membership or visibility change."""
     global _vecs
-    stamp = con.execute("select count(*), max(rowid), count(quick), "
-                        "(select value from meta where key='visibility') from photos").fetchone()
+    stamp = cache_revision(con)
     cached = _vecs
     if cached[0] != stamp:
         uuids, M = load_matrix(con)
-        cached = _vecs = (stamp, uuids, M, {u: i for i, u in enumerate(uuids)})
+        cached = (stamp, uuids, M, {u: i for i, u in enumerate(uuids)})
+        # The rows are one SQLite snapshot. Publish them only if the surrounding reads saw the same revision.
+        if cache_revision(con) == stamp:
+            _vecs = cached
     return cached[1:]
 
 
@@ -349,7 +393,10 @@ def aspect(uuid, thumbs):
 
 
 def photo_info(con, uuids):
-    rows = con.execute(f"select uuid, date, kind, place, persons, lat, lon, not ({DATED}), "
+    # For a page of results, indexed lookups can stop at the 50th identical timestamp.
+    undated = ("date in (select photos_date from redated) or exists (select 1 from photos same "
+               f"where same.date=photos.date limit 1 offset {PLACEHOLDER_COUNT - 1})")
+    rows = con.execute(f"select uuid, date, kind, place, persons, lat, lon, ({undated}), "
                        "(select precision from redated r where r.uuid = photos.uuid) from photos "
                        "where uuid in (select value from json_each(?))", (json.dumps(list(uuids)),))
     thumbs = media_root(con) / "thumbs"

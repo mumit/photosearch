@@ -7,7 +7,7 @@ import numpy as np
 
 from . import photos_app
 from .config import DATA
-from .store import DATED, aspect, media_root, photo_info, thumbnail_stamp, vectors
+from .store import DATED, aspect, media_root, metadata_revision, photo_info, thumbnail_stamp, vectors
 from .search import interest
 from .shared import updating
 
@@ -128,10 +128,10 @@ def dupe_groups(con, level="same"):
     interesting), unless you chose another."""
     sim, window = DUP_LEVELS[level]
     uuids, M, pos = vectors(con)
-    date_revision = con.execute("select value from meta where key='date_revision'").fetchone()
+    revision = metadata_revision(con)
     thumbs = media_root(con) / "thumbs"
     cached = _dupes.get(level)
-    if cached and cached[0] is M and cached[1] == (date_revision, thumbs):
+    if cached and cached[0] is M and cached[1] == (revision, thumbs):
         if all(thumbnail_stamp(path) == stamp for path, stamp in cached[2].items()):
             return cached[3]
 
@@ -196,7 +196,8 @@ def dupe_groups(con, level="same"):
         far = ts[g].max() - ts[g].min() > window
         out.append(dict(key="|".join(sorted(us)), uuids=us, kind="copy" if far else "burst", t=float(ts[g].max())))
     out.sort(key=lambda g: -g["t"])
-    _dupes[level] = (M, (date_revision, thumbs), stamps, out)
+    if metadata_revision(con) == revision:
+        _dupes[level] = (M, (revision, thumbs), stamps, out)
     return out
 
 

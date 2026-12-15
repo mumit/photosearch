@@ -100,7 +100,7 @@ def plans(con):
     from photosearch.store import DATED
 
     queries = {
-        "vector poll": "select count(*), max(rowid), count(quick) from photos",
+        "legacy vector poll stamp": "select count(*), max(rowid), count(quick) from photos",
         "placeholder dates": "select date from photos group by date having count(*) >= 50",
         "filtered search": "select uuid from photos where date >= '2014-01-01' and date < '2015-01-01' order by rowid",
         "trips": f"select date, lat, lon, geo from photos where {DATED} order by date, rowid",
@@ -145,10 +145,53 @@ def compare_indexes(con, operations, repeats):
         print(f"{name:<20} {stock:>10.3f} {indexed:>12.3f} {stock / indexed:>8.2f}x")
 
 
+def measure_caches(con, count, dim, repeats):
+    """Run the same workload in each checkout to compare cache reads and incremental updates."""
+    from photosearch import search, store, videos
+
+    def photo_ids(size):
+        # Numeric IDs are assigned in insert order, so spread reads across the database.
+        return [f"{i * count // min(size, count):036}" for i in range(min(size, count))]
+
+    page_ids, export_ids = photo_ids(48), photo_ids(5000)
+    a, b = (v.tobytes() for v in unit_vectors(np.random.default_rng(231), 2, dim))
+
+    def vector_poll(i):
+        uuids, matrix, _ = store.vectors(con)
+        return len(uuids), uuids[0], float(matrix[0, 0])
+
+    def clip_poll(i):
+        uuids, _, _, _, matrix, _ = videos.clips(con)
+        return len(uuids), uuids[0], float(matrix[0, 0])
+
+    def update_batch(i):
+        first = 1 + (i * 53) % max(1, count - 31)
+        with con:
+            return con.execute("update photos set vec=case when vec=? then ? else ? end where rowid between ? and ?",
+                               (a, b, a, first, first + 31)).rowcount
+
+    operations = {
+        "vector poll": vector_poll,
+        "clip poll": clip_poll,
+        "photo info (48)": lambda i: store.photo_info(con, page_ids),
+        "photo info (5,000)": lambda i: store.photo_info(con, export_ids),
+        "word search": lambda i: search.search(con, f"query {i}", 48),
+        "32 vector updates": update_batch,
+    }
+    answers = {}
+    samples = measure(operations, "caches", answers, repeats)
+    for name, times in samples.items():
+        print(f"{name:<20} {median(times):>8.3f} ms")
+    # Lets runs in different checkouts verify result and ranking parity.
+    digest = hashlib.sha256(json.dumps(sorted(answers.items()), sort_keys=True).encode()).hexdigest()
+    print(f"Result SHA-256: {digest}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=17_000)
     parser.add_argument("--repeats", type=int, default=5, help="timed inputs per workload per round")
+    parser.add_argument("--caches", action="store_true", help="time cache reads and 32 vector updates in this checkout")
     args = parser.parse_args()
     if not 2 <= args.repeats < args.rows:
         parser.error("--repeats must be at least 2 and smaller than --rows")
@@ -162,7 +205,10 @@ def main():
               f"SQLite {sqlite3.sqlite_version}, NumPy {np.__version__}")
         with closing(store.db()) as con:
             populate(con, args.rows, config.DIM)
-            compare_indexes(con, workloads(con), args.repeats)
+            if args.caches:
+                measure_caches(con, args.rows, config.DIM, args.repeats)
+            else:
+                compare_indexes(con, workloads(con), args.repeats)
 
 
 if __name__ == "__main__":

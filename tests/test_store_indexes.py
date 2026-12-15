@@ -21,6 +21,11 @@ def test_migrates_an_index_from_before_quick_vectors(tmp_path):
             ]
             assert [r[2] for r in con.execute("pragma index_info(photos_quick)")] == ["quick"]
             assert [r[2] for r in con.execute("pragma index_info(photos_date)")] == ["date"]
+    with closing(store.db(path)) as con:
+        revision = store.metadata_revision(con)
+        with closing(sqlite3.connect(path)) as writer, writer:
+            writer.execute("update photos set date='2015-04-03T12:00:00' where uuid='legacy'")
+        assert store.metadata_revision(con) != revision
 
 
 def test_lookup_plans_for_new_index(tmp_path):

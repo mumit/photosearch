@@ -19,7 +19,7 @@ from . import embed, photos_app
 from .dupes import CLEANUP, cleanup_state
 from .search import INTERESTING
 from .shared import updating
-from .store import aspect, load_matrix, media_root, photo_info, vectors
+from .store import aspect, load_matrix, media_root, metadata_revision, photo_info, vectors
 
 KINDS = {  # in order: a photo that fits two kinds is the first (an ID's screenshot is an ID)
     "ids": dict(name="IDs and cards", few="IDs and cards", album="Photosearch · IDs and cards", cut=0.06,
@@ -32,7 +32,7 @@ KINDS = {  # in order: a photo that fits two kinds is the first (an ID's screens
                       words=["an accidental photo taken inside a pocket", "a blurry photo of the floor", "a completely black photo"]),
 }
 SCREEN_SHAPE = (0.44, 0.48)  # a phone screen, 1170 x 2532 and the like
-_found = (None, None)
+_found = (None, None, None)
 
 
 def found(con, only=None):
@@ -40,8 +40,10 @@ def found(con, only=None):
     global _found
     if only is None:
         uuids, M, _ = vectors(con)
-        if _found[0] is M:
-            return _found[1]
+        revision = metadata_revision(con)
+        cached = _found
+        if cached[0] is M and cached[1] == revision:
+            return cached[2]
         rows = {u: (k, f) for u, k, f in con.execute("select uuid, kind, flags from photos")}
     else:
         scope = "uuid in (select value from json_each(?))"
@@ -69,8 +71,8 @@ def found(con, only=None):
         hit &= photo & ~taken
         taken |= hit
         out[kind] = [uuids[i] for i in sorted(np.where(hit)[0], key=lambda i: -score[i])]
-    if only is None:
-        _found = (M, out)
+    if only is None and metadata_revision(con) == revision:
+        _found = (M, revision, out)
     return out
 
 

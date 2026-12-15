@@ -48,6 +48,15 @@ def test_the_same_spot_years_apart_is_a_pair(con, spot):
         assert int(db[:4]) - int(da[:4]) >= thennow.YEARS
 
 
+def test_location_edit_refreshes_cached_pairs(con, spot):
+    assert found(con, spot)
+    matrix = store.vectors(con)[1]
+    with con:
+        con.execute("update photos set lat=null, lon=null where uuid like 'VIEW-%'")
+    assert store.vectors(con)[1] is matrix
+    assert found(con, spot) == []
+
+
 def test_copies_far_photos_and_repeat_outings_are_left_out(con, spot):
     got = found(con, spot)
     used = {u for p in got for u in p}

@@ -18,9 +18,11 @@ def test_receipts_and_screenshots_are_found_and_nothing_else(con, lib):
 
 
 def test_photos_own_screenshot_mark_wins_over_the_shape(con, lib):
+    assert set(clutter.found(con)["screenshots"]) == {lib["screen0"], lib["screen1"]}
+    matrix = store.vectors(con)[1]
     con.execute("update photos set flags='[]'")
     con.execute("update photos set flags='[\"screenshot\"]' where uuid=?", (lib["dog3"],)); con.commit()
-    clutter._found = (None, None)
+    assert store.vectors(con)[1] is matrix
     assert clutter.found(con)["screenshots"] == [lib["dog3"]]
 
 
