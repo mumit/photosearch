@@ -145,6 +145,8 @@ Update this section when something finishes or starts.
 - **Explicit state machines:** done (`states.py`, `photosearch states`). The index job, recreation, story author and
   game are moved only through their machines; the index stage and fetches are checked by name.
 - **Local-only smart search:** built. The browser, `serve --local-only` and `PHOTOSEARCH_LOCAL_ONLY=1` can use keyword rules and skip Jev checks with a key present.
+- **Warm search ranking:** measured. Cached video frame lookups and photo penalties speed up the
+  [synthetic ranking benchmark](FINDINGS.md#warm-search-ranking). The dense tests compare scores, order and moments.
 - **Smart search without a key:** done. Keyword rules read the search box on the Mac when there's no Jev key, close
   to Jev (FINDINGS.md, Smart search without Jev); Jev still reads it with a key, and checking the results still
   needs Jev. Never train a model on Jev's answers (TypeSafe's terms). The `box` and `box-jev` evals in `data/eval/`

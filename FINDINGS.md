@@ -204,6 +204,38 @@ like this uses only frames, since a photo has no sound.
 
 **Measure again** with a new model or a change to `SOUND_BASE`, since both move the margins. More videos don't.
 
+## Warm search ranking
+
+On an M3 Pro with NumPy 2.5.4, the [synthetic benchmark](experiments/performance/search_hot_path.py) measured
+40 calls per workload after warming the index in memory. One item in 25 was a video with 18 frames and six
+sound windows. Photos, clips, queries and labels had unit-length, 768-dimensional float32 vectors. The timings
+include SQL filters where present. Query encoding, cache checks, and rendering are outside the measurement.
+
+| Workload | 17,000 before | 17,000 after | 100,000 before | 100,000 after |
+|---|---:|---:|---:|---:|
+| Best video moments | 3.12 ms | 0.73 ms | 18.47 ms | 4.88 ms |
+| First 48 word results | 5.84 ms | 1.52 ms | 37.25 ms | 9.95 ms |
+| Date range | 4.00 ms | 1.54 ms | 26.14 ms | 11.55 ms |
+| Collection (5% of library) | 4.29 ms | 1.19 ms | 25.05 ms | 8.26 ms |
+| All word candidates | 10.33 ms | 6.79 ms | 69.24 ms | 47.76 ms |
+| Person filter without words | 11.45 ms | 9.78 ms | 73.81 ms | 60.43 ms |
+
+NumPy picks the first highest-scoring clip for each video. At load time, the clip index records which kept
+frame goes with each sound. This lookup added about 5 ms and 32 ms to the two fixture loads. Word search reuses
+the cached per-photo penalties and uses partial selection for small pages with distinct scores through the page
+boundary. The full sort still handles ties. Filters without search words use the matching row positions and the
+cached interest scores directly.
+
+Every workload produced the same complete result digest before and after. The dense reference tests also check
+ties across the page boundary, sound windows halfway between frames, and what happens when a video has only a
+frame or only sound. To reproduce, run the command below. From an older checkout, pass the absolute path to this
+script with that checkout's `src` on `PYTHONPATH`.
+
+```bash
+PYTHONPATH=src uv run python experiments/performance/search_hot_path.py 17000
+PYTHONPATH=src uv run python experiments/performance/search_hot_path.py 100000
+```
+
 ## Why did this match (`why.py`)
 
 **Where.** A photo's vector is the mean of its squares' vectors (a grid of about 19 × 14), so each square's score is
