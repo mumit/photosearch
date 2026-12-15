@@ -9,7 +9,7 @@ from .config import HEMISPHERE
 from .store import photo_info, unicode_fold, vec_of, vectors
 
 
-def filtered(con, person=None, after=None, before=None, kind=None, place=None, months=None, only=None):
+def _filter_rows(con, uuids, pos, person=None, after=None, before=None, kind=None, place=None, months=None, only=None):
     """person: a name or a list of names (all must be in the photo); names and place match on substrings.
     months: month numbers to keep, e.g. (6, 7, 8) for summer. only: a set of uuids to keep to."""
     clauses, params = [], []
@@ -27,14 +27,23 @@ def filtered(con, person=None, after=None, before=None, kind=None, place=None, m
         clauses.append("date < ?"); params.append(before)
     if kind:
         clauses.append("kind = ?"); params.append(kind)
-    uuids, M, pos = vectors(con)
     if not clauses and only is None:
-        return uuids, M
-    # Keep the vector order for equal scores even when a date range selects rows through its index.
-    keep = [r[0] for r in con.execute("select uuid from photos where " + " and ".join(clauses) + " order by rowid",
-                                      params)] if clauses else uuids
-    keep = [u for u in keep if u in pos and (only is None or u in only)]
-    return keep, M[[pos[u] for u in keep]]
+        return None
+    if not clauses and isinstance(only, (set, frozenset)) and len(only) < len(uuids):
+        return sorted(pos[u] for u in only if u in pos)
+    keep = uuids
+    if clauses:
+        # Keep the vector order for equal scores even when a date range selects rows through its index.
+        sql = "select uuid from photos where " + " and ".join(clauses) + " order by rowid"
+        keep = (u for (u,) in con.execute(sql, params))
+    return [i for u in keep if (i := pos.get(u)) is not None and (only is None or u in only)]
+
+
+def filtered(con, person=None, after=None, before=None, kind=None, place=None, months=None, only=None):
+    """The matching UUIDs and their vectors, in index order."""
+    uuids, M, pos = vectors(con)
+    rows = _filter_rows(con, uuids, pos, person, after, before, kind, place, months, only)
+    return (uuids, M) if rows is None else ([uuids[i] for i in rows], M[rows])
 
 
 # Some photos come up for almost any words: accidental shots, black frames, close textures (leaves, rocks, dry
@@ -44,20 +53,35 @@ def filtered(con, person=None, after=None, before=None, kind=None, place=None, m
 HUB_W, HUB_K, HUB_CAP, HUB_WORDS = 0.04, 24, 40, 100
 _hubs = (None, None)
 
-def hub_penalty(con):
-    """{uuid: how much to take off its score for words}, from the photos that match everything."""
+
+class HubPenalties(NamedTuple):
+    by_uuid: dict
+    by_row: np.ndarray | None
+
+
+def _hub_penalties(con, uuids, M):
     global _hubs
-    uuids, M, _ = vectors(con)
-    if _hubs[0] is not M:
+    cached = _hubs
+    if cached[0] is not M:
         from .why import vocab
         _, V = vocab(con)
-        pen = {}
+        by_uuid, by_row = {}, None
         if len(V) >= HUB_WORDS and len(uuids) > HUB_K:  # too few labels (a new library) to tell
             top = np.argpartition(-(V @ M.T), HUB_K, axis=1)[:, :HUB_K]
             n = np.bincount(top.ravel(), minlength=len(uuids))
-            pen = {uuids[i]: HUB_W * min(int(n[i]), HUB_CAP) / HUB_CAP for i in np.nonzero(n)[0]}
-        _hubs = (M, pen)
-    return _hubs[1]
+            by_row = np.zeros(len(uuids), np.float32)
+            for i in np.nonzero(n)[0]:
+                penalty = HUB_W * min(int(n[i]), HUB_CAP) / HUB_CAP
+                by_uuid[uuids[i]] = penalty
+                by_row[i] = penalty
+        cached = _hubs = (M, HubPenalties(by_uuid, by_row))
+    return cached[1]
+
+
+def hub_penalty(con):
+    """{uuid: how much to take off its score for words}, from the photos that match everything."""
+    uuids, M, _ = vectors(con)
+    return _hub_penalties(con, uuids, M).by_uuid
 
 
 class Candidate(NamedTuple):
@@ -66,26 +90,53 @@ class Candidate(NamedTuple):
     moment: dict | None = None
 
 
+def _top_indices(scores, k):
+    neg = -scores
+    if len(scores) >= 512 and k is not None and 0 < k <= len(scores) // 8:
+        first = np.argpartition(neg, k)[:k + 1]
+        first = first[np.argsort(neg[first])]
+        # The existing full sort resolves equal scores. Partitioning is safe only
+        # if neither the requested results nor their boundary contain a tie.
+        ordered = neg[first]
+        if np.all(ordered[:-1] < ordered[1:]):
+            return first[:-1]
+    return np.argsort(neg)[:k]
+
+
 def rank_candidates(con, qvec, k=None, sounds=False, words=False, **filters):
     """A video scores by its best moment (videos.py): a later frame, or with sounds, what's heard. at: when.
     words: qvec is a search for words, so photos that match everything count for less (hub_penalty)."""
-    uuids, M = filtered(con, **filters)
-    if not uuids:
+    uuids, M, pos = vectors(con)
+    rows = _filter_rows(con, uuids, pos, **filters)
+    if not uuids or rows == []:
         return []
-    scores, at = M @ qvec, {}
-    if words and (pen := hub_penalty(con)):
-        scores = scores - np.array([pen.get(u, 0.0) for u in uuids], np.float32)
+    scores = (M if rows is None else M[rows]) @ qvec
+    if words and (pen := _hub_penalties(con, uuids, M).by_row) is not None:
+        scores = scores - (pen if rows is None else pen[rows])
+    if rows is not None:
+        uuids = [uuids[i] for i in rows]
+    at = {}
     if filters.get("kind") != "photo":
         mo = videos.moments(con, qvec, sounds)
         if mo:
-            pos = {u: i for i, u in enumerate(uuids)}
-            for u, (s, t, heard, frame) in mo.items():
+            if rows is not None:
+                pos = {u: i for i, u in enumerate(uuids)}
+            for u, moment in mo.items():
+                s, t, heard, _ = moment
                 i = pos.get(u)
                 if i is not None and s > scores[i]:
                     scores[i] = s
                     if t or heard:  # the first frame is the poster
-                        at[u] = dict(at=t, heard=heard, frame=frame)
-    return [Candidate(uuids[i], float(scores[i]), at.get(uuids[i])) for i in np.argsort(-scores)[:k]]
+                        at[u] = moment
+    ranked = []
+    for i in _top_indices(scores, k):
+        u = uuids[i]
+        moment = None
+        if u in at:
+            _, t, heard, frame = at[u]
+            moment = dict(at=t, heard=heard, frame=frame)
+        ranked.append(Candidate(u, float(scores[i]), moment))
+    return ranked
 
 
 def ranked_photos(con, ranked):
@@ -172,25 +223,29 @@ BORING = ["a screenshot of a phone screen", "a photo of a document, receipt or p
           "a photo of an ID card, passport or credit card"]
 _interest = (None, None)
 
+def _interest_scores(M):
+    global _interest
+    if not len(M):
+        return np.zeros(0, np.float32)
+    cached = _interest
+    if cached[0] is not M:
+        good = np.stack([embed.embed_query(t) for t in INTERESTING]); bad = np.stack([embed.embed_query(t) for t in BORING])
+        cached = _interest = (M, (M @ good.T).max(1) - (M @ bad.T).max(1))
+    return cached[1]
+
+
 def interest(con):
     """How game-worthy each photo looks: closer to INTERESTING than to BORING."""
-    global _interest
-    uuids, M, _ = vectors(con)
-    if not uuids:
-        return np.zeros(0, np.float32)
-    if _interest[0] is not M:
-        good = np.stack([embed.embed_query(t) for t in INTERESTING]); bad = np.stack([embed.embed_query(t) for t in BORING])
-        _interest = (M, (M @ good.T).max(1) - (M @ bad.T).max(1))
-    return _interest[1]
+    return _interest_scores(vectors(con)[1])
 
 
 def best_candidates(con, k=None, **f):
     """No words to search for, only filters (a person, a place, a season): their most interesting photos."""
-    keep, _ = filtered(con, **f)
-    _, _, pos = vectors(con)
-    score = interest(con)
-    top = sorted(keep, key=lambda u: -score[pos[u]])[:k]
-    return [Candidate(u, float(score[pos[u]])) for u in top]
+    uuids, M, pos = vectors(con)
+    rows = _filter_rows(con, uuids, pos, **f)
+    score = _interest_scores(M)
+    top = sorted(range(len(uuids)) if rows is None else rows, key=lambda i: -score[i])[:k]
+    return [Candidate(uuids[i], float(score[i])) for i in top]
 
 
 def best_of(con, k=48, **f):

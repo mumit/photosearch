@@ -15,6 +15,7 @@ import os, shutil, subprocess, tempfile, threading, time
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -238,9 +239,40 @@ def cmd_videos(a):
 
 _clips = (None,)
 
-def clips(con):
-    """Every moment's vector, grouped by video: (uuids, starts, kinds, seconds, vectors, base), reloaded when clips
-    change. base is how close each sound is to everyday sounds (SOUND_BASE)."""
+class ClipIndex(NamedTuple):
+    uuids: list[str]
+    starts: np.ndarray
+    sound: np.ndarray
+    seconds: np.ndarray
+    vectors: np.ndarray
+    base: np.ndarray
+    owners: np.ndarray
+    frames: np.ndarray
+
+
+def _nearest_frames(starts, sound, seconds):
+    """Clip row of the closest kept frame, or -1 if the video has no frames."""
+    nearest = np.full(len(seconds), -1, dtype=int)
+    for a, b in zip(starts, [*starts[1:], len(seconds)]):
+        frames = a + np.flatnonzero(~sound[a:b])
+        if not len(frames):
+            continue
+        nearest[frames] = frames
+        sounds = a + np.flatnonzero(sound[a:b])
+        if not len(sounds):
+            continue
+        mid = seconds[sounds] + SOUND_WIN / 2
+        times = seconds[frames]
+        split = np.searchsorted(times, mid)
+        left = np.maximum(split - 1, 0)
+        right = np.minimum(split, len(times) - 1)
+        # In a tie, keep the earlier frame, as in the ordered clip rows.
+        use_right = np.abs(times[right] - mid) < np.abs(times[left] - mid)
+        nearest[sounds] = frames[np.where(use_right, right, left)]
+    return nearest
+
+
+def _clip_index(con):
     global _clips
     stamp = con.execute("select count(*), max(rowid), (select value from meta where key='visibility') from clips").fetchone()
     cached = _clips
@@ -249,31 +281,37 @@ def clips(con):
                            "order by uuid, clips.kind, t").fetchall()
         C = np.stack([np.frombuffer(r[3], np.float32) for r in rows]) if rows else np.zeros((0, DIM), np.float32)
         owner = [r[0] for r in rows]
-        starts = [i for i in range(len(rows)) if i == 0 or owner[i] != owner[i - 1]]
+        starts = np.array([i for i in range(len(rows)) if i == 0 or owner[i] != owner[i - 1]], int)
         sound = np.array([r[1] == "sound" for r in rows], bool)
+        seconds = np.array([r[2] for r in rows], float)
         B = np.stack([embed.embed_query(t) for t in SOUND_BASE])
         base = (C @ B.T).mean(1) if rows else np.zeros(0, np.float32)
-        cached = _clips = (stamp, [owner[i] for i in starts], np.array(starts, int), sound,
-                  np.array([r[2] for r in rows], float), C, base)
-    return cached[1:]
+        owners = np.repeat(np.arange(len(starts)), np.diff(starts, append=len(rows))) if rows else starts
+        cached = _clips = (stamp, ClipIndex([owner[i] for i in starts], starts, sound, seconds, C, base,
+                                           owners, _nearest_frames(starts, sound, seconds)))
+    return cached[1]
+
+
+def clips(con):
+    """Every moment's vector, grouped by video: (uuids, starts, kinds, seconds, vectors, base)."""
+    return _clip_index(con)[:6]
 
 
 def moments(con, q, sounds=True):
     """{uuid: (score, seconds, heard, frame)}: each video's best moment for the query vector q, and the kept frame
     that shows it (for a sound, the one nearest its middle). Sounds only for words: a photo isn't heard."""
-    uuids, starts, sound, t, C, base = clips(con)
-    if not uuids:
+    index = _clip_index(con)
+    if not index.uuids:
         return {}
-    s = C @ q
-    s = np.where(sound, s - base + SOUND_AT, s) if sounds else np.where(sound, -np.inf, s)
-    out = {}
-    for u, a, b in zip(uuids, starts, list(starts[1:]) + [len(s)]):
-        i = a + int(np.argmax(s[a:b]))
-        fr = [x for x in range(a, b) if not sound[x]]
-        mid = t[i] + SOUND_WIN / 2 if sound[i] else t[i]
-        f = int(t[min(fr, key=lambda x: abs(t[x] - mid))]) if fr else None
-        out[u] = (float(s[i]), float(t[i]), bool(sound[i]), f)
-    return out
+    s = index.vectors @ q
+    sound, t = index.sound, index.seconds
+    s = np.where(sound, s - index.base + SOUND_AT, s) if sounds else np.where(sound, -np.inf, s)
+    peaks = np.maximum.reduceat(s, index.starts)
+    # argmax chooses the first maximum, including the first NaN if there is one.
+    matches = (s == peaks[index.owners]) | np.isnan(s)
+    winners = np.minimum.reduceat(np.where(matches, np.arange(len(s)), len(s)), index.starts)
+    return {u: (float(s[i]), float(t[i]), bool(sound[i]), int(t[f]) if f >= 0 else None)
+            for u, i, f in zip(index.uuids, winners, index.frames[winners])}
 
 
 def frame_list(con, uuid):
