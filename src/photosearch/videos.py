@@ -22,7 +22,7 @@ import numpy as np
 from . import embed
 from .config import DATA, DIM, THUMB_PX
 from .shared import held, user_held
-from .store import bump_generation, indexed, media_root, visible_asset
+from .store import bump_generation, cache_revision, indexed, media_root, visible_asset
 
 FRAMES = DATA / "frames"  # FRAMES/<uuid>/<seconds>.jpg, for showing the moment
 FRAME_EVERY = 3  # seconds between frames
@@ -274,7 +274,7 @@ def _nearest_frames(starts, sound, seconds):
 
 def _clip_index(con):
     global _clips
-    stamp = con.execute("select count(*), max(rowid), (select value from meta where key='visibility') from clips").fetchone()
+    stamp = cache_revision(con, clips=True)
     cached = _clips
     if cached[0] != stamp:
         rows = con.execute("select uuid, clips.kind, t, clips.vec from clips join photos using(uuid) "
@@ -287,8 +287,10 @@ def _clip_index(con):
         B = np.stack([embed.embed_query(t) for t in SOUND_BASE])
         base = (C @ B.T).mean(1) if rows else np.zeros(0, np.float32)
         owners = np.repeat(np.arange(len(starts)), np.diff(starts, append=len(rows))) if rows else starts
-        cached = _clips = (stamp, ClipIndex([owner[i] for i in starts], starts, sound, seconds, C, base,
-                                           owners, _nearest_frames(starts, sound, seconds)))
+        cached = (stamp, ClipIndex([owner[i] for i in starts], starts, sound, seconds, C, base,
+                                  owners, _nearest_frames(starts, sound, seconds)))
+        if cache_revision(con, clips=True) == stamp:
+            _clips = cached
     return cached[1]
 
 

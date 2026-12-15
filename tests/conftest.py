@@ -41,9 +41,9 @@ def fake_embed(text):
 def reset_caches():
     store._vecs = (None, [], np.zeros((0, config.DIM), np.float32), {})
     store._lib = (None, None)
-    search._interest = search._hubs = (None, None)
-    clutter._found = (None, None)
-    thennow._pairs = thennow._people = recreate._ideas = (None, None)
+    search._interest = (None, None)
+    search._hubs = clutter._found = (None, None, None)
+    thennow._pairs = thennow._people = recreate._ideas = (None, None, None)
     videos._clips = (None,)
     text._texts = (None, {})
     watch.state.update(job=None, since=None, error=None)

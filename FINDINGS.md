@@ -45,12 +45,12 @@ Videos take about 6 s each, mostly for the frames.
 
 ## SQLite indexes for dates and quick vectors
 
-`photos(quick)` covers the count and row stamp used by progress and the warm vector cache. `photos(date)` covers
-the grouping used to recognize placeholder capture times and serves date-range lookups. Date-filtered rankings
+`photos(quick)` covers the count used by progress and covered the vector cache's original row stamp. `photos(date)`
+covers the grouping used to recognize placeholder capture times and serves date-range lookups. Date-filtered rankings
 still take equal scores in the previous row order. Stories keep chronological order and retain the previous
 order for equal timestamps. SQLite updates the date index as dates are corrected, restored or republished.
 
-From the checkout root, run the same workload with either library size:
+From a checkout of `8a7d745`, run the same workload with either library size:
 
 ```sh
 PYTHONPATH=src uv run python experiments/performance/measure.py --rows 17000
@@ -58,7 +58,7 @@ PYTHONPATH=src uv run python experiments/performance/measure.py --rows 100000
 ```
 
 The benchmark uses a disposable synthetic database, fake 768-dimensional vectors and synthetic video moments.
-Both runs use the current code, alternating rounds with and without the two SQLite indexes. It compares outputs
+Both runs use the same code, alternating rounds with and without the two SQLite indexes. It compares outputs
 for every timed input and prints the SQLite query plans. Times are warm medians over ten calls per case. Model
 inference, the first load of the matrix and source library checks are outside these timings.
 
@@ -79,6 +79,43 @@ On an M3 Pro with SQLite 3.50.4 and NumPy 2.5.4, both sizes returned identical r
 The two indexes took 35 ms to build and used 1.12 MiB of extra pages at 17,000 items. At 100,000 items they took
 332 ms and 4.05 MiB. SQLite dropped the temporary sort for grouping timestamps. Trips still visits nearly every
 dated photo to find home and travel days, so the date index made less difference there.
+
+## Vector cache revisions and photo details
+
+SQLite triggers update one revision row in the same transaction as edits to photos, corrected dates and video
+moments. Warm calls check that row. The revisions distinguish same-size libraries, committed replacements and
+rolled-back edits. The moment cache follows photo membership for its join. Correcting a date refreshes dependent
+suggestions and duplicate groups while reusing the vector matrix. Both matrix caches follow visibility reconciliation.
+
+Photo details check whether the date index has a 50th row with each requested timestamp. Recorded placeholder
+dates from the date detective still count. This replaces a full date grouping when fetching result cards.
+
+To reproduce from the current checkout, use the same fixture and script against a worktree of the preceding search
+implementation. Add `--rows 100000` to both commands for the larger fixture.
+
+```sh
+git worktree add --detach /tmp/photosearch-before-cache 3b7678e
+PYTHONPATH=/tmp/photosearch-before-cache/src uv run python experiments/performance/measure.py --caches --repeats 12
+PYTHONPATH=src uv run python experiments/performance/measure.py --caches --repeats 12
+```
+
+On an M3 Pro, SQLite 3.50.4, NumPy 2.5.4. The two checkouts returned identical result digests at each size. Times
+are warm medians over 12 calls. The update workload writes and commits 32 replacement vectors as one transaction.
+
+| Operation | 17,000 before → after (ms) | 100,000 before → after (ms) |
+|---|---:|---:|
+| Vector cache poll | 0.549 → 0.002 | 3.342 → 0.002 |
+| Video moment cache poll | 0.086 → 0.002 | 0.462 → 0.002 |
+| Details for 48 items | 1.776 → 0.539 | 8.891 → 0.588 |
+| Details for 5,000 items | 60.228 → 61.049 | 76.853 → 92.620 |
+| Word search | 4.887 → 2.019 | 28.546 → 10.227 |
+| Commit 32 vector updates | 0.310 → 0.861 | 0.416 → 0.939 |
+
+The large end-to-end detail batch varied between runs during other synthetic app and test activity. Paired SQL
+reads in one connection excluded thumbnail checks and compared grouping with indexed lookups. At 5,000 details
+the SQL took 11.5 → 11.8 ms on 17,000 items and 28.6 → 18.7 ms on 100,000. At 10,000 details the SQL took
+20.9 → 22.6 ms and 36.5 → 35.7 ms, respectively. All batches use the same query. Revision maintenance added
+about 0.5 ms per batch of 32 writes.
 
 ## Vision tokens (70 against 280)
 

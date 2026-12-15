@@ -19,7 +19,7 @@ import numpy as np
 
 from . import memory
 from .clutter import found as clutter_found
-from .store import DATED, photo_info, vectors
+from .store import DATED, metadata_revision, photo_info, vectors
 
 NEAR_M = 150
 YEARS = 4
@@ -27,8 +27,8 @@ LOOK_AT, COPY_AT = 0.80, 0.97
 SAME_OUTING = 7  # days
 PER_SPOT = 3  # pairs per ~1 km
 PERSON_AT, MAX_NAMED, PER_PERSON = 0.88, 2, 12
-_pairs = (None, None)
-_people = (None, None)
+_pairs = (None, None, None)
+_people = (None, None, None)
 
 
 def _days(d):
@@ -40,13 +40,17 @@ def pairs(con):
     """[(score, then, now)], best first."""
     global _pairs
     _, M, pos = vectors(con)
-    if _pairs[0] is M:
-        return _pairs[1]
+    revision = metadata_revision(con)
+    cached = _pairs
+    if cached[0] is M and cached[1] == revision:
+        return cached[2]
     junk = {u for v in clutter_found(con).values() for u in v}
     rows = [r for r in con.execute(f"select uuid, date, lat, lon from photos where kind='photo' and lat is not null and {DATED}")
             if r[0] in pos and r[0] not in junk]
     if not rows:
-        _pairs = (M, []); return []
+        if metadata_revision(con) == revision:
+            _pairs = (M, revision, [])
+        return []
     U = [r[0] for r in rows]; D = [r[1] for r in rows]
     Y = np.array([int(d[:4]) for d in D]); lat = np.array([r[2] for r in rows]); lon = np.array([r[3] for r in rows])
     V = M[[pos[u] for u in U]]
@@ -66,7 +70,8 @@ def pairs(con):
         cands += [(float(S[x, y]), (round(lat[near[y]], 2), round(lon[near[y]], 2)), U[idx[x]], U[near[y]], D[idx[x]], D[near[y]])
                   for x, y in zip(*np.where(ok))]
     out = [(s, a, b) for s, _, a, b, _, _ in _choose(cands, PER_SPOT)]
-    _pairs = (M, out)
+    if metadata_revision(con) == revision:
+        _pairs = (M, revision, out)
     return out
 
 
@@ -91,8 +96,10 @@ def person_pairs(con):
     """[(score, name, then, now)], best first."""
     global _people
     _, M, pos = vectors(con)
-    if _people[0] is M:
-        return _people[1]
+    revision = metadata_revision(con)
+    cached = _people
+    if cached[0] is M and cached[1] == revision:
+        return cached[2]
     junk = {u for v in clutter_found(con).values() for u in v}
     by = {}
     for u, d, p in con.execute(f"select uuid, date, persons from photos where kind='photo' and persons!='[]' and {DATED}"):
@@ -109,7 +116,8 @@ def person_pairs(con):
             ok = (Y[None] - Y[k:k + 512, None] >= YEARS) & (S >= PERSON_AT) & (S < COPY_AT)
             cands += [(float(S[x, y]), name, U[k + x], U[y], D[k + x], D[y]) for x, y in zip(*np.where(ok))]
     out = [(s, n, a, b) for s, n, a, b, _, _ in _choose(cands, PER_PERSON)]
-    _people = (M, out)
+    if metadata_revision(con) == revision:
+        _people = (M, revision, out)
     return out
 
 

@@ -16,14 +16,14 @@ import numpy as np
 from . import embed, memory
 from .states import Machine
 from .clutter import found as clutter_found
-from .store import DATED, photo_info, vectors
+from .store import DATED, metadata_revision, photo_info, vectors
 
 AGE = 5  # years
 MAX_NAMED = 2
 POSE = ["a child posing for the camera", "a portrait of a smiling child", "a toddler sitting in a funny pose",
         "a child standing in front of a landmark", "a parent holding a baby, posing for a photo", "a child in a costume"]
 MATCH_AT = 0.80
-_ideas = (None, None)
+_ideas = (None, None, None)
 
 # Play → Recreate This (recreate.py): an old photo to take again.
 RECREATE = Machine("recreation", "recreate.post", "not picked", {
@@ -37,7 +37,9 @@ def ideas(con, offset=0, limit=24):
     """Old photos worth shooting again, one a day, best first, without the ones picked already."""
     global _ideas
     _, M, pos = vectors(con)
-    if _ideas[0] is not M:
+    revision = metadata_revision(con)
+    cached = _ideas
+    if cached[0] is not M or cached[1] != revision:
         junk = {u for v in clutter_found(con).values() for u in v}
         old = f"{datetime.now().year - AGE}"
         rows = [r for r in con.execute(f"select uuid, date, persons from photos where kind='photo' and persons!='[]' "
@@ -51,10 +53,12 @@ def ideas(con, offset=0, limit=24):
             for i in np.argsort(-score):
                 if rows[i][1][:10] not in days:
                     days.add(rows[i][1][:10]); out.append((rows[i][0], json.loads(rows[i][2])[0]))
-        _ideas = (M, out)
+        cached = (M, revision, out)
+        if metadata_revision(con) == revision:
+            _ideas = cached
     picked = {r[0] for r in con.execute("select uuid from recreate")}
     reserved = picked | memory.muted(con)
-    page = [x for x in _ideas[1] if x[0] not in reserved][offset:offset + limit]
+    page = [x for x in cached[2] if x[0] not in reserved][offset:offset + limit]
     info = photo_info(con, [u for u, _ in page])
     return [dict(info[u], who=who) for u, who in page]
 

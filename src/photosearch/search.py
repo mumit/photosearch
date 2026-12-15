@@ -6,7 +6,7 @@ import numpy as np
 
 from . import embed, text, videos
 from .config import HEMISPHERE
-from .store import photo_info, unicode_fold, vec_of, vectors
+from .store import metadata_revision, photo_info, unicode_fold, vec_of, vectors
 
 
 def _filter_rows(con, uuids, pos, person=None, after=None, before=None, kind=None, place=None, months=None, only=None):
@@ -58,7 +58,7 @@ def filtered(con, person=None, after=None, before=None, kind=None, place=None, m
 # counted up to HUB_CAP. Judged blind on 115 searches, the photos this changes in the first 10 fit better: 98
 # coming in against 75 going out, most where search was weakest (dark, black-and-white, dusk, printed pages).
 HUB_W, HUB_K, HUB_CAP, HUB_WORDS = 0.04, 24, 40, 100
-_hubs = (None, None)
+_hubs = (None, None, None)
 
 
 class HubPenalties(NamedTuple):
@@ -68,8 +68,9 @@ class HubPenalties(NamedTuple):
 
 def _hub_penalties(con, uuids, M):
     global _hubs
+    revision = metadata_revision(con)
     cached = _hubs
-    if cached[0] is not M:
+    if cached[0] is not M or cached[1] != revision:
         from .why import vocab
         _, V = vocab(con)
         by_uuid, by_row = {}, None
@@ -81,8 +82,10 @@ def _hub_penalties(con, uuids, M):
                 penalty = HUB_W * min(int(n[i]), HUB_CAP) / HUB_CAP
                 by_uuid[uuids[i]] = penalty
                 by_row[i] = penalty
-        cached = _hubs = (M, HubPenalties(by_uuid, by_row))
-    return cached[1]
+        cached = (M, revision, HubPenalties(by_uuid, by_row))
+        if metadata_revision(con) == revision:
+            _hubs = cached
+    return cached[2]
 
 
 def hub_penalty(con):
