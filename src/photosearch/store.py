@@ -35,6 +35,9 @@ def db(path=None):
     # Let polling count rows without reading vector pages, and serve date ranges and DATED from the index.
     con.execute("create index if not exists photos_quick on photos(quick)")
     con.execute("create index if not exists photos_date on photos(date)")
+    # Scan names and places without reading rows that hold vectors. Progress reads just the video IDs.
+    con.execute("create index if not exists photos_people_places on photos(persons, place, uuid)")
+    con.execute("create index if not exists photos_video on photos(uuid) where kind='video'")
     con.execute("create table if not exists meta(key text primary key, value text)")
     # dates I gave photos whose date in Photos is a placeholder (dates.py), with the date Photos has
     con.execute("""create table if not exists redated(uuid text primary key, date text, photos_date text,

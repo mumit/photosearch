@@ -152,6 +152,8 @@ Update this section when something finishes or starts.
   needs Jev. Never train a model on Jev's answers (TypeSafe's terms). The `box` and `box-jev` evals in `data/eval/`
   wait for me as a second judge. Quoted OCR terms stay local. Person and place filters use normalized literal
   substrings, and `PHOTOSEARCH_HEMISPHERE=south` shifts the seasons.
+- **Metadata reads:** measured. Compact indexes serve person and place filters, the tag lists Smart Search masks,
+  and video totals. The [storage benchmark](FINDINGS.md#sqlite-metadata-reads) compares them with split vectors.
 - **Use as portrait:** done (👤 Portrait, `people.py`). Face crops need `index` to have run once since (it reads where each face is).
 - **Judge a test:** built (Play → Judge a Test). The `jev` and `hubs` tests in `data/eval/` wait for me as a second judge.
 - **Words in photos:** done (`text.py`, searches in "quotes"). An automatic boost was measured and made search worse (FINDINGS.md).

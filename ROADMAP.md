@@ -96,6 +96,8 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 - Real video search: `photosearch videos` embeds each video's sound (10 s pieces) and a frame every 3 s, and a search ranks a video by its best moment ("🔊 heard at 0:10"). Hovering flips through the frames. Sound matches were judged by ear to set `SOUND_AT`: Happy Birthday, laughing, clapping and music come up by sound; "a dog barking" finds kids shouting.
 - Warm search ranks the first page about 3.7× faster on 100,000 synthetic items, with identical results in the
   [ranking benchmark](FINDINGS.md#warm-search-ranking).
+- Compact SQLite indexes speed up person and place filtering, Smart Search name masking, and indexing progress.
+  The [synthetic comparison](FINDINGS.md#sqlite-metadata-reads) includes a separate vector table.
 - Clutter and sensitive-photo sweep: Albums → Tidy up → Clutter and private photos lists IDs and cards, screenshots, receipts and papers, and accidental shots, and sends a kind to its own album in Photos. Accidental shots turned out hard: blur and darkness also find dim family photos, so only the clearest (floors, black frames) count. Sending isn't tried on my library yet (bd7a318).
 - `photosearch eval`: compares two variants of the index (vision tokens, shorter or compressed vectors, another index), with blind sheets to judge. It reproduced the vision-token numbers (de6e9da).
 - Vision tokens judged by eye: 70 is 4.7× faster and only slightly worse (552f91d).

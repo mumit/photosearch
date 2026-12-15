@@ -19,6 +19,7 @@ def _filter_rows(con, uuids, pos, person=None, after=None, before=None, kind=Non
     if place:
         clauses.append("instr(unicode_fold(place), ?) > 0")
         params.append(unicode_fold(place))
+    text_clauses = len(clauses)
     if months:
         clauses.append(f"cast(substr(date,6,2) as integer) in ({','.join('?' * len(months))})"); params.extend(months)
     if after:
@@ -32,11 +33,17 @@ def _filter_rows(con, uuids, pos, person=None, after=None, before=None, kind=Non
     if not clauses and isinstance(only, (set, frozenset)) and len(only) < len(uuids):
         return sorted(pos[u] for u in only if u in pos)
     keep = uuids
+    sort_rows = bool(clauses) and len(clauses) == text_clauses
     if clauses:
-        # Keep the vector order for equal scores even when a date range selects rows through its index.
-        sql = "select uuid from photos where " + " and ".join(clauses) + " order by rowid"
+        sql = "select uuid from photos where " + " and ".join(clauses)
+        if not sort_rows:
+            sql += " order by rowid"
         keep = (u for (u,) in con.execute(sql, params))
-    return [i for u in keep if (i := pos.get(u)) is not None and (only is None or u in only)]
+    rows = [i for u in keep if (i := pos.get(u)) is not None and (only is None or u in only)]
+    if sort_rows:
+        # A scan of the name and place index returns matches in metadata order. Ties use vector order.
+        rows.sort()
+    return rows
 
 
 def filtered(con, person=None, after=None, before=None, kind=None, place=None, months=None, only=None):
