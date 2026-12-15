@@ -85,6 +85,8 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 
 Update this section when something finishes or starts.
 
+- **SQLite date and quick indexes:** built. Existing indexes migrate at open. Date-filtered ranking keeps row
+  order for equal scores. See the [synthetic benchmark](FINDINGS.md#sqlite-indexes-for-dates-and-quick-vectors).
 - **Duplicate review:** built. Corrected dates and replaced thumbnails invalidate cached groups. See the
   [synthetic scan benchmark](FINDINGS.md#cold-duplicate-scans) for timings and peak memory at 17k and 100k photos.
 - **Safe rebuilds:** built. Use `store.media_root(con)` for derived media so readers follow the active index
