@@ -5,9 +5,9 @@ from datetime import date, timedelta
 
 import numpy as np
 
-from . import embed, memory
+from . import clutter, embed, memory
 from .store import DATED, media_root, photo_info, vec_of, vectors
-from .search import interest, rank
+from .search import MIN_INTEREST, interest, rank
 from .places import short_place, trips
 from .stories import highlights
 from .shared import write_json
@@ -112,16 +112,21 @@ def timeline(con, query, per=1, person=None):
     return [dict(year=int(y), results=[dict(info[uuids[i]], score=float(s[i])) for i in best[y]]) for y in sorted(best)]
 
 
-def rediscover_pool(con, n=24):
+def rediscover_pool(con, n=24, *, before=None, omit=(), min_interest=None):
     """Every photo rediscover() may pick from: the more interesting two fifths of the library (at least n)."""
     uuids, _, _ = vectors(con)
     score = interest(con)
-    ok = {r[0] for r in con.execute(f"select uuid from photos where kind='photo' and {DATED}")}
-    excluded = memory.muted(con)
-    if not excluded:
-        return [uuids[i] for i in np.argsort(-score)[:max(n, len(uuids) * 2 // 5)] if uuids[i] in ok]
+    sql = f"select uuid from photos where kind='photo' and {DATED}"
+    rows = con.execute(sql + " and date < ?", (before,)) if before else con.execute(sql)
+    ok = {u for (u,) in rows}
+    excluded = memory.muted(con).union(omit)
+    order = np.argsort(-score)
+    if min_interest is not None:
+        order = order[score[order] >= min_interest]
+    if not excluded and not before:
+        return [uuids[i] for i in order[:max(n, len(uuids) * 2 // 5)] if uuids[i] in ok]
     ok -= excluded
-    return [uuids[i] for i in np.argsort(-score) if uuids[i] in ok][:max(n, len(uuids) * 2 // 5)]
+    return [uuids[i] for i in order if uuids[i] in ok][:max(n, len(uuids) * 2 // 5)]
 
 
 def rediscover(con, n=24):
@@ -130,6 +135,49 @@ def rediscover(con, n=24):
     pick = random.sample(cand, min(n, len(cand)))
     info = photo_info(con, pick)
     return [info[u] for u in pick if u in info]
+
+
+SURPRISE_HISTORY = 12
+
+
+def surprise(con, recent=()):
+    """An older rediscovery, favoring an unseen photo from a different day with different people."""
+    if not con.execute("select 1 from photos limit 1").fetchone():
+        return None
+    older_than = (date.today() - timedelta(days=365)).isoformat()
+    detected_clutter = set().union(*clutter.found(con).values()) - set(clutter.state()[0]["clutter_not"])
+    pool = rediscover_pool(con, before=older_than, omit=detected_clutter, min_interest=MIN_INTEREST)
+    if not pool:
+        return None
+    recent = list(dict.fromkeys(recent))[:SURPRISE_HISTORY]
+    unseen = [u for u in pool if u not in recent]
+    if not unseen:
+        uuid = next(u for u in reversed(recent) if u in pool)
+    elif not recent:
+        uuid = random.choice(unseen)
+    else:
+        # Read just dates and names for diversity. Only the chosen photo needs its thumbnail opened.
+        latest = recent[:3]
+        groups = {u: (day, set(json.loads(names or "[]"))) for u, day, names in con.execute(
+            "select uuid, substr(date,1,10), persons from photos where uuid in (select value from json_each(?))",
+            (json.dumps(unseen + latest),),
+        )}
+        days, people = set(), set()
+        for u in latest:
+            if u in groups:
+                day, names = groups[u]
+                days.add(day)
+                people.update(names)
+        by_overlap = [[], [], []]
+        for u in unseen:
+            if u in groups:
+                day, names = groups[u]
+                by_overlap[(day in days) + bool(names & people)].append(u)
+        choices = next((items for items in by_overlap if items), [])
+        if not choices:
+            return None
+        uuid = random.choice(choices)
+    return photo_info(con, [uuid]).get(uuid)
 
 
 def overview(con):
