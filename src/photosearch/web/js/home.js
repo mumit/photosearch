@@ -163,3 +163,39 @@ async function shuffle() {
   } catch (e) { if (current()) $("rediscover").innerHTML = `<p class="status">${esc(e.message)}</p>`; }
 }
 $("shuffle").onclick = shuffle;
+
+const surpriseHistory = [];
+$("surprise").onclick = async () => {
+  const button = $("surprise"), status = $("surprise-status");
+  if (button.hasAttribute("aria-busy") || $("homefeatures").hidden) return;
+  const route = routeVersion, generation = IX.generation, epoch = memoryEpoch;
+  const current = () => tab === "home" && route === routeVersion && generation === IX.generation && epoch === memoryEpoch
+    && !$("homefeatures").hidden && !$("lb").classList.contains("on");
+  button.setAttribute("aria-busy", "true");
+  button.setAttribute("aria-disabled", "true");
+  status.textContent = "Finding a photo…";
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { results: photo } = await api("/api/surprise", { recent: surpriseHistory.join(",") });
+      if (!current()) return;
+      if (!photo) break;
+      const visible = await visibleFrom([photo.uuid]);
+      if (!current()) return;
+      if (!visible.has(photo.uuid)) continue;
+      surpriseHistory.unshift(photo.uuid);
+      const repeats = surpriseHistory.indexOf(photo.uuid, 1);
+      if (repeats >= 0) surpriseHistory.splice(repeats, 1);
+      if (surpriseHistory.length > 12) surpriseHistory.pop();
+      status.textContent = "";
+      lightbox([photo], 0, false, button);
+      return;
+    }
+    status.textContent = "No older photos to rediscover yet.";
+  } catch (e) {
+    if (current()) status.textContent = e.message;
+  } finally {
+    if (status.textContent === "Finding a photo…") status.textContent = "";
+    button.removeAttribute("aria-busy");
+    button.removeAttribute("aria-disabled");
+  }
+};

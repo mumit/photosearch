@@ -474,6 +474,66 @@ def test_keep_this_day_returns_to_original_photo_after_preview_and_save(con, lib
         s.close()
 
 
+def test_surprise_me_opens_an_older_photo_on_a_narrow_phone(con, lib):
+    from test_surprise import surprise_library
+
+    eligible = surprise_library(con, lib)
+    srv = Server()
+    try:
+        steps = [
+            ("Home", "", 1),
+            ("focus Surprise me", """
+                const button = $('surprise');
+                button.scrollIntoView({block:'center'});
+                if (!button.checkVisibility() || button.getBoundingClientRect().height < 44) throw new Error('Small or hidden action');
+                button.focus();
+            """, 0),
+            ("keyboard opens a photo", "KEY:Enter", .7),
+            ("lightbox", f"""
+                window.firstSurprise = LB.list[LB.at]?.uuid;
+                if (!$('lb').classList.contains('on') || document.activeElement.id !== 'lbclose'
+                    || !{json.dumps(eligible)}.includes(window.firstSurprise)) throw new Error('No eligible photo received focus');
+            """, 0),
+            ("close", "KEY:Escape", .2),
+            ("tap again with a stale visibility response", """
+                if (document.activeElement.id !== 'surprise') throw new Error('Focus did not return to Surprise me');
+                const fetchBeforeSurprise = window.fetch;
+                window.surpriseRequests = 0;
+                window.fetch = (url, ...args) => {
+                    const path = String(url);
+                    if (path.startsWith('/api/surprise?')) window.surpriseRequests++;
+                    if (path.startsWith('/api/visible?') && window.surpriseRequests === 1)
+                        return Promise.resolve(Response.json({results:[]}));
+                    return fetchBeforeSurprise(url, ...args);
+                };
+                $('surprise').click();
+            """, .7),
+            ("another eligible photo", f"""
+                const chosen = LB.list[LB.at]?.uuid;
+                if (window.surpriseRequests !== 2 || !$('lb').classList.contains('on')
+                    || chosen === window.firstSurprise || !{json.dumps(eligible)}.includes(chosen)) throw new Error('The stale pick was not retried');
+                lbOff();
+            """, .7),
+            ("index changes during a pick", """
+                const fetchBeforeRebuild = window.fetch;
+                window.fetch = async (url, ...args) => {
+                    const response = await fetchBeforeRebuild(url, ...args);
+                    if (String(url).startsWith('/api/surprise?')) IX.generation++;
+                    return response;
+                };
+                $('surprise').click();
+            """, .7),
+            ("ignore a response from the old index", """
+                if ($('lb').classList.contains('on') || $('surprise').hasAttribute('aria-busy')) throw new Error('The old index opened a photo');
+                post('/api/memory', {action:'quiet', quiet:true}).then(memoryRefresh);
+            """, .7),
+            ("quiet Home", "if ($('surprise').checkVisibility()) throw new Error('Surprise me is visible in quiet Home')", 0),
+        ]
+        assert not (problems := tour(f"http://localhost:{srv.port}/#home", 320, 740, True, steps=steps)), "\n".join(problems)
+    finally:
+        srv.close()
+
+
 def test_memory_preferences_refresh_home_and_respect_reduced_motion(con, lib):
     """Owner-only controls leave an intentional search intact and update the current shelves."""
     from test_keepday import candidate_day

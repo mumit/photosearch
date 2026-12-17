@@ -14,7 +14,7 @@ from .checks import CHECK_N, check
 from .smartbox import parse_query
 from .places import near, world
 from .people import people, person, choose as choose_portrait, face
-from .explore import around, days, galaxy, game_round, on_this_day, overview, photo_math, rediscover, timeline
+from .explore import SURPRISE_HISTORY, around, days, galaxy, game_round, on_this_day, overview, photo_math, rediscover, surprise, timeline
 from .stories import STORY_ID, RevisionConflict, edit_review, export_name, load_review, render_review, stories, story_candidates, story_for_editor, story_uuids
 from .albums import album_preview, album_to_photos, album_view, albums, delete_album, save_album
 from .dupes import DUP_LEVELS, dupes, dupes_choose, dupes_send
@@ -342,6 +342,14 @@ def make_server(a, *, on_ready=None, publish=False):
                 return self.guest_get(u.path, q)
             if u.path == "/api/memory_status":
                 return self.send(json.dumps(dict(results=memory.status(self.local()))).encode(), "application/json")
+            if u.path == "/api/surprise":
+                recent = q["recent"].split(",", SURPRISE_HISTORY)[:SURPRISE_HISTORY] if "recent" in q else []
+                con.execute("begin")  # rank and check the candidates against one index snapshot
+                try:
+                    results = None if memory.status(self.local()).get("quiet") else surprise(con, recent)
+                finally:
+                    con.rollback()
+                return self.send(json.dumps(dict(results=results)).encode(), "application/json")
             if u.path == "/api/memory":
                 if not self.local():
                     return self.send(json.dumps(dict(error="Memory preferences are available on the Mac.")).encode(), "application/json", 403)
