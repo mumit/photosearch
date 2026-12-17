@@ -8,7 +8,7 @@ import asyncio, base64, json, os, shutil, subprocess, tempfile, time, urllib.req
 from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Event
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 
 import numpy as np
 import pytest
@@ -151,7 +151,8 @@ OVERFLOW = """document.documentElement.scrollWidth > innerWidth + 1 ? [...docume
 }).slice(0, 4).map(e => e.tagName + '#' + e.id + '.' + e.className) : null"""
 
 
-def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=False, before_load=None):
+def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=False, before_load=None,
+         landing_path=None):
     """Problems found, as text: [] when every step was clean."""
     import websockets
     profile = tempfile.mkdtemp(prefix="photosearch-chrome-")
@@ -178,6 +179,7 @@ def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=Fals
             async with websockets.connect(ws_url, max_size=80_000_000) as ws:
                 n, step = 0, "load"
                 loaded = set()
+                committed = {}
 
                 async def receive():
                     message = json.loads(await ws.recv())
@@ -191,6 +193,9 @@ def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=Fals
                         params = message["params"]
                         if params["name"] == "load":
                             loaded.add((params["frameId"], params["loaderId"]))
+                    if event == "Page.frameNavigated":
+                        frame = message["params"]["frame"]
+                        committed[frame["id"], frame["loaderId"]] = frame["url"]
                     return message
 
                 async def cmd(method, **params):
@@ -221,12 +226,18 @@ def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=Fals
                     async with asyncio.timeout(30):
                         navigation = await cmd("Page.navigate", url=url)
                         if not navigation.get("loaderId") or navigation.get("errorText"):
-                            problems.append(f"load: navigation failed: {navigation}")
+                            problems.append(f"load: navigation failed ({navigation.get('errorText', 'no document loader')})")
                             return
-                        # Match this navigation so the initial about:blank load can't start the tour.
-                        target = navigation["frameId"], navigation["loaderId"]
-                        while target not in loaded:
-                            await receive()
+                        frame_id = navigation["frameId"]
+                        if landing_path is None:
+                            # Match this navigation so the initial about:blank load can't start the tour.
+                            while (frame_id, navigation["loaderId"]) not in loaded:
+                                await receive()
+                        else:
+                            # A scripted redirect can replace the original loader before it reaches load.
+                            destination = urljoin(url, landing_path)
+                            while not any(key[0] == frame_id and committed.get(key) == destination for key in loaded):
+                                await receive()
                 except TimeoutError:
                     problems.append("load: Chrome did not finish loading the page within 30 seconds")
                     return
@@ -376,7 +387,7 @@ def test_family_phone_tour(lib):
                                     f"!document.querySelector('#tiles img').src.includes('{lib['beach0']}')) "
                                     "throw new Error('wrong results')", 0),
         ]
-        problems = tour(f"http://localhost:{s.port}/login?{login}", 390, 844, True, steps=steps)
+        problems = tour(f"http://localhost:{s.port}/login?{login}", 390, 844, True, steps=steps, landing_path="/")
         assert not problems, "\n".join(problems)
     finally:
         s.close()
