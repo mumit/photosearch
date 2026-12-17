@@ -1,4 +1,5 @@
 """Search by words or by example, with filters, and how interesting each photo looks."""
+from bisect import bisect_left
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -66,13 +67,13 @@ class HubPenalties(NamedTuple):
     by_row: np.ndarray | None
 
 
-def _hub_penalties(con, uuids, M):
+def _hub_penalties(con, uuids, M, *, persist=True):
     global _hubs
     revision = metadata_revision(con)
     cached = _hubs
     if cached[0] is not M or cached[1] != revision:
         from .why import vocab
-        _, V = vocab(con)
+        _, V = vocab(con) if persist else vocab(con, persist=False)
         by_uuid, by_row = {}, None
         if len(V) >= HUB_WORDS and len(uuids) > HUB_K:  # too few labels (a new library) to tell
             top = np.argpartition(-(V @ M.T), HUB_K, axis=1)[:, :HUB_K]
@@ -113,24 +114,26 @@ def _top_indices(scores, k):
     return np.argsort(neg)[:k]
 
 
-def rank_candidates(con, qvec, k=None, sounds=False, words=False, **filters):
+def rank_candidates(con, qvec, k=None, sounds=False, words=False, examples=None, **filters):
     """A video scores by its best moment (videos.py): a later frame, or with sounds, what's heard. at: when.
     words: qvec is a search for words, so photos that match everything count for less (hub_penalty)."""
     uuids, M, pos = vectors(con)
     rows = _filter_rows(con, uuids, pos, **filters)
+    direction = _example_direction(con, qvec, examples, rows, M, pos) if examples else None
     if not uuids or rows == []:
         return []
-    scores = (M if rows is None else M[rows]) @ qvec
-    if words and (pen := _hub_penalties(con, uuids, M).by_row) is not None:
+    candidates = M if rows is None else M[rows]
+    scores = candidates @ qvec
+    if words and (pen := _hub_penalties(con, uuids, M, persist=examples is None).by_row) is not None:
         scores = scores - (pen if rows is None else pen[rows])
     if rows is not None:
         uuids = [uuids[i] for i in rows]
     at = {}
     if filters.get("kind") != "photo":
         mo = videos.moments(con, qvec, sounds)
+        if rows is not None and (mo or examples):
+            pos = {u: i for i, u in enumerate(uuids)}
         if mo:
-            if rows is not None:
-                pos = {u: i for i, u in enumerate(uuids)}
             for u, moment in mo.items():
                 s, t, heard, _ = moment
                 i = pos.get(u)
@@ -138,6 +141,13 @@ def rank_candidates(con, qvec, k=None, sounds=False, words=False, **filters):
                     scores[i] = s
                     if t or heard:  # the first frame is the poster
                         at[u] = moment
+    if direction is not None:
+        adjustment = candidates @ direction
+        if filters.get("kind") != "photo":
+            # Keep each video's original word score and matched moment, including videos without stored moments.
+            video_rows = [pos[u] for (u,) in con.execute("select uuid from photos where kind='video'") if u in pos]
+            adjustment[video_rows] = 0
+        scores += adjustment
     ranked = []
     for i in _top_indices(scores, k):
         u = uuids[i]
@@ -159,6 +169,8 @@ def rank(con, qvec, k, sounds=False, words=False, **filters):
 
 
 EXCLUDE_W = 0.5  # how hard `exclude` pushes away; tested on "group photos at a party" minus "a selfie"
+MAX_EXAMPLES = 6
+EXAMPLE_W = 0.25
 
 
 @dataclass(frozen=True)
@@ -202,6 +214,48 @@ def search(con, query, k=24, exclude=None, **f):
     if filters.get("only") == set():
         return []
     return rank(con, query.vector(), k, sounds=True, words=True, **filters)
+
+
+def can_refine(query, kind):
+    """Visual examples tune the semantic part of a word search and use still photos."""
+    return kind in (None, "", "photo") and bool(Query.parse(query).terms)
+
+
+def _example_direction(con, qvec, examples, rows, M, pos):
+    more, less = examples
+    for uuid in (*more, *less):
+        i = pos.get(uuid)
+        row = con.execute("select kind from photos where uuid=?", (uuid,)).fetchone()
+        if i is None or row != ("photo",):
+            raise ValueError("An example is outside this search or no longer indexed.")
+        if rows is not None:
+            j = bisect_left(rows, i)
+            if j == len(rows) or rows[j] != i:
+                raise ValueError("An example is outside this search or no longer indexed.")
+    direction = np.zeros_like(qvec)
+    for sign, group in ((1, more), (-1, less)):
+        if group:
+            direction += sign * M[[pos[u] for u in group]].mean(axis=0)
+    # Apply feedback only across visual differences beyond the original word direction.
+    norm2 = qvec @ qvec
+    if norm2:
+        direction -= qvec * ((direction @ qvec) / norm2)
+    return EXAMPLE_W * direction
+
+
+def refine(con, query, k=48, exclude=None, *, more=(), less=(), **f):
+    """Rerank a word search using only examples that satisfy its current still-photo filters."""
+    if not can_refine(query, f.get("kind")):
+        raise ValueError("Refinement needs a word search with still photos.")
+    if any(not isinstance(group, (list, tuple)) for group in (more, less)):
+        raise ValueError("Expected two lists of photo examples.")
+    ids = [*more, *less]
+    if (not 1 <= len(ids) <= MAX_EXAMPLES or any(not isinstance(u, str) for u in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError(f"Choose up to {MAX_EXAMPLES} distinct photo examples.")
+    query = Query.parse(query, exclude)
+    filters = query.filters(con, **f)
+    return rank(con, query.vector(), k, sounds=True, words=True, examples=(more, less), **filters)
 
 
 def similar(con, uuid, k=24, **f):

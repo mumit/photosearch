@@ -58,6 +58,7 @@ def test_story_sign_in_browse_search_and_love(lib, con, guest_server):
         signed = guest(cookie)
         page = srv.get("/", **signed)[2]
         assert b"Search shared photos" in page and b"const SERVER" not in page and code.encode() not in page
+        assert b"Refine results" not in page
         results = srv.json("/api/share", **signed)
         assert results == dict(title="Shared story", more=False,
                                items=[dict(uuid=visible, kind="photo", caption="A day at the beach")])
@@ -78,10 +79,19 @@ def test_story_sign_in_browse_search_and_love(lib, con, guest_server):
                      f"/face/{visible}.jpg", f"/frame/{visible}/3.jpg", "/review/story-shared?download=1",
                      "/book/story-shared.pdf", "/calendar/2025.pdf", f"/photo/other/{visible}.jpg", "/js/core.js"):
             assert srv.get(path, **signed)[0] == 403, path
-        for path in ("/api/story", "/api/album", "/api/sharp", "/api/eval_score", "/api/album_photos"):
+        for path in ("/api/story", "/api/album", "/api/sharp", "/api/eval_score", "/api/album_photos", "/api/refine"):
             assert srv.post(path, dict(uuids=[visible]), **signed)[0] == 403, path
         assert srv.get(f"/photo/{private}.jpg")[0] == 200
         assert srv.json("/api/search?q=dog")[0]["uuid"] != visible
+
+
+def test_full_library_refinement_requires_a_signed_in_guest(lib, guest_server):
+    body = dict(search=dict(q="beach"), generation=0, more=[lib["beach0"]])
+    with guest_server() as srv:
+        assert srv.post("/api/refine", body, **guest())[0] == 401
+        signed = guest(login(srv)[1])
+        assert b'id="rrefine"' in srv.get("/", **signed)[2]
+        assert srv.json("/api/refine", body, **signed)
 
 
 def test_story_edit_removal_and_index_removal_revoke_old_urls(lib, con, guest_server):

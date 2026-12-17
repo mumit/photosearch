@@ -72,7 +72,7 @@ def words(v, query):
     return out
 
 
-def vocab(con):
+def vocab(con, *, persist=True):
     """(words, their vectors): Photos' labels, embedded once and kept in the index."""
     c = Counter(w for (l,) in con.execute("select labels from photos where kind='photo'") for w in json.loads(l))
     common = {w for w, _ in c.most_common(COMMON)}
@@ -81,7 +81,8 @@ def vocab(con):
     if new := [w for w in ws if w not in have]:
         for w in new:
             have[w] = embed.embed_query(w.lower())
-        con.executemany("insert or replace into words values(?,?)", [(w, have[w].tobytes()) for w in new]); con.commit()
+        if persist:
+            con.executemany("insert or replace into words values(?,?)", [(w, have[w].tobytes()) for w in new]); con.commit()
     return ws, (np.stack([have[w] for w in ws]) if ws else np.zeros((0, len(next(iter(have.values()), [])))))
 
 

@@ -15,10 +15,14 @@ function showSmartProvider() {
     ? "TypeSafe Jev receives the unquoted part of your query with indexed names masked and text descriptions of the top photos."
     : "On this Mac · Smart search sends no data to Jev.";
 }
-$("smart").onchange = showSmartProvider;
+function smartSearchChanged() {
+  showSmartProvider();
+  if (tab === "search" && RF.open) views.search(routeArg, {refresh: true});
+}
+$("smart").onchange = smartSearchChanged;
 $("smartlocal").onchange = () => {
   store.set("smartLocalOnly", $("smartlocal").checked);
-  showSmartProvider();
+  smartSearchChanged();
 };
 const smartPrivacy = () => $("smartlocal").checked ? { local_only: 1 } : {};
 function smartResultOptions(q, like) {
@@ -85,6 +89,7 @@ async function submit(how) {
   if (q && SMART.enabled && $("smart").checked) {
     if (tab === "search") {
       R.request++; R.key = null; R.loading = false;
+      discardRefinement();
       clearSearchResults(); $("status").textContent = "understanding…";
       $("grid").removeAttribute("aria-busy"); $("grid").style.minHeight = "";
     }
@@ -165,8 +170,118 @@ $("sugg").onclick = e => { const a = e.target.closest("a[data-k]"); if (a) { clo
 
 /* ---------- search results ---------- */
 const R = { key: null, results: [], sort: store.get("sort", "best"), k: 48, request: 0, loading: false };
+const RF = { open: false, examples: [], undo: [], base: null };
+
+function discardRefinement() {
+  Object.assign(RF, { open: false, examples: [], undo: [], base: null });
+  $("rfstatus").textContent = "";
+}
+
+function showRefinement() {
+  $("rrefine").hidden = !RF.open;
+  const toggle = $("rftoggle");
+  if (toggle) {
+    toggle.textContent = !RF.open ? "Refine results" : RF.examples.length ? "Exit and reset" : "Exit refinement";
+    toggle.setAttribute("aria-expanded", RF.open);
+    toggle.disabled = R.loading;
+  }
+  $("rfchips").hidden = !RF.examples.length;
+  $("rfchips").innerHTML = RF.examples.map(({photo, sign}, i) => {
+    const action = sign === "more" ? "More like this" : "Less like this";
+    const label = `Remove example: ${action}, ${tileLabel(photo).replace(/^Open /, "")}`;
+    return `<button class="rfchip" type="button" data-example="${i}" aria-label="${esc(label)}" title="${esc(label)}"${R.loading ? " disabled" : ""}>
+      <img src="${esc(tileSrc(photo))}" alt=""><span class="rfsign" aria-hidden="true">${sign === "more" ? "+" : "−"}</span><span class="rfremove" aria-hidden="true">✕</span></button>`;
+  }).join("");
+  $("rfactions").hidden = !RF.undo.length && !RF.examples.length;
+  $("rfundo").disabled = R.loading || !RF.undo.length;
+  $("rfreset").disabled = R.loading || !RF.examples.length;
+  showViewerExamples();
+}
+
+function showViewerExamples() {
+  const photo = LB.list[LB.at];
+  const eligible = RF.open && !R.loading && tab === "search" && R.hash === location.hash &&
+    LB.list === $("grid")._list && photo?.kind === "photo";
+  $("lbrefine").hidden = !eligible;
+  if (!eligible) return;
+  const picked = RF.examples.find(e => e.photo.uuid === photo.uuid);
+  for (const [id, sign] of [["lbrefplus", "more"], ["lbrefminus", "less"]]) {
+    $(id).disabled = !picked && RF.examples.length >= R.meta.refine_max;
+    $(id).setAttribute("aria-pressed", picked?.sign === sign);
+  }
+}
+
+async function refinedResults(examples, k) {
+  const ids = sign => examples.filter(e => e.sign === sign).map(e => e.photo.uuid);
+  const r = await post("/api/refine", { search: R.params, generation: IX.generation, k,
+    more: ids("more"), less: ids("less") }, {envelope: true});
+  return { ...R.meta, ...r, checked: false };
+}
+
+async function applyRefinement(examples, undo) {
+  if (R.loading || !RF.open || R.hash !== location.hash) return;
+  $("rfsummary").focus();
+  if (!examples.length) {
+    const base = RF.base;
+    RF.base = null; RF.examples = examples; RF.undo = undo;
+    if (base) { R.meta = base.meta; R.results = R.meta.results; R.k = base.k; }
+    $("rfstatus").textContent = "Original matches restored.";
+    showResults();
+    return;
+  }
+  const base = RF.base || { meta: R.meta, k: R.k };
+  const request = ++R.request, hash = location.hash, generation = IX.generation;
+  const current = () => tab === "search" && location.hash === hash && IX.generation === generation && R.request === request;
+  R.loading = true;
+  $("grid").setAttribute("aria-busy", "true");
+  $("rfstatus").textContent = "Updating matches…";
+  showRefinement();
+  try {
+    const r = await refinedResults(examples, R.k);
+    if (!current()) return;
+    Object.assign(RF, { base, examples, undo });
+    R.results = r.results; R.meta = r;
+    const n = examples.length;
+    $("rfstatus").textContent = n === r.refine_max ? `${n} examples applied. Remove one to add another.`
+      : `${n} ${n === 1 ? "example" : "examples"} applied.`;
+    showResults();
+  } catch (e) { if (current()) $("rfstatus").textContent = e.message; }
+  finally {
+    if (current()) {
+      R.loading = false;
+      $("grid").removeAttribute("aria-busy");
+      showRefinement();
+    }
+  }
+}
+
+function editRefinement(examples) {
+  applyRefinement(examples, [...RF.undo.slice(-19), RF.examples]);
+}
+
+function markExample(sign) {
+  showViewerExamples();
+  if ($("lbrefine").hidden || !$("lb").classList.contains("on")) return;
+  const photo = LB.list[LB.at], prior = RF.examples.find(e => e.photo.uuid === photo.uuid);
+  if (!prior && RF.examples.length >= R.meta.refine_max) return;
+  const next = RF.examples.filter(e => e !== prior);
+  if (prior?.sign !== sign) next.push({photo, sign});
+  lbOff({restoreFocus: false});
+  editRefinement(next);
+}
+
+$("lbrefplus").onclick = () => markExample("more");
+$("lbrefminus").onclick = () => markExample("less");
+$("rfchips").onclick = e => {
+  const chip = e.target.closest("[data-example]");
+  if (chip) editRefinement(RF.examples.filter((_, i) => i !== Number(chip.dataset.example)));
+};
+$("rfundo").onclick = () => applyRefinement(RF.undo.at(-1), RF.undo.slice(0, -1));
+$("rfreset").onclick = () => applyRefinement([], []);
+
 leave.search = () => {
-  if (R.loading) { R.request++; R.key = null; R.loading = false; }
+  if (R.loading || RF.examples.length) { R.request++; R.key = null; R.loading = false; }
+  discardRefinement();
   $("grid").removeAttribute("aria-busy");
   $("grid").style.minHeight = "";
 };
@@ -175,6 +290,7 @@ function clearSearchResults() {
   const grid = $("grid");
   grid._list = []; grid._render = () => ""; grid.onclick = null; grid.replaceChildren();
   $("racts").replaceChildren(); $("more").replaceChildren();
+  showRefinement();
 }
 views.search = async (arg, {refresh = false} = {}) => {
   if (refresh && $("f").classList.contains("busy")) return;
@@ -186,7 +302,8 @@ views.search = async (arg, {refresh = false} = {}) => {
   if (key === R.key) { if (!R.loading) showResults(); return; }
   const request = ++R.request, hash = location.hash;
   const current = () => tab === "search" && location.hash === hash && R.request === request;
-  R.key = key; R.q = q; R.like = like; R.loading = true;
+  discardRefinement();
+  R.key = key; R.q = q; R.like = like; R.loading = true; R.hash = hash;
   if (!refresh) R.k = 48;
   const params = R.params = { ...(like ? { like } : { q }), ...Object.fromEntries(FIELDS.filter(k => F[k]).map(k => [k, F[k]])) };
   const grid = $("grid"), active = document.activeElement;
@@ -205,21 +322,23 @@ views.search = async (arg, {refresh = false} = {}) => {
       (grid.querySelector(`[data-photo="${CSS.escape(focused)}"] .tileopen`) || $("q")).focus({preventScroll: true});
     }
   } catch (e) { if (current()) { R.key = null; $("status").textContent = e.message; } return; }
-  finally { if (current()) { R.loading = false; $("grid").removeAttribute("aria-busy"); $("grid").style.minHeight = ""; } }
+  finally { if (current()) { R.loading = false; $("grid").removeAttribute("aria-busy"); $("grid").style.minHeight = ""; showRefinement(); } }
 };
 async function moreResults() {
   if (R.loading) return;
   const request = ++R.request, hash = location.hash, generation = IX.generation, count = R.k + 48;
   const current = () => tab === "search" && location.hash === hash && IX.generation === generation && R.request === request;
   R.loading = true;
+  showRefinement();
   $("more").innerHTML = `<span class="status">finding more…</span>`;
   try {
-    const r = await api("/api/search", { ...R.params, k: count, ...smartResultOptions(R.q, R.like) });
+    const r = RF.examples.length ? await refinedResults(RF.examples, count)
+      : await api("/api/search", { ...R.params, k: count, ...smartResultOptions(R.q, R.like) });
     if (!current()) return;
     R.k = count; R.results = r.results; R.meta = r;
   }
   catch (e) { if (current()) $("more").innerHTML = `<span class="status">${esc(e.message)}</span>`; return; }
-  finally { if (current()) R.loading = false; }
+  finally { if (current()) { R.loading = false; showRefinement(); } }
   showResults();
 }
 function title() {
@@ -239,6 +358,7 @@ function showResults() {
   const n = r.results.length;
   $("status").textContent = `${n} ${R.q || R.like ? `best ${n === 1 ? "match" : "matches"}` : oneDay ? `${n === 1 ? "photo" : "photos"} from this day` : "favourites, by how interesting they look"} · from ${r.total.toLocaleString()} photos · ${r.ms} ms`
     + (auto ? ` · ✨ ${auto}` : "") + (r.checked ? " · Checked by Jev for this search only. Albums use the local ranking." : "");
+  const refined = RF.examples.length > 0, sort = refined ? "best" : R.sort;
   const el = $("grid");
   if (!n) {
     el._list = []; el.onclick = null;
@@ -246,13 +366,29 @@ function showResults() {
     el.innerHTML = el._render(); $("racts").replaceChildren(); $("more").replaceChildren(); return;
   }
   const albumHash = "#album/new?" + new URLSearchParams({ ...(R.q ? { q: R.q } : {}), ...Object.fromEntries(FIELDS.filter(k => F[k]).map(k => [k, F[k]])) });
-  $("racts").innerHTML = `${R.like ? "" : `<a class="pill" href="${albumHash}" title="save as an album that keeps itself up to date">＋ Album</a>`}<button class="pill" id="rshow">▶ Slideshow</button>${F.person && !F.person.includes(",") ? `<a class="pill" href="#person/${encodeURIComponent(F.person)}">👤 ${esc(firstName(F.person))}'s page</a>` : ""}${R.q ? `<a class="pill" href="#time/${encodeURIComponent(R.q)}">⏳ Through the years</a><a class="pill" href="#galaxy/${encodeURIComponent(R.q)}">✦ In the galaxy</a>` : ""}
-    <div class="seg"><button data-s="best" class="${R.sort === "best" ? "on" : ""}">Best match</button><button data-s="date" class="${R.sort === "date" ? "on" : ""}">By date</button></div>`;
+  $("racts").innerHTML = `${R.like || refined ? "" : `<a class="pill" href="${albumHash}" title="save as an album that keeps itself up to date">＋ Album</a>`}<button class="pill" id="rshow">▶ Slideshow</button>${F.person && !F.person.includes(",") ? `<a class="pill" href="#person/${encodeURIComponent(F.person)}">👤 ${esc(firstName(F.person))}'s page</a>` : ""}${R.q ? `<a class="pill" href="#time/${encodeURIComponent(R.q)}">⏳ Through the years</a><a class="pill" href="#galaxy/${encodeURIComponent(R.q)}">✦ In the galaxy</a>` : ""}
+    ${refined ? "" : `<div class="seg"><button data-s="best" class="${sort === "best" ? "on" : ""}">Best match</button><button data-s="date" class="${sort === "date" ? "on" : ""}">By date</button></div>`}
+    ${r.refine_max && (RF.open || r.results.some(x => x.kind === "photo")) ? '<button class="pill" id="rftoggle" aria-controls="rrefine">Refine results</button>' : ""}`;
   $("rshow").onclick = () => { if (el._list.length) openFrame({ list: el._list, title: $("rtitle").textContent }); };
   $("more").innerHTML = r.results.length >= R.k && R.k < 480 ? `<button class="ghost" id="morebtn">Show ${Math.min(48, 480 - R.k)} more</button>` : "";
   if ($("morebtn")) $("morebtn").onclick = moreResults;
-  $("racts").querySelector(".seg").onclick = e => { const s = e.target.dataset.s; if (s) { R.sort = s; store.set("sort", s); showResults(); } };
-  if (R.sort === "best") { el._list = r.results; return bindGrid(el, r.results); }
+  const seg = $("racts").querySelector(".seg");
+  if (seg) seg.onclick = e => { const s = e.target.dataset.s; if (s) { R.sort = s; store.set("sort", s); showResults(); } };
+  if ($("rftoggle")) $("rftoggle").onclick = () => {
+    if (RF.open) {
+      if (RF.examples.length) applyRefinement([], []);
+      discardRefinement();
+      $("rftoggle").focus({preventScroll: true});
+    } else RF.open = true;
+    showRefinement();
+    if (RF.open) $("rfsummary").focus({preventScroll: true});
+  };
+  if (sort === "best") {
+    el._list = r.results;
+    bindGrid(el, r.results);
+    showRefinement();
+    return;
+  }
   // by date: newest first, in years
   const sorted = [...r.results].sort((a, b) => (a.undated - b.undated) || b.date.localeCompare(a.date));
   el._list = sorted;
@@ -260,4 +396,5 @@ function showResults() {
   sorted.forEach((x, i) => { const y = x.undated ? "Undated" : x.date.slice(0, 4); if (groups.at(-1)?.y !== y) groups.push({ y, at: i, items: [] }); groups.at(-1).items.push(x); });
   bindGrid(el, sorted, () => groups.map(g =>
     `<div class="ygroup"><h2>${g.y}<small>${g.items.length} photo${g.items.length > 1 ? "s" : ""}</small></h2>${justify(el, g.items, g.at)}</div>`).join(""));
+  showRefinement();
 }
