@@ -12,12 +12,29 @@ offered as the new shot to confirm. The 0.80 is a guess until a real recreation 
 
 **Done when:** a photo I took again is found and shown with the old one.
 
+### 2. Finding a photo from memory
+
+Compare the time it takes to open a particular photo or video moment, including searches where the first
+page misses. Record query changes and whether refinement helped. Use the [paired trial](docs/known-item-evaluation.md).
+The thumbnail-informed pilot and synthetic timings answer different questions.
+
 ## Later
+
+- Try an image from outside the library or a selected region as an example. Evaluate both against whole-photo refinement.
 
 **Experiments with the model** (measure each with `photosearch eval`):
 - **Learn from ✕ and ☆:** train a small adjustment applied to every search from smart-album feedback.
 
 ## Done
+
+- Refine a word search with positive and negative examples, undo a choice or restore the original results.
+  When filters leave no matches, relax one and use Back to restore it.
+- Surprise me opens one memory from Rediscover while respecting muted suggestions.
+- Search suggestions expose keyboard selection. The viewer keeps keyboard focus while open and restores it on exit.
+- [Search timing](FINDINGS.md#end-to-end-search-latency) covers form submission to the first visible row.
+  A search with no video moments skips the sound baseline calculations.
+- Test servers and headless Chrome bind OS-assigned ports. A synthetic 0.3.0 library checks upgrades across
+  database connections and restarts.
 
 - SQLite uses compact indexes for quick-vector counts, date ranges and placeholder dates. Existing databases
   migrate when opened. [Synthetic benchmark](FINDINGS.md#sqlite-indexes-for-dates-and-quick-vectors).

@@ -7,6 +7,8 @@ or find photos that look like one you pick. Photosearch builds and searches the 
 [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) model. Use `photosearch serve --local-only`
 to keep smart search on the Mac even when a Jev key is configured.
 
+[What's new in 0.4.0 and how to upgrade](CHANGELOG.md)
+
 ![A search, ? Why, the Galaxy growing and lit up by a search, Photo Math, the map and Then and Now](docs/photosearch.gif)
 
 - **Search** by description, in most languages, or by a sound in a video ("people singing Happy Birthday").
@@ -269,6 +271,16 @@ and show as chips you can remove. On a phone, the modes move to a dock at the bo
 | **Photo frame** | `#frame`, or from Home: a slow, endless full-screen slideshow of your best photos with the time and date, for a spare iPad or TV. It keeps the screen awake. **⚙ What to show** picks everything, on this day, one person, or any search (`#frame/?person=…`, `#frame/?q=…`). **▶ Slideshow** on any search, place or open photo plays just those. |
 | **Stories** | Every trip (found automatically from where photos were taken) and every year as a slideshow of its best, most varied moments, with chapters and captions, and stories of any photos an AI agent made for you. **⤓** saves one as a single HTML file (photos included) you can send to family; **📖** makes it a photo book to print (a PDF, or `photosearch book 2025`; see below); **📅** on a year makes a calendar for the next; **✎** edits it. |
 
+**Refine a search.** Try “children on the beach”. Choose **Refine results**, open a photo from the results, then
+choose **More like this** for the right kind of beach or **Less like this** for a scene you want to avoid.
+Choose up to six examples. Tap a thumbnail above the results to remove it. **Undo** takes back one choice.
+The refined view keeps the original words and filters, sorts by best match and leaves video scores and moments
+unchanged. **Reset** restores your original page. Choose **Exit and reset** before saving the original search
+as an album. Examples apply only to this search and stay out of saved albums, URLs and Jev requests.
+Refinement needs descriptive words and a still photo. It's unavailable to guests sharing only one collection.
+
+If nothing matches, try removing one filter at a time. Use the browser's Back button to return to the earlier search.
+
 Open a photo or video and choose **Around this photo** or **Around this video** to see other items taken before,
 after, or at the same time. The view starts within two hours on either side. Widen it to 24 hours or seven days
 if the moment is sparse. Tap a nearby item to open it, then choose **Back to original** to return to where you
@@ -284,6 +296,10 @@ share. **Back to photo** returns to the same photo and search.
 Private stories can be opened or edited on the Mac, including through the CLI or MCP. A full-library LAN guest can
 still browse the original photos, but the private title, selection and captions are available to guests only when
 you explicitly share that story.
+
+**Surprise me.** From Rediscover on Home, open a photo more than 365 days old. Each pick favors a different
+day and different people, skips muted photos and detected clutter, and avoids the last 12 picks while it can.
+That short history clears on reload. Use **Around this photo** to see what else happened that day.
 
 **Memory preferences.** On the Mac, open **Memory preferences** on Home or **Don’t bring this back** in the photo
 viewer. Mute one photo, an exact tagged name, a place, or an inclusive range of dates. Choose a full place such as
@@ -784,11 +800,13 @@ The [CI timing comparison](FINDINGS.md#test-server-startup-on-macos) covers the 
 
 An installed copy keeps its index across upgrades, so a new version must still open the index an older one made.
 
-1. Set the new `version` in `pyproject.toml`, then `uv lock`.
-2. Commit, and tag it: `git tag v0.2.0`.
-3. `uv build` writes both archives to `dist/`. The source archive holds only `src/`, `tests/` and the docs.
-4. `uv publish` uploads them to PyPI, with a PyPI token in `UV_PUBLISH_TOKEN`.
-5. Push the commit and the tag. `photosearch update` on any installed copy now finds it.
+1. Update `version` in `pyproject.toml`, run `uv lock` and review [the release notes](CHANGELOG.md).
+2. Run the fast and browser suites. The fast suite includes a synthetic upgrade from 0.3.0.
+3. Build from the release commit with `uv build` in a clean checkout. Inspect the source archive and wheel.
+   Install the wheel in a fresh environment and check both entry points and the packaged web page with temporary data.
+4. Tag the tested commit with the version from `pyproject.toml` prefixed by `v`. Push the release commit and tag.
+5. Publish only the two tested archives with `uv publish` and `UV_PUBLISH_TOKEN`. Verify the published
+   version with a clean install and check that `photosearch update` finds it.
 
 ### Demo videos
 
@@ -846,6 +864,15 @@ Indexing speed on an M3 MacBook (16 GB) with a 17k-item library (16.2k photos, 7
 | PyTorch MPS bf16, 70 vision tokens | ~9 | ~30 min (estimated from 2,000 photos) |
 | MLX (`mlx-community/embeddinggemma-2-bf16` via mlx-vlm) | ~1.3 | no gain, dropped |
 | CPU fp32 | ~0.3 | — |
+
+**Warm search.** On an M3 Pro, a word search for 48 results on 100,000 synthetic items took 8.2 ms,
+down from 252 ms before the [SQLite](FINDINGS.md#sqlite-indexes-for-dates-and-quick-vectors),
+[ranking](FINDINGS.md#warm-search-ranking) and [cache](FINDINGS.md#vector-cache-revisions-and-photo-details)
+changes. These medians cover nine warm backend calls with generated vectors. Creating the fixture took
+11.4 seconds, up from 3.0 seconds. See the [combined comparison](https://github.com/mumit/photosearch/pull/26)
+for the setup. In a separate [desktop browser experiment](FINDINGS.md#end-to-end-search-latency) with
+17,000 synthetic photos and the real query encoder, the median time from Enter to a visible row was 129 ms
+for a new query and 97 ms for a repeated one on a warm server.
 
 **Tidy up.** On an M3 Pro, scanning 100,000 synthetic photo vectors for duplicates took **18.49 s**, down from
 36.57 s (49% less time). Peak process memory fell from 2,559 to 1,096 MiB (57% less). The fixture had no
