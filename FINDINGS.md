@@ -62,13 +62,20 @@ transition also run during the full measurement. Quiet Home keeps background sug
 | EmbeddingGemma 2 on MPS, new query | 20 | 130.6 / 131.2 | 35.0 / 41.9 | 62.3 / 66.3 | 28.83 / 35.06 |
 | EmbeddingGemma 2 on MPS, repeated query | 20 | 97.4 / 97.9 | 5.1 / 5.7 | 60.6 / 61.5 | <0.01 |
 
-For the 20-query groups, each cell shows median / p90. Each first search is one observation after the server
+The table records the baseline before the empty-clip optimization below. For the 20-query groups, each cell
+shows median / p90. Each first search is one observation after the server
 finishes warming up. Loading the cached model and preparing labels took 5.47 s in this run (44 ms with the fake
 encoder). The first real search also spent 189 ms embedding the sound baselines on the first clip-cache load,
 even with no video moments. On a warm server, a new query took about 29 ms to embed and the browser took about
 62 ms from receiving the search response to displaying the first row. Repeating the queries exercised the app’s
 query cache and still made HTTP requests for results. The fixture measures desktop loopback latency on an
 already-built photo index with an empty label vocabulary.
+
+Skipping sound baseline embeddings when the clip index is empty brought the first real search to 141 ms in one
+repeat, down from 354 ms in the baseline observation. Its HTTP request took 59 ms (243 ms before) and the app's
+handler took 56 ms (240 ms before). The warm medians were 129 ms for new queries and 97 ms for repeated queries.
+The clip cache still builds its sound baseline when it loads rows. A regression test runs a search before and
+after adding a sound moment to verify both paths.
 
 Reproduce from the checkout with Chrome installed. The first command uses the fake encoder and the second
 requires the model weights already cached. Both use the synthetic folder and keep the server on loopback.

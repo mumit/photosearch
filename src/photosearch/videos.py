@@ -284,8 +284,11 @@ def _clip_index(con):
         starts = np.array([i for i in range(len(rows)) if i == 0 or owner[i] != owner[i - 1]], int)
         sound = np.array([r[1] == "sound" for r in rows], bool)
         seconds = np.array([r[2] for r in rows], float)
-        B = np.stack([embed.embed_query(t) for t in SOUND_BASE])
-        base = (C @ B.T).mean(1) if rows else np.zeros(0, np.float32)
+        if rows:
+            B = np.stack([embed.embed_query(t) for t in SOUND_BASE])
+            base = (C @ B.T).mean(1)
+        else:
+            base = np.zeros(0, np.float32)
         owners = np.repeat(np.arange(len(starts)), np.diff(starts, append=len(rows))) if rows else starts
         cached = (stamp, ClipIndex([owner[i] for i in starts], starts, sound, seconds, C, base,
                                   owners, _nearest_frames(starts, sound, seconds)))
