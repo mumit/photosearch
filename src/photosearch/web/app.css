@@ -204,6 +204,7 @@ footer { padding:40px clamp(16px, 4vw, 48px) 48px; color:var(--mut); font-size:1
 .seg { display:inline-flex; border:1px solid var(--line); border-radius:999px; padding:3px; background:var(--card); }
 .seg button { background:none; border:0; color:var(--mut); padding:5px 12px; font-weight:500; font-size:13px; }
 .seg button.on { background:var(--fg); color:var(--bg); }
+.search-recovery { display:flex; flex-wrap:wrap; gap:8px; }
 #grid { padding:0 clamp(16px, 4vw, 48px) 48px; }
 .ygroup h2 { font-size:30px; margin:22px 0 10px; display:flex; align-items:baseline; gap:10px; }
 .ygroup h2 small { font:13px var(--sans); color:var(--mut); }

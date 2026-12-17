@@ -231,6 +231,42 @@ function title() {
   if (F.after && F.before && F.after.endsWith("-01-01") && F.before.endsWith("-01-01") && +F.before.slice(0, 4) === +F.after.slice(0, 4) + 1) return "Best of " + F.after.slice(0, 4);
   return "Your best photos";
 }
+const RELAX_FILTER = {
+  person: "Remove person filter", place: "Remove place filter",
+  after: "Remove start date", before: "Remove end date", season: "Remove season filter",
+  kind: "Include photos and videos", exclude: "Remove exclusion",
+};
+function relaxedSearchHash(key) {
+  const [query, filters] = routeArg.split("?");
+  const params = new URLSearchParams(filters);
+  params.delete(key);
+  const auto = params.get("auto")?.split(",").filter(field => field !== key);
+  if (auto?.length) params.set("auto", auto.join(","));
+  else params.delete("auto");
+  return `#search/${query}${params.size ? "?" + params : ""}`;
+}
+function emptySearch(r) {
+  const grid = $("grid");
+  const filters = FIELDS.filter(key => F[key]);
+  const quoted = /["“”]/.test(R.q || "");
+  const message = r.total === 0 ? "Search will find photos as they’re indexed."
+    : quoted ? `No photos matched the quoted words${filters.length ? " with these filters" : ""}.`
+    : filters.length ? "Nothing found with these filters." : "Nothing found for this search.";
+  grid._list = [];
+  grid._render = () => `<p class="status">${message}</p>` + (r.total === 0 ? "" :
+    `<div class="search-recovery">${filters.map(key =>
+      `<a class="pill" href="${esc(relaxedSearchHash(key))}" data-relax-filter="${key}">${RELAX_FILTER[key]}</a>`).join("")}
+      <button class="pill" type="button" data-edit-search>Edit search</button></div>`);
+  grid.innerHTML = grid._render();
+  grid.onclick = event => {
+    if (event.target.closest("[data-edit-search]")) { $("q").focus(); $("q").select(); }
+    else if (event.target.closest("[data-relax-filter]") && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      $("rtitle").tabIndex = -1;
+      $("rtitle").focus({ preventScroll: true });
+    }
+  };
+  $("racts").replaceChildren(); $("more").replaceChildren();
+}
 function showResults() {
   const r = R.meta; if (!r) return;
   const auto = [...AUTO].map(k => CHIP[k](F[k])).join(" · ");
@@ -240,11 +276,7 @@ function showResults() {
   $("status").textContent = `${n} ${R.q || R.like ? `best ${n === 1 ? "match" : "matches"}` : oneDay ? `${n === 1 ? "photo" : "photos"} from this day` : "favourites, by how interesting they look"} · from ${r.total.toLocaleString()} photos · ${r.ms} ms`
     + (auto ? ` · ✨ ${auto}` : "") + (r.checked ? " · Checked by Jev for this search only. Albums use the local ranking." : "");
   const el = $("grid");
-  if (!n) {
-    el._list = []; el.onclick = null;
-    el._render = () => `<p class="status">${/["“”]/.test(R.q || "") ? "No photos matched the quoted words and current filters." : "Nothing found. Try fewer filters, or other words."}</p>`;
-    el.innerHTML = el._render(); $("racts").replaceChildren(); $("more").replaceChildren(); return;
-  }
+  if (!n) return emptySearch(r);
   const albumHash = "#album/new?" + new URLSearchParams({ ...(R.q ? { q: R.q } : {}), ...Object.fromEntries(FIELDS.filter(k => F[k]).map(k => [k, F[k]])) });
   $("racts").innerHTML = `${R.like ? "" : `<a class="pill" href="${albumHash}" title="save as an album that keeps itself up to date">＋ Album</a>`}<button class="pill" id="rshow">▶ Slideshow</button>${F.person && !F.person.includes(",") ? `<a class="pill" href="#person/${encodeURIComponent(F.person)}">👤 ${esc(firstName(F.person))}'s page</a>` : ""}${R.q ? `<a class="pill" href="#time/${encodeURIComponent(R.q)}">⏳ Through the years</a><a class="pill" href="#galaxy/${encodeURIComponent(R.q)}">✦ In the galaxy</a>` : ""}
     <div class="seg"><button data-s="best" class="${R.sort === "best" ? "on" : ""}">Best match</button><button data-s="date" class="${R.sort === "date" ? "on" : ""}">By date</button></div>`;
