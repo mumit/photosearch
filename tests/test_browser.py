@@ -15,7 +15,7 @@ import pytest
 from photosearch import evals, lan, stories, why
 from photosearch.search import search
 from library import axis, noise, unit
-from server import Server, free_port
+from server import Server
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(not Path(CHROME).exists(), reason="needs Google Chrome")]
@@ -153,16 +153,18 @@ OVERFLOW = """document.documentElement.scrollWidth > innerWidth + 1 ? [...docume
 def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=False):
     """Problems found, as text: [] when every step was clean."""
     import websockets
-    port, profile = free_port(), tempfile.mkdtemp(prefix="photosearch-chrome-")
-    chrome = subprocess.Popen([CHROME, "--headless", "--disable-gpu", "--hide-scrollbars", f"--remote-debugging-port={port}",
+    profile = tempfile.mkdtemp(prefix="photosearch-chrome-")
+    active_port = Path(profile) / "DevToolsActivePort"
+    chrome = subprocess.Popen([CHROME, "--headless", "--disable-gpu", "--hide-scrollbars", "--remote-debugging-port=0",
                                f"--user-data-dir={profile}", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     problems = []
     try:
         for _ in range(100):
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=1) as response:
+                port, _ = active_port.read_text().split("\n", 1)
+                with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/json", timeout=1) as response:
                     tabs = json.load(response)
-            except OSError:
+            except (OSError, ValueError):  # Chrome may still be writing the port file
                 tabs = []
             ws_url = next((t.get("webSocketDebuggerUrl") for t in tabs if t["type"] == "page"), None)
             if ws_url:
