@@ -1,0 +1,25 @@
+{
+ "id": "2004",
+ "kind": "year",
+ "year": 2004,
+ "title": "Summer at Seacliff",
+ "intro": "The ferry trip",
+ "outro": "",
+ "made_by": "you",
+ "chapters": [
+  {
+   "title": "On the coast",
+   "text": "From the family album",
+   "photos": [
+    {
+     "uuid": "00000000-0000-0000-0000-000000000001",
+     "caption": "Waiting for the ferry"
+    },
+    {
+     "uuid": "00000000-0000-0000-0000-000000000002",
+     "caption": "Exploring the tide pools"
+    }
+   ]
+  }
+ ]
+}

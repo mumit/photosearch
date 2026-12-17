@@ -1,0 +1,18 @@
+{
+ "id": "seacliff",
+ "name": "Seacliff",
+ "q": "beach",
+ "exclude": [],
+ "filters": {
+  "place": "Seacliff",
+  "kind": "photo"
+ },
+ "pinned": [
+  "00000000-0000-0000-0000-000000000001"
+ ],
+ "removed": [
+  "00000000-0000-0000-0000-000000000002"
+ ],
+ "created": "2026-10-28",
+ "threshold": 0.9899494647979736
+}
