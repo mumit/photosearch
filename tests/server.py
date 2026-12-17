@@ -1,19 +1,15 @@
 """Runs `photosearch serve` in this process, so it sees the made-up library and the fake model, and talks to it over HTTP."""
-import http.client, json, socket, threading, time
+import http.client, json, threading, time
 from argparse import Namespace
 
 from photosearch import server
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
-
-
 class Server:
     def __init__(self, monkeypatch=None, lan=False, host="127.0.0.1", demo=False, *, local_only=False, wait=True, on_ready=None, publish=False, **options):
-        self.port, self.host = free_port(), host
-        self.httpd = server.make_server(Namespace(port=self.port, lan=lan, new_passcode=False, demo=demo, local_only=local_only, **options), on_ready=on_ready, publish=publish)
+        self.host = host
+        self.httpd = server.make_server(Namespace(port=0, lan=lan, new_passcode=False, demo=demo, local_only=local_only, **options), on_ready=on_ready, publish=publish)
+        self.port = self.httpd.server_port
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         if wait:
             self.wait_for_startup("ready")

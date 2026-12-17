@@ -1,9 +1,11 @@
 """The web server on this Mac: every view's API answers, and only this page can read or write."""
 import json, re, socket
+from contextlib import closing
+from unittest.mock import patch
 
 import pytest
 
-from photosearch import albums, config, dupes
+from photosearch import albums, config, dupes, lan, server
 from server import Server
 
 
@@ -13,6 +15,24 @@ def srv():
         s = Server(mp)
         yield s
         s.close()
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_server_uses_the_os_assigned_port(shared, monkeypatch, capsys):
+    monkeypatch.setattr(lan, "lan_ip", lambda: "192.0.2.10")
+    with patch.object(server, "make_server", wraps=server.make_server) as make_server, closing(Server(lan=shared)) as s:
+        assert make_server.call_args.args[0].port == 0
+        assert s.port > 0
+        output = capsys.readouterr().out
+        assert f"http://localhost:{s.port}" in output
+        host = f"localhost:{s.port}"
+        if shared:
+            host = f"192.0.2.10:{s.port}"
+            assert f"http://{host}" in output
+        assert s.get("/", host=host)[0] == 200
+        assert s.get("/", host="localhost:0")[0] == 403
+        assert s.post("/api/startup", {}, host=host, headers={"Origin": f"http://{host}"})[0] == 200
+        assert s.post("/api/startup", {}, host=host, headers={"Origin": "http://localhost:0"})[0] == 403
 
 
 def test_page_is_served_with_what_it_needs_to_know(srv):

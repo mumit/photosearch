@@ -565,17 +565,18 @@ def make_server(a, *, on_ready=None, publish=False):
             if share.kind == "album":
                 scope += ("fixed" if fixed_album else "live",)
         httpd = Server(("0.0.0.0" if a.lan else "127.0.0.1", a.port), H)
-        lan = LanAccess(a.port, a.new_passcode, scope=scope, fixed=fixed_album, refresh=refresh) if a.lan else None
+        port = httpd.server_port  # the OS picks the port when the requested port is zero
+        lan = LanAccess(port, a.new_passcode, scope=scope, fixed=fixed_album, refresh=refresh) if a.lan else None
         if fixed_album:
             share.fixed = lan.st["members"]
-        allowed = {f"localhost:{a.port}", f"127.0.0.1:{a.port}"} | (lan.hosts if lan else set())
+        allowed = {f"localhost:{port}", f"127.0.0.1:{port}"} | (lan.hosts if lan else set())
     except BaseException:
         if httpd:
             httpd.server_close()
         elif share:
             share.close()
         raise
-    print(f"http://localhost:{a.port}" + (f"  (presenter mode: {demo})" if demo else ""), flush=True)
+    print(f"http://localhost:{port}" + (f"  (presenter mode: {demo})" if demo else ""), flush=True)
     if lan:
         print(f"Phones and tablets on this Wi-Fi: {lan.url}  passcode: {lan.st['passcode']}\n"
               f"Sharing {'only ' + repr(title) if share else 'the full library'}. Scan the QR code under 📱 on the Mac's page.",
