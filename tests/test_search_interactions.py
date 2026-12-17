@@ -10,8 +10,8 @@ from test_browser import CHROME, tour
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(not Path(CHROME).exists(), reason="needs Google Chrome")]
 
 
-def check(steps, route="", *, phone=False):
-    width, height = (390, 844) if phone else (1440, 900)
+def check(steps, route="", *, phone=False, phone_width=390):
+    width, height = (phone_width, 844) if phone else (1440, 900)
     with closing(Server()) as server:
         errors = tour(f"http://localhost:{server.port}/{route}", width, height, phone, steps=steps)
     assert not errors, "\n".join(errors)
@@ -112,3 +112,68 @@ def test_late_parse_and_page_of_results_leave_the_active_draft_intact():
          "$('status').textContent.includes('understanding') || $('grid').hasAttribute('aria-busy') || !R.results.length) "
          "throw new Error('canceled parse stranded the grid or replaced the draft')", 0),
     ], "#search/a%20photo")
+
+
+@pytest.mark.parametrize("phone", [False, True], ids=["desktop", "phone"])
+def test_visual_examples_preserve_the_search_and_reset_the_original_page(phone):
+    check([
+        ("open a checked search", "const real = fetch; window.refineRequests = []; window.baseLoads = 0; "
+         "window.fetch = async (url, opts) => { const path = String(url); "
+         "if (path === '/api/refine') window.refineRequests.push(JSON.parse(opts.body)); "
+         "if (!path.startsWith('/api/search?q=beach&')) return real(url, opts); "
+         "window.baseLoads++; const r = await real(url, opts); const data = await r.json(); "
+         "data.checked = true; return new Response(JSON.stringify(data)) }; "
+         "location.hash = 'search/beach?after=2018-01-01&exclude=dog'", 0.7),
+        ("turn on refinement", "if (!R.meta.checked || R.k !== 48) throw new Error('expected a checked baseline'); "
+         "window.origin = R.meta; window.refineHash = location.hash; $('rftoggle').focus()", 0.1),
+        ("enable with keyboard", "KEY:Enter", 0.2),
+        ("choose a positive example", "if ($('rrefine').hidden || document.activeElement !== $('rfsummary') || "
+         "$('rftoggle').getAttribute('aria-expanded') !== 'true' || $('rftoggle').textContent !== 'Exit refinement') "
+         "throw new Error('refinement did not open'); "
+         "window.marked = $('grid')._list.filter(x => x.kind === 'photo')[22].uuid; "
+         "const tile = $('grid').querySelector(`[data-photo=\"${window.marked}\"] .tileopen`); "
+         "tile.scrollIntoView({block:'center'}); tile.click(); "
+         "for (const id of ['lbrefplus', 'lbrefminus']) { const rect = $(id).getBoundingClientRect(); "
+         "if (rect.left < 0 || rect.right > innerWidth || rect.height < 44) throw new Error('inaccessible action'); } "
+         "$('lbrefplus').focus()", 0.15),
+        ("mark with keyboard", "KEY:Enter", 0.5),
+        ("refined grid", "if ($('lb').classList.contains('on') || $('rfchips').children.length !== 1 || "
+         "$('racts').querySelector('a[href^=\"#album/new\"]') || R.meta.checked || R.meta === window.origin || "
+         "document.activeElement !== $('rfsummary') || $('rftoggle').textContent !== 'Exit and reset') "
+         "throw new Error('positive example did not apply'); "
+         "const gridTop = $('grid').getBoundingClientRect().top; if (gridTop <= 0 || gridTop >= innerHeight) "
+         "throw new Error('refinement left the top results offscreen'); "
+         "const req = window.refineRequests[0]; if (location.hash !== window.refineHash || req.search.q !== 'beach' || "
+         "req.search.after !== '2018-01-01' || req.search.exclude !== 'dog' || req.more[0] !== window.marked || req.less.length) "
+         "throw new Error('search inputs changed'); $('morebtn').click()", 0.5),
+        ("refined paging and negative mark", "if (R.k !== 96 || R.loading || $('grid').hasAttribute('aria-busy') || "
+         "$('rftoggle').disabled || window.refineRequests[1].more[0] !== window.marked) throw new Error('refined paging failed'); "
+         "window.secondMark = $('grid')._list.find(x => x.kind === 'photo' && x.uuid !== window.marked).uuid; "
+         "$('grid').querySelector(`[data-photo=\"${window.secondMark}\"] .tileopen`).click(); $('lbrefminus').click()", 0.5),
+        ("remove an example", "if ($('rfchips').children.length !== 2 || window.refineRequests[2].less[0] !== window.secondMark || "
+         "!$('rfchips').lastElementChild.getAttribute('aria-label').includes('Less like this')) throw new Error('missing negative chip'); "
+         "$('rfchips').lastElementChild.click()", 0.5),
+        ("undo removal", "if ($('rfchips').children.length !== 1) throw new Error('remove failed'); $('rfundo').click()", 0.5),
+        ("reset", "if ($('rfchips').children.length !== 2) throw new Error('undo failed'); $('rfreset').click()", 0.2),
+        ("exact baseline", "if (R.meta !== window.origin || R.k !== 48 || !$('status').textContent.includes('Checked by Jev') || "
+         "$('rfchips').children.length || window.baseLoads !== 1 || window.refineRequests.length !== 5 || "
+         "location.hash !== window.refineHash) throw new Error('reset fetched or failed to restore the original page'); "
+         "$('grid').querySelector('.tileopen').click(); $('lbrefplus').click()", 0.45),
+        ("exit and reset", "$('rftoggle').click(); if (!$('rrefine').hidden || R.meta !== window.origin || "
+         "$('rftoggle').textContent !== 'Refine results' || document.activeElement !== $('rftoggle')) "
+         "throw new Error('exit did not restore the original results or focus')", 0),
+    ], phone=phone, phone_width=375)
+
+
+def test_late_visual_feedback_cannot_replace_a_new_search():
+    check([
+        ("beach results", "", 0.6),
+        ("hold refinement", "const real = fetch; const wait = new Promise(ok => window.releaseRefine = ok); "
+         "window.fetch = async (url, opts) => { if (url === '/api/refine') await wait; return real(url, opts) }; "
+         "$('rftoggle').click(); $('grid').querySelector('.tileopen').click(); $('lbrefplus').click()", 0.25),
+        ("switch queries while busy", "if (!$('grid').hasAttribute('aria-busy')) throw new Error('refinement never started'); "
+         "location.hash = 'search/dog?kind=video'", 0.55),
+        ("release old ranking", "window.releaseRefine()", 0.45),
+        ("video results only", "if (R.q !== 'dog' || R.loading || !R.results.length || R.results.some(x => x.kind !== 'video') || "
+         "!$('rrefine').hidden || $('rftoggle') || $('grid').hasAttribute('aria-busy')) throw new Error('old refinement replaced the current search')", 0),
+    ], "#search/beach")

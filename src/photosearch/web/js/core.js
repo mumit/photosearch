@@ -13,10 +13,10 @@ const api = async (path, params = {}) => {
   if (r.error) throw new Error(r.error);
   return r;
 };
-const post = async (path, body) => {
+const post = async (path, body, {envelope = false} = {}) => {
   const r = await (await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json();
   if (r.error) throw new Error(r.error);
-  return r.results;
+  return envelope ? r : r.results;
 };
 // A photo kept only in iCloud has a tiny local preview. Shown big, ask the server to fetch its full-size copy
 // (~1 s, or longer when iCloud is slow) and swap that in, unless the view has moved on to another photo by then.
@@ -181,6 +181,7 @@ function lightbox(list, i, keepTrail = false, trigger = document.activeElement, 
   else if (opening || list !== LB.list) LB.why = "";
   LB.list = list; LB.at = i;
   $("lbmore").open = false;
+  showViewerExamples();
   $("lbimg").alt = tileLabel(x).replace(/^Open /, "");
   if (x.frame != null) $("lbimg").src = tileSrc(x);  // the moment that matched; the poster is a tap away in the strip
   else { $("lbimg").src = `/photo/${x.uuid}.jpg`; sharpen($("lbimg"), x.uuid); }
@@ -512,6 +513,7 @@ async function refreshViewer(generation) {
   }
   LB.list = list.filter(x => visible.has(x.uuid));
   LB.at = LB.list.indexOf(current);
+  showViewerExamples();
   LB.trail = []; LB.aroundReturn = null;
   WHY.on = false; whyClear();
   $("lbtrail").replaceChildren(); $("lbreturn").hidden = true;

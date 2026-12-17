@@ -205,6 +205,20 @@ footer { padding:40px clamp(16px, 4vw, 48px) 48px; color:var(--mut); font-size:1
 .seg button { background:none; border:0; color:var(--mut); padding:5px 12px; font-weight:500; font-size:13px; }
 .seg button.on { background:var(--fg); color:var(--bg); }
 #grid { padding:0 clamp(16px, 4vw, 48px) 48px; }
+#rrefine { margin:0 clamp(16px, 4vw, 48px) 16px; padding:14px 16px; border:1px solid var(--line); border-left:3px solid var(--acc);
+           border-radius:12px; background:var(--card); display:flex; flex-wrap:wrap; align-items:center; gap:12px 16px; }
+#rfsummary { flex:1 1 250px; }
+#rfsummary p, #rfstatus { font-size:13px; color:var(--mut); margin:3px 0 0; }
+#rfstatus:not(:empty) { flex-basis:100%; }
+#rfstatus:empty { position:absolute; }
+#rfchips, #rfactions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+#rfactions .ghost { font-size:13px; min-height:40px; }
+.rfchip { display:flex; align-items:center; gap:6px; padding:4px 9px 4px 4px; min-height:44px;
+          border:1px solid var(--line); border-radius:12px; background:var(--bg); color:var(--fg); }
+.rfchip:hover, #rftoggle[aria-expanded="true"] { border-color:var(--acc); }
+.rfchip img { width:34px; height:34px; border-radius:8px; object-fit:cover; }
+.rfchip .rfsign { font-weight:700; font-size:16px; }
+.rfchip .rfremove { color:var(--mut); font-size:11px; }
 .ygroup h2 { font-size:30px; margin:22px 0 10px; display:flex; align-items:baseline; gap:10px; }
 .ygroup h2 small { font:13px var(--sans); color:var(--mut); }
 
@@ -386,6 +400,10 @@ footer { padding:40px clamp(16px, 4vw, 48px) 48px; color:var(--mut); font-size:1
 #lbfilm span { font-size:12px; color:#ccc; white-space:nowrap; margin-right:4px; }
 #lbfilm img { height:40px; border-radius:4px; opacity:.6; cursor:pointer; flex:none; }
 #lbfilm img.on, #lbfilm img:hover { opacity:1; outline:2px solid #fff; }
+#lbrefine { display:flex; flex-wrap:wrap; gap:6px; }
+#lbrefine button { background:#242621; color:#fff; border:1px solid #858577; min-height:44px; padding:7px 13px; font-size:13px; }
+#lbrefine button:hover, #lbrefine button[aria-pressed="true"] { background:#faf6ed; color:#242621; }
+#lbrefine button span { color:inherit; font-weight:700; }
 #lbacts { position:relative; margin-left:auto; display:flex; flex-wrap:wrap; gap:6px; }
 #lbacts button[hidden] { display:none; }
 #lbacts button, #lbmore summary { background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.14); color:#fff; font-weight:500; font-size:13px; padding:7px 13px; backdrop-filter:blur(10px); }
@@ -429,6 +447,7 @@ footer { padding:40px clamp(16px, 4vw, 48px) 48px; color:var(--mut); font-size:1
   #lbstage { padding:var(--lbtop, 96px) 0 0; }  /* below the info, however many lines it takes */
   .lbnav { display:none !important; }
   #lbinfo { right:60px; gap:8px; }
+  #lbrefine { width:100%; }
   #lbacts { margin-left:0; width:100%; flex-wrap:wrap; }
   #lbacts button { flex:1 1 auto; padding:7px 10px; white-space:nowrap; }
 }

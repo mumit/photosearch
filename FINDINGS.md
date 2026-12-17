@@ -708,6 +708,24 @@ answers to `data/eval/smart-search/` (git-ignored), and `score.py` scores them. 
   fresh queries with those it got 95/100. It powers the optional ✨ smart search. Choices under 60% confidence are
   ignored.
 
+## Visual examples in word search
+
+Refinement adds 0.25 times the mean of the “More like this” vectors and subtracts 0.25 times the mean of the “Less
+like this” vectors after removing each mean's component along the original query. This lets examples adjust visual
+similarity while keeping the word score, including its exclusion terms. Person, place, date, season, kind and OCR
+filters still apply. Videos keep their original scores and moments.
+
+The [synthetic experiment](tests/test_refinement.py) runs `photosearch eval` on nine made-up photos with hand-set
+subject and style axes. The first result matched the designated target in one of three baseline searches and two
+of three refined searches. A positive beach example and a negative dog example moved the intended photo to first.
+A misleading snow example displaced the intended photo with another snow photo. Each target was distinct from the
+example. The image sheets show synthetic thumbnails, and the experiment scores the known vector targets. Real photos
+and human judgments are still needed to calibrate the weight or estimate a quality change.
+
+To repeat the experiment, run `uv run pytest tests/test_refinement.py -k eval`. To compare on an index of your
+choice, use `photosearch eval run feedback search=refine:examples.json --a search --queries queries.txt`.
+The JSON maps each query to example ID lists, for example `{"beach":{"more":["UUID"],"less":[]}}`.
+
 ## Face crops for portraits
 
 Photos keeps each named face's centre and size. osxphotos turns the centre by the photo's orientation, and crops

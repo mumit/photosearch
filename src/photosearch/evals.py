@@ -11,6 +11,7 @@ order) for a person or an agent to judge. The report then says which variant's p
   photosearch eval run jev search=check --a search   how search ranks the whole library: with Jev's check (✨)...
   photosearch eval run hubs search --a search=nohub  ...or without the penalty for photos that match everything
   photosearch eval run box search=rules --a search   ✨ smart search reading the box (keyword rules, or search=jev)
+  photosearch eval run feedback search=refine:examples.json --a search --queries queries.txt
   photosearch eval score tokens70 7 --x 1,2,4 --y 1,3 --first x
   photosearch eval report tokens70
 
@@ -103,7 +104,7 @@ def variant(spec, rows, con, speed):
     sys.exit(f"don't know the variant {spec!r}: use index, index=PATH, tokens=N, dims=N, bits=1 or bits=8")
 
 
-SEARCH_RULES = ("", "nohub", "check", "rules", "jev")
+SEARCH_RULES = ("", "nohub", "check", "rules", "jev", "refine")
 SMART = ("search=rules", "search=jev")  # runs whose sheets show each photo's month and whether it's a video
 
 
@@ -111,17 +112,34 @@ def searcher(spec, con):
     """For a search=... variant: query -> its first TOP uuids over the whole library, ranked as the app ranks them.
     search: as it is; search=nohub: no penalty for photos that match everything; search=check: with Jev's check (✨);
     search=rules or search=jev: with the filters ✨ smart search reads out of the words (smartbox.py), by the keyword
-    rules or by Jev, and no check. The filters each search got are kept in top.filters."""
+    rules or by Jev, and no check. The filters each search got are kept in top.filters.
+    search=refine:FILE reads a JSON object keyed by query with more and less lists of example UUIDs."""
     from . import search as s
     from .checks import CHECK_N, check
     from .smartbox import parse_query
-    rule = spec.partition("=")[2]
-    if rule not in SEARCH_RULES:
-        sys.exit(f"search variants: search, search=nohub, search=check, search=rules, search=jev")
+    rule, _, options = spec.partition("=")[2].partition(":")
+    if rule not in SEARCH_RULES or bool(options) != (rule == "refine"):
+        sys.exit("search variants: search, search=nohub, search=check, search=rules, search=jev, search=refine:FILE")
+    examples = {}
+    if rule == "refine":
+        try:
+            examples = json.loads(Path(options).read_text())
+            if not isinstance(examples, dict):
+                raise ValueError("expected an object keyed by query")
+        except (OSError, ValueError) as ex:
+            sys.exit(f"couldn't read refinement examples: {ex}")
 
     def top(q):
         if rule == "nohub":
             res = s.rank(con, embed.embed_query(q), TOP, sounds=True)
+        elif rule == "refine":
+            group = examples.get(q)
+            if not isinstance(group, dict) or group.keys() - {"more", "less"}:
+                sys.exit(f"expected more and less example lists for {q!r}")
+            try:
+                res = s.refine(con, q, TOP, **group)
+            except ValueError as ex:
+                sys.exit(f"refinement examples for {q!r}: {ex}")
         elif rule in ("rules", "jev"):  # as the page searches once the box is read: the words, and the filters
             try:
                 f, _ = parse_query(con, q, reader=rule)

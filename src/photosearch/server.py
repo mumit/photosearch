@@ -9,7 +9,7 @@ from . import embed, evals, folders, keepday, memory, photos_app, smartbox, star
 from .config import DATA, LIBRARY, ROOT, WEB
 from .store import ThreadCon, index_library, indexed, indexed_ids, media_root, photo_info, photos_db
 from .images import photo_jpeg
-from .search import best_of, search, search_filters, similar
+from .search import MAX_EXAMPLES, best_of, can_refine, refine, search, search_filters, similar
 from .checks import CHECK_N, check
 from .smartbox import parse_query
 from .places import near, world
@@ -159,6 +159,24 @@ def make_server(a, *, on_ready=None, publish=False):
                 return Checked(res[:k], checked=done)
             return Checked(res, checked=False)
         return res
+
+    def api_refine(body):
+        fields = body.get("search")
+        k = body.get("k", 48)
+        if (not isinstance(fields, dict) or any(not isinstance(v, str) for v in fields.values())
+                or type(body.get("generation")) is not int
+                or fields.get("like") or fields.get("memories") or type(k) is not int or not 1 <= k <= 480):
+            raise ValueError("Choose examples from the results of a word search.")
+        # Validate examples and rank against one read snapshot. A generation change starts a fresh search.
+        con.execute("begin")
+        try:
+            generation = con.execute("select value from meta where key='index_generation'").fetchone()
+            if body.get("generation") != (int(generation[0]) if generation else 0):
+                raise ValueError("The library changed. Refresh the search to choose new examples.")
+            return refine(con, fields.get("q", ""), k, fields.get("exclude"), more=body.get("more", ()),
+                          less=body.get("less", ()), **search_filters(fields))
+        finally:
+            con.rollback()
 
     def api_eval_sheet(q):  # a blind sheet to judge (Play → Judge a test), with what the tiles need to lay out
         sh = evals.sheet(q.get("name", ""), int(q["n"]) if q.get("n") else None, q.get("who", ""))
@@ -440,6 +458,8 @@ def make_server(a, *, on_ready=None, publish=False):
                     res = story_reads[u.path](q, self.local()) if u.path in story_reads else api[u.path](q)
                     total = con.execute("select count(*) from photos").fetchone()[0]
                     extra = dict(checked=res.checked) if isinstance(res, Checked) else {}
+                    if u.path == "/api/search" and not q.get("like") and can_refine(q.get("q", ""), q.get("kind")):
+                        extra["refine_max"] = MAX_EXAMPLES
                     return self.send(json.dumps(dict(results=res, ms=int((time.time()-t)*1000), total=total, **extra)).encode(),
                                      "application/json")
             except LookupError as ex:
@@ -448,7 +468,7 @@ def make_server(a, *, on_ready=None, publish=False):
                 return self.send(b"not found", "text/plain", 404)
             self.send(b"not found", "text/plain", 404)
 
-        def do_POST(self):  # the requests that write: signing in, saving an edited story, fetching full-size copies
+        def do_POST(self):
             # Read the body before any answer, refusals too: closing a connection with a body still unread resets it,
             # and the browser then sees a network error instead of the reason.
             try:
@@ -459,7 +479,7 @@ def make_server(a, *, on_ready=None, publish=False):
                 self.close_connection = True
                 return self.send(b"too large", "text/plain", 413)
             raw = self.rfile.read(n)
-            # Only this page may write. Other sites can't send JSON here without a CORS preflight, which we never
+            # Only this page may POST. Other sites can't send JSON here without a CORS preflight, which we never
             # answer; checking Host too stops DNS rebinding (a site whose name resolves to 127.0.0.1).
             origin = self.headers.get("origin")
             if ((self.headers.get("host") or "").lower() not in allowed or (origin and urlparse(origin).netloc.lower() not in allowed)
@@ -484,6 +504,16 @@ def make_server(a, *, on_ready=None, publish=False):
                 return self.paused_response()
             if share and not self.local():
                 return self.guest_post(path, raw)
+            if path == "/api/refine":
+                try:
+                    body = json.loads(raw)
+                    if not isinstance(body, dict):
+                        raise ValueError("Expected a search with photo examples.")
+                    t = time.time()
+                    res = api_refine(body)
+                except ValueError as ex:
+                    return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 400)
+                return self.send(json.dumps(dict(results=res, ms=int((time.time()-t)*1000))).encode(), "application/json")
             if path == "/api/startup":
                 if not self.local():
                     return self.send(json.dumps(dict(error="Search can only be restarted on the Mac.")).encode(),
