@@ -13,11 +13,12 @@
     <form id="f" autocomplete="off">
       <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
       <div id="fchips"></div>
-      <input id="q" placeholder="Search your photos…" enterkeyhint="search" aria-label="search">
-      <button type="button" class="ibtn" id="ftoggle" title="filters" aria-expanded="false"><svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg></button>
-      <button id="gobtn" title="search (↵)"><svg class="i" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+      <input id="q" placeholder="Search your photos…" enterkeyhint="search" aria-label="Search photos"
+             role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sugg">
+      <button type="button" class="ibtn" id="ftoggle" title="filters" aria-label="Search filters" aria-controls="fpanel" aria-expanded="false"><svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg></button>
+      <button id="gobtn" title="search (↵)" aria-label="Submit search"><svg class="i" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
     </form>
-    <div id="sugg" role="listbox"></div>
+    <div id="sugg" role="listbox" aria-label="Search suggestions"></div>
     <div id="fpanel">
       <label class="w">Who's in it <input id="fperson" placeholder="names, comma-separated" list="people"></label>
       <label class="w">Where <input id="fplace" placeholder="a place, e.g. Lisbon" list="places"></label>
@@ -98,7 +99,7 @@
 
   <section id="search">
     <div id="rchips"></div>
-    <div id="rhead"><div><h1 id="rtitle"></h1><div class="meta" id="status"></div></div>
+    <div id="rhead"><div><h1 id="rtitle"></h1><div class="meta" id="status" role="status"></div></div>
       <div class="acts" id="racts"></div></div>
     <div id="rrefine" role="region" aria-label="Visual examples" hidden>
       <div id="rfsummary" tabindex="-1">
@@ -337,7 +338,7 @@
   <button class="ibtn lbnav" id="lbprev" aria-label="Previous photo" title="previous (←)">‹</button>
   <button class="ibtn lbnav" id="lbnext" aria-label="Next photo" title="next (→)">›</button>
   <div id="lbwander">
-    <div class="lw"><div class="lwt" id="lbmode"><button data-w="like">✦ Looks like this</button><button data-w="day">📅 Same day</button></div><div id="lbtrail"></div><span class="sp"></span><span id="lbpos"></span></div>
+    <div class="lw"><div class="lwt" id="lbmode"><button data-w="like">✦ Looks like this</button><button data-w="day">📅 Same day</button></div><div id="lbtrail"></div><span class="sp"></span><span id="lbpos" role="status"></span></div>
     <div id="lbsims"></div>
   </div>
 </div>
@@ -423,4 +424,4 @@
 <script src="/js/albums.js"></script>
 <script src="/js/judge.js"></script>
 <script src="/js/memory.js"></script>
-<script>renderChips(); route();</script>
+<script>startRouting();</script>

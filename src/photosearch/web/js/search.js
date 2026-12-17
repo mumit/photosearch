@@ -53,15 +53,32 @@ function openPanel() {
   closeSugg(); $("fpanel").classList.add("on"); $("ftoggle").setAttribute("aria-expanded", true);
   loadOverview().catch(() => {});
 }
-function closePanel() { $("fpanel").classList.remove("on"); $("ftoggle").setAttribute("aria-expanded", false); }
-$("ftoggle").onclick = () => $("fpanel").classList.contains("on") ? closePanel() : openPanel();
+function closePanel(restoreFocus = false) {
+  $("fpanel").classList.remove("on"); $("ftoggle").setAttribute("aria-expanded", false);
+  if (restoreFocus) $("ftoggle").focus({preventScroll: true});
+}
+$("ftoggle").onclick = e => {
+  if ($("fpanel").classList.contains("on")) closePanel(true);
+  else {
+    openPanel();
+    if (e.detail === 0) $("fperson").focus({preventScroll: true});
+  }
+};
 $("fapply").onclick = () => {
   for (const k of FIELDS) { const v = $("f" + k).value.trim(); if (v !== F[k]) AUTO.delete(k); F[k] = v; }
-  closePanel(); renderChips(); submit();
+  closePanel(true); renderChips(); submit();
 };
 $("fclear").onclick = () => { for (const k of FIELDS) $("f" + k).value = ""; };
-$("fpanel").addEventListener("keydown", e => { if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); $("fapply").click(); } });
+$("fpanel").addEventListener("keydown", e => {
+  if (!composingKey(e) && e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); $("fapply").click(); }
+});
+$("omni").addEventListener("keydown", e => {
+  if (!composingKey(e) && e.key === "Escape" && $("fpanel").classList.contains("on")) {
+    e.preventDefault(); e.stopPropagation(); closePanel(true);
+  }
+});
 document.addEventListener("pointerdown", e => { if (!$("omni").contains(e.target)) { closeSugg(); closePanel(); } });
+document.addEventListener("focusin", e => { if (e.target !== $("q")) closeSugg(); });
 
 // search: the hash carries the words and the filters, so results survive back/forward and a reload
 function searchHash(q, f = F, auto = AUTO) {
@@ -130,7 +147,7 @@ const fold = s => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 const wordStart = (name, t) => fold(name).split(/[\s,·&-]+/).some(w => w.startsWith(t)) || fold(name).startsWith(t);
 function suggest() {
   const raw = $("q").value.trim(), t = fold(raw);
-  if (!raw) return closeSugg();
+  if (!raw || document.activeElement !== $("q")) return closeSugg();
   const rows = [], add = (sec, html, act) => rows.push({ sec, html, act });
   const enc = encodeURIComponent(raw);
   const mode = { galaxy: "galaxy", time: "time" }[tab] || "search";
@@ -151,20 +168,50 @@ function suggest() {
   if (/^\d{4}$/.test(raw) && OV.years.some(([y]) => y === raw))
     add("Years", `<span class="g">📅</span><span>Best of ${raw}</span>`, () => { $("q").value = ""; searchFor("", only({ after: `${raw}-01-01`, before: `${+raw + 1}-01-01` })); });
   let last = null;
-  $("sugg").innerHTML = rows.map((r, k) => { const h = r.sec && r.sec !== last ? `<div class="sh">${r.sec}</div>` : ""; last = r.sec; return h + `<a data-k="${k}" class="${k ? "" : "cur"}">${r.html}</a>`; }).join("");
+  const active = $("sugg").classList.contains("on") ? Number($("sugg").querySelector(".cur")?.dataset.k) || 0 : 0;
+  $("sugg").innerHTML = rows.map((r, k) => {
+    const h = r.sec && r.sec !== last ? `<div class="sh" aria-hidden="true">${r.sec}</div>` : "";
+    last = r.sec;
+    return h + `<a id="sugg-${k}" role="option" data-k="${k}">${r.html}</a>`;
+  }).join("");
   $("sugg")._rows = rows; $("sugg").classList.add("on");
+  $("q").setAttribute("aria-expanded", true);
+  selectSuggestion($("sugg").querySelectorAll("[role=option]"), Math.min(active, rows.length - 1));
 }
-function closeSugg() { $("sugg").classList.remove("on"); }
-$("q").addEventListener("input", () => { closePanel(); loadOverview().then(suggest, suggest); suggest(); });
+function selectSuggestion(items, selected) {
+  items.forEach((item, k) => {
+    item.classList.toggle("cur", k === selected);
+    item.setAttribute("aria-selected", k === selected);
+  });
+  $("q").setAttribute("aria-activedescendant", items[selected].id);
+}
+function closeSugg() {
+  $("sugg").classList.remove("on");
+  $("q").setAttribute("aria-expanded", false);
+  $("q").removeAttribute("aria-activedescendant");
+}
+$("q").addEventListener("input", () => {
+  closePanel(); closeSugg(); suggest();
+  loadOverview().then(() => { if ($("sugg").classList.contains("on")) suggest(); }, () => {});
+});
 $("q").addEventListener("focus", () => loadOverview().catch(() => {}));
 $("q").addEventListener("keydown", e => {
-  const s = $("sugg"); if (!s.classList.contains("on")) return;
-  const items = [...s.querySelectorAll("a")], k = items.findIndex(a => a.classList.contains("cur"));
+  const s = $("sugg"); if (composingKey(e)) return;
+  const expanded = s.classList.contains("on");
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-    e.preventDefault(); items[k]?.classList.remove("cur");
-    items[(k + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].classList.add("cur");
+    if (!expanded) suggest();
+    if (!s.classList.contains("on")) return;
+    e.preventDefault();
+    const items = [...s.querySelectorAll("[role=option]")];
+    const k = expanded ? items.findIndex(a => a.classList.contains("cur")) : -1;
+    const down = e.key === "ArrowDown";
+    const selected = k < 0 ? (down ? 0 : items.length - 1) : (k + (down ? 1 : -1) + items.length) % items.length;
+    selectSuggestion(items, selected);
+    items[selected].scrollIntoView({block: "nearest"});
   }
-  if (e.key === "Escape") closeSugg();
+  if (e.key === "Escape" && expanded) {
+    e.preventDefault(); e.stopPropagation(); closeSugg();
+  }
 });
 $("sugg").onclick = e => { const a = e.target.closest("a[data-k]"); if (a) { closeSugg(); $("sugg")._rows[a.dataset.k].act(); } };
 

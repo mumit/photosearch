@@ -71,6 +71,8 @@ nav#tabs a.on { color:var(--fg); background:var(--bg2); }
 .fchip button:hover { background:var(--line); color:var(--fg); }
 #q { flex:1; min-width:60px; border:0; background:none; font-size:16px; padding:8px 4px; }
 #q:focus { border:0; }
+#q:focus-visible, #ftoggle:focus-visible, #gobtn:focus-visible, #fpanel button:focus-visible,
+#lb :is(button, a, summary, input):focus-visible { outline:2px solid var(--acc); outline-offset:-2px; }
 #ftoggle.set { color:var(--acc); }
 #omni.bare #fchips, #omni.bare #ftoggle { display:none; }  /* galaxy and time machine take words only */
 #gobtn { width:36px; height:36px; padding:0; display:grid; place-items:center; }
@@ -79,6 +81,7 @@ nav#tabs a.on { color:var(--fg); background:var(--bg2); }
 #sugg, #fpanel { position:absolute; top:calc(100% + 8px); left:0; right:0; background:var(--card); border:1px solid var(--line); border-radius:16px;
                  box-shadow:0 18px 50px rgba(0,0,0,.35); padding:6px; display:none; z-index:40; }
 #sugg.on, #fpanel.on { display:block; }
+#sugg { max-height:min(55dvh, 25rem); overflow-y:auto; }
 #sugg a { display:flex; align-items:center; gap:12px; padding:9px 12px; border-radius:10px; text-decoration:none; cursor:pointer; }
 #sugg a img { width:34px; height:34px; border-radius:8px; object-fit:cover; flex:none; }
 #sugg a .g { width:34px; height:34px; border-radius:8px; display:grid; place-items:center; background:var(--bg2); flex:none; font-size:16px; }
@@ -93,6 +96,10 @@ nav#tabs a.on { color:var(--fg); background:var(--bg2); }
 #fpanel [hidden] { display:none; }
 #fpanel #smartbox label { flex-direction:row; align-items:center; }
 #fpanel #smartprovider { grid-column:1 / -1; margin:0; }
+@media (pointer: coarse) {
+  #ftoggle, #gobtn { width:44px; height:44px; }
+  #fpanel button { min-height:44px; }
+}
 
 @media (max-width: 760px) {  /* phones: the box on top, the modes in a dock at the bottom, in reach of a thumb */
   :root { --dock:calc(62px + env(safe-area-inset-bottom)); }
@@ -421,12 +428,17 @@ footer { padding:40px clamp(16px, 4vw, 48px) 48px; color:var(--mut); font-size:1
 #lbacts #lbmoreactions button { text-align:left; white-space:normal; }
 #lbwander { position:absolute; left:0; right:0; bottom:0; height:132px; padding:10px 16px 16px; background:linear-gradient(transparent, rgba(0,0,0,.6)); z-index:2; }
 #lbwander .lw { display:flex; align-items:center; gap:10px; font-size:12px; color:#bbb; margin-bottom:8px; }
-#lbtrail { display:flex; gap:4px; align-items:center; }
-#lbtrail img { width:22px; height:22px; border-radius:50%; object-fit:cover; cursor:pointer; border:1px solid rgba(255,255,255,.4); }
+#lbtrail { display:flex; gap:4px; align-items:center; min-width:0; overflow-x:auto; scrollbar-width:none; }
+#lbpos { white-space:nowrap; }
+#lbfilm button, #lbtrail button, #lbsims button { flex:none; padding:0; background:none; border:0; border-radius:6px; }
+#lbfilm button img { display:block; }
+#lbfilm button[aria-pressed=true]:not(:focus-visible) { outline:2px solid #fff; outline-offset:-2px; }
+#lbfilm button[aria-pressed=true] img { opacity:1; }
+#lbtrail img { display:block; width:24px; height:24px; margin:auto; border-radius:50%; object-fit:cover; border:1px solid rgba(255,255,255,.4); }
 #lbtrail img:hover { transform:scale(1.25); }
 #lbsims { display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; }
-#lbsims img { height:76px; width:auto; min-width:40px; border-radius:6px; cursor:pointer; opacity:.75; transition:opacity .2s, transform .2s; flex:none; }
-#lbsims img:hover { opacity:1; transform:translateY(-3px); }
+#lbsims img { display:block; height:76px; width:auto; min-width:44px; border-radius:6px; opacity:.75; transition:opacity .2s, transform .2s; }
+#lbsims button:is(:hover, :focus-visible) img { opacity:1; }
 #lbacts button.on { background:#fff; color:#000; }
 #lbacts #lbpick.on { background:#ff6b5e; border-color:#ff6b5e; color:#fff; }
 #lbwho { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:10px 0 0; width:100%; }
@@ -450,11 +462,20 @@ footer { padding:40px clamp(16px, 4vw, 48px) 48px; color:var(--mut); font-size:1
 @media (max-width: 760px) {
   #whypanel { top:auto; bottom:10px; left:10px; right:10px; width:auto; max-height:46%; }
   #lbstage { padding:var(--lbtop, 96px) 0 0; }  /* below the info, however many lines it takes */
-  .lbnav { display:none !important; }
+  .lbnav { top:max(calc(50% - 86px), var(--lbtop, 96px)); }
+  #lbprev { left:8px; } #lbnext { right:8px; }
   #lbinfo { right:60px; gap:8px; }
   #lbrefine { width:100%; }
   #lbacts { margin-left:0; width:100%; flex-wrap:wrap; }
   #lbacts button { flex:1 1 auto; padding:7px 10px; white-space:nowrap; }
+}
+@media (pointer: coarse) {
+  #lbclose { width:44px; height:44px; }
+  #lbacts button, #lbmore summary, #lbmode button { min-height:44px; }
+  #lbmore summary { align-content:center; }
+  #lbfilm button, #lbtrail button { min-width:44px; min-height:44px; }
+  #lbwander { height:156px; }
+  #lbstage { bottom:156px; }
 }
 
 /* ---------- around this photo ---------- */
@@ -811,4 +832,6 @@ nav#tabs { view-transition-name:dock; }
 @media (prefers-reduced-motion: reduce) {
   .hs, .fs { transition:none; }
   .hs.on img, .fs.on img { animation:none; }
+  #lb.on, #f.busy #gobtn { animation:none; }
+  #lbbg, #lbimg, #lbsims img { transition:none; }
 }

@@ -82,9 +82,12 @@ function route() {
   if (tab !== "search" && FIELDS.some(k => F[k])) { for (const k of FIELDS) F[k] = ""; AUTO = new Set(); renderChips(); }  // chips describe the results on show
   if (modelStage === "ready") views[tab](arg);
 }
-// modes cross-fade where the browser can (the header stays put); the photo views need no help
-addEventListener("hashchange", () => document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches
-  ? document.startViewTransition(route) : route());
+function startRouting() {
+  // Wait for all views to load before responding to a changed fragment.
+  addEventListener("hashchange", () => document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? document.startViewTransition(route) : route());
+  renderChips(); route();
+}
 const go = h => { if (location.hash !== "#" + h) location.hash = h; else route(); };
 const PLACEHOLDER = { home: "Search your photos… e.g. “kids in the snow”", galaxy: "Light up the galaxy… e.g. beach",
                       time: "Something that happens every year… e.g. birthday cake" };
@@ -92,7 +95,7 @@ const composingKey = e => e.isComposing || e.keyCode === 229;
 const editingKey = e => composingKey(e) || e.target?.isContentEditable || e.target?.matches?.("input, textarea, select");
 addEventListener("keydown", e => {  // "?": the shortcuts
   if (document.querySelector("dialog[open]") || editingKey(e)) return;
-  if (e.key === "?") $("keys").hidden = !$("keys").hidden;
+  if (e.key === "?" && !$("lb").classList.contains("on")) $("keys").hidden = !$("keys").hidden;
   else if (e.key === "Escape") $("keys").hidden = true;
 });
 $("keys").onclick = () => { $("keys").hidden = true; };
@@ -169,11 +172,20 @@ document.addEventListener("mouseover", async e => {
 const skeleton = (n, w = 1.3) => Array.from({ length: n }, () => `<div class="tile skel" style="aspect-ratio:${w}"></div>`).join("");
 
 /* ---------- lightbox ---------- */
-const LB = { list: [], at: 0, trail: [], simsFor: null, timer: 0 };
+const LB = { list: [], at: 0, trail: [], simsFor: null, timer: 0, inert: [] };
+function lbControlVisible(el) {
+  return el?.getClientRects().length && getComputedStyle(el).visibility !== "hidden";
+}
+function lbKeepFocus(previous) {
+  if (!previous || lbControlVisible(previous) || document.querySelector("dialog[open]")) return;
+  const alternate = previous === $("lbnext") ? $("lbprev") : previous === $("lbprev") ? $("lbnext") : null;
+  (lbControlVisible(alternate) ? alternate : $("lbclose")).focus({preventScroll: true});
+}
 function lightbox(list, i, keepTrail = false, trigger = document.activeElement, container = null) {
   const x = list[i];
   if (!x) return;
-  const opening = !$("lb").classList.contains("on");
+  const viewer = $("lb"), opening = !viewer.classList.contains("on");
+  const previous = viewer.contains(document.activeElement) ? document.activeElement : null;
   if (opening) LB.restore = { trigger, container, uuid: x.uuid };
   if (LB.aroundReturn?.results !== list) LB.aroundReturn = null;
   if (!keepTrail) LB.trail = [];
@@ -187,30 +199,43 @@ function lightbox(list, i, keepTrail = false, trigger = document.activeElement, 
   else { $("lbimg").src = `/photo/${x.uuid}.jpg`; sharpen($("lbimg"), x.uuid); }
   $("lbbg").style.backgroundImage = `url(/thumb/${x.uuid}.jpg)`;
   $("lbdate").textContent = x.undated ? "Date unknown" : photoDate(x);
-  $("lbplace").innerHTML = x.place ? `<a data-place="${esc(short(x.place))}" title="more from here">${esc(x.place)}</a>` : "";
-  $("lbppl").innerHTML = (x.persons || []).map(p => `<a data-person="${esc(p)}" title="${esc(p)}'s page">${esc(p)}</a>`).join("");
+  $("lbplace").innerHTML = x.place ? `<a href="#${esc(searchHash("", {place: short(x.place)}, new Set()))}">${esc(x.place)}</a>` : "";
+  $("lbppl").innerHTML = (x.persons || []).map(p => `<a href="#person/${esc(encodeURIComponent(p))}">${esc(p)}</a>`).join("");
   $("lbaround").textContent = x.kind === "video" ? "Around this video" : "Around this photo";
   $("lbreturn").hidden = !LB.aroundReturn;
   $("lbday").hidden = !!(x.undated || x.approx);
   filmstrip(x);
   $("lbprev").style.visibility = i > 0 ? "" : "hidden"; $("lbnext").style.visibility = i < list.length - 1 ? "" : "hidden";
   $("lbpos").textContent = list.length > 1 ? `${i + 1} of ${list.length}` : "";
-  $("lbtrail").innerHTML = LB.trail.map((t, k) => `<img src="/thumb/${t.uuid}.jpg" data-k="${k}" title="back to here">`).join("");
+  $("lbtrail").innerHTML = LB.trail.map((t, k) =>
+    `<button type="button" data-k="${k}" aria-label="${esc(`Go back to ${tileLabel(t).replace(/^Open /, "")}`)}"><img src="/thumb/${t.uuid}.jpg" alt=""></button>`).join("");
   const wq = x.kind === "photo" ? whyQuery() : "";
   lovedShow(x);
   $("lbportrait").hidden = !SERVER.local || SERVER.demo || x.kind !== "photo" || !x.persons?.length;
   $("lbportrait").textContent = "👤 Portrait";
   $("lbwhy").hidden = !wq;
   if (WHY.on && wq) explainPhoto(x, wq); else whyClear();
-  $("lb").classList.add("on"); lbTop();
-  if (opening) $("lbclose").focus({preventScroll: true});
+  viewer.classList.add("on"); lbTop();
+  if (opening) {
+    $("keys").hidden = true;
+    // Leave nested native dialogs available to viewer actions.
+    for (const child of document.body.children) {
+      if (child === viewer || child.matches("dialog, script") || child.inert) continue;
+      child.inert = true; LB.inert.push(child);
+    }
+    $("lbclose").focus({preventScroll: true});
+  } else lbKeepFocus(previous);
   clearTimeout(LB.timer); LB.timer = setTimeout(() => loadSims(x), 220);  // not on every arrow press while flicking through
 }
 LB.mode = store.get("wander", "like");
 async function loadSims(x) {
   const key = x.uuid + LB.mode;
-  document.querySelectorAll("#lbmode button").forEach(b => b.classList.toggle("on", b.dataset.w === LB.mode));
+  document.querySelectorAll("#lbmode button").forEach(b => {
+    b.classList.toggle("on", b.dataset.w === LB.mode);
+    b.setAttribute("aria-pressed", b.dataset.w === LB.mode);
+  });
   if (LB.simsFor === key) return;
+  if ($("lbsims").contains(document.activeElement)) $("lbmode").querySelector(".on").focus({preventScroll: true});
   LB.simsFor = key; $("lbsims").innerHTML = "";
   if (LB.mode === "day" && x.undated) { $("lbsims").innerHTML = `<span class="status">no date on this one</span>`; return; }
   try {
@@ -220,7 +245,8 @@ async function loadSims(x) {
     r = r.filter(s => s.uuid !== x.uuid);
     if (!r.length) { $("lbsims").innerHTML = `<span class="status">nothing else from that day</span>`; return; }
     LB.sims = r;
-    $("lbsims").innerHTML = r.map((s, k) => `<img src="/thumb/${s.uuid}.jpg" data-k="${k}" style="width:${(76 * clampAr(s.ar)).toFixed(0)}px" alt="">`).join("");
+    $("lbsims").innerHTML = r.map((s, k) =>
+      `<button type="button" data-k="${k}" aria-label="${esc(tileLabel(s))}"><img src="/thumb/${s.uuid}.jpg" style="width:${(76 * clampAr(s.ar)).toFixed(0)}px" alt=""></button>`).join("");
   } catch {}
 }
 // A video's frames under it in the lightbox (phones can't hover): the moment that matched is marked, and tapping a frame shows it.
@@ -230,24 +256,26 @@ async function filmstrip(x) {
   const fs = await videoFrames(x.uuid);
   if (LB.list[LB.at] !== x || !fs.length) return;
   el.innerHTML = (x.at != null ? `<span>${vidLabel(x)}</span>` : "") +
-    fs.map(t => `<img src="/frame/${x.uuid}/${t}.jpg" data-t="${t}" title="${mmss(t)}" class="${t === x.frame ? "on" : ""}" alt="">`).join("");
+    fs.map(t => `<button type="button" data-t="${t}" aria-label="Show frame at ${mmss(t)}" aria-pressed="${t === x.frame}"><img src="/frame/${x.uuid}/${t}.jpg" alt=""></button>`).join("");
   el.hidden = false; lbTop();
 }
 // On a phone the info sits above the photo, and names, a filmstrip and the buttons can take several lines.
 const lbTop = () => $("lb").style.setProperty("--lbtop", `${$("lbinfo").offsetHeight + 28}px`);
 $("lbfilm").onclick = e => {
-  const im = e.target.closest("img[data-t]"); if (!im) return;
-  $("lbfilm").querySelectorAll("img").forEach(i => i.classList.toggle("on", i === im));
-  $("lbimg").src = im.src;
+  const button = e.target.closest("button[data-t]"); if (!button) return;
+  $("lbfilm").querySelectorAll("button").forEach(item => item.setAttribute("aria-pressed", item === button));
+  $("lbimg").src = button.querySelector("img").src;
 };
 function lbOff({restoreFocus = true} = {}) {
   const opened = $("lb").classList.contains("on"), restore = LB.restore;
   $("arounddialog").close(); $("memorydialog").close(); LB.aroundReturn = null;
   $("lb").classList.remove("on"); LB.simsFor = null; WHY.on = false; whyClear(); $("lbwho").hidden = true;
+  for (const child of LB.inert.splice(0)) child.inert = false;
   if (opened && restoreFocus && restore) {
     const replacement = restore.container?.querySelector(`[data-photo="${CSS.escape(restore.uuid)}"] .tileopen`);
-    const trigger = restore.trigger?.isConnected ? restore.trigger : replacement;
-    (trigger || $("q")).focus({preventScroll: true});
+    const trigger = restore.trigger !== document.body && lbControlVisible(restore.trigger) ? restore.trigger : replacement;
+    if (lbControlVisible(trigger)) trigger.focus({preventScroll: true});
+    if (document.activeElement !== trigger) $("q").focus({preventScroll: true});
   }
   LB.restore = null;
 }
@@ -276,14 +304,15 @@ async function lovedToggle() {
 async function askWho(then) {
   const photo = LB.list[LB.at];
   const f = $("lbwho"); f.hidden = false; lbTop();
+  LB.whoReturn = $("lbpick");
   let ppl = []; try { ppl = (await api("/api/picks")).results.people.map(p => p.who); } catch {}
   if (f.hidden || photo !== LB.list[LB.at]) return;
   f.innerHTML = `<span>Who's picking?</span>${ppl.map(w => `<button type="button" data-w="${esc(w)}">${esc(w)}</button>`).join("")}
-    <input id="lbwhoi" placeholder="${ppl.length ? "or a new name" : "your name"}" maxlength="24" autocomplete="off"><button>OK</button>`;
+    <input id="lbwhoi" aria-label="Your name" placeholder="${ppl.length ? "or a new name" : "your name"}" maxlength="24" autocomplete="off"><button>OK</button>`;
   const done = w => { w = w.trim(); if (!w) return; store.set("who", w); f.hidden = true; lbTop(); $("lbpick").focus(); then?.(); };
   f.onclick = e => { const w = e.target.dataset?.w; if (w) done(w); };
   f.onsubmit = e => { e.preventDefault(); done($("lbwhoi").value); };
-  $("lbwhoi").focus();
+  lbTop(); $("lbwhoi").focus();
 }
 $("lbpick").onclick = lovedToggle;
 
@@ -297,10 +326,11 @@ $("lbportrait").onclick = () => {
   const x = LB.list[LB.at], ppl = x.persons || [];
   if (ppl.length === 1) return portraitSet(x, ppl[0]);
   const f = $("lbwho"); f.hidden = false; lbTop();
+  LB.whoReturn = $("lbmore").querySelector("summary");
   f.innerHTML = `<span>Whose portrait?</span>${ppl.map(p => `<button type="button" data-w="${esc(p)}">${esc(firstName(p))}</button>`).join("")}`;
   f.onclick = e => { const w = e.target.dataset?.w; if (w) { f.hidden = true; lbTop(); $("lbmore").querySelector("summary").focus(); portraitSet(x, w); } };
   f.onsubmit = e => e.preventDefault();
-  f.querySelector("button")?.focus();
+  lbTop(); f.querySelector("button")?.focus();
 };
 
 /* ---------- why: which words of the search the photo fits, what the model sees in it, and where it matched ---------- */
@@ -348,17 +378,22 @@ $("lbprev").onclick = () => LB.at > 0 && lightbox(LB.list, LB.at - 1, true);
 $("lbnext").onclick = () => LB.at < LB.list.length - 1 && lightbox(LB.list, LB.at + 1, true);
 $("lbstage").onclick = e => { if (e.target.id === "lbstage") lbOff(); };
 $("lbsims").onclick = e => {  // wander: hop to a look-alike, leaving a trail back
-  const k = e.target.dataset.k; if (k == null) return;
+  const k = e.target.closest("button[data-k]")?.dataset.k; if (k == null) return;
   LB.trail.push(LB.list[LB.at]); if (LB.trail.length > 12) LB.trail.shift();
   lightbox(LB.sims, +k, true);
 };
 $("lbtrail").onclick = e => {
-  const k = e.target.dataset.k; if (k == null) return;
+  const k = e.target.closest("button[data-k]")?.dataset.k; if (k == null) return;
   const back = LB.trail[k]; LB.trail = LB.trail.slice(0, +k);
   lightbox([back], 0, true);
 };
-$("lbppl").onclick = e => { const p = e.target.dataset.person; if (p) go("person/" + encodeURIComponent(p)); };
-$("lbplace").onclick = e => { const p = e.target.dataset.place; if (p) searchFor("", only({ place: p })); };
+function lbFollowLink(e) {
+  const link = e.target.closest("a[href]");
+  if (link?.hash === location.hash && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+    e.preventDefault(); route();
+  }
+}
+$("lbppl").onclick = $("lbplace").onclick = lbFollowLink;
 $("lbshow").onclick = () => openFrame({ list: LB.list, start: LB.at, title: tab === "search" ? $("rtitle").textContent : "" });
 $("lbday").onclick = () => go("home/" + LB.list[LB.at].date.slice(5));
 $("lbmath").onclick = () => { setMathBase(LB.list[LB.at]); go("math"); };
@@ -375,12 +410,15 @@ addEventListener("keydown", e => {
   const viewer = $("lb");
   if (!viewer.classList.contains("on") || document.querySelector("dialog[open]") || composingKey(e)) return;
   if (e.key === "Tab") {
-    const controls = [...viewer.querySelectorAll("button:not(:disabled), summary, input, a[href]")].filter(
-      el => el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
+    const controls = [...viewer.querySelectorAll("button:not(:disabled), summary, input, a[href]")].filter(lbControlVisible);
     const at = controls.indexOf(document.activeElement);
     if (at < 0 || (e.shiftKey ? at === 0 : at === controls.length - 1)) {
       e.preventDefault(); controls.at(e.shiftKey ? -1 : 0)?.focus();
     }
+    return;
+  }
+  if (e.key === "Escape" && !$("lbwho").hidden && $("lbwho").contains(e.target)) {
+    e.preventDefault(); $("lbwho").hidden = true; lbTop(); LB.whoReturn?.focus({preventScroll: true});
     return;
   }
   if (editingKey(e)) return;
@@ -512,6 +550,7 @@ async function refreshViewer(generation) {
     return;
   }
   LB.list = list.filter(x => visible.has(x.uuid));
+  const previous = $("lb").contains(document.activeElement) ? document.activeElement : null;
   LB.at = LB.list.indexOf(current);
   showViewerExamples();
   LB.trail = []; LB.aroundReturn = null;
@@ -524,6 +563,7 @@ async function refreshViewer(generation) {
   $("lbbg").style.backgroundImage = `url(${assetUrl(`/thumb/${current.uuid}.jpg`)})`;
   if ($("arounddialog").open) refreshExistingMedia($("arounddialog"), generation).catch(() => {});
   LB.simsFor = null; loadSims(current); filmstrip(current);
+  lbKeepFocus(previous);
 }
 function refreshLibrary() {
   const generation = IX.generation;

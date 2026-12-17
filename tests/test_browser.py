@@ -7,7 +7,8 @@ libraries the page loads), so it only runs when asked:
 import asyncio, base64, json, os, shutil, subprocess, tempfile, time, urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import urlencode
+from threading import Event
+from urllib.parse import urlencode, urljoin
 
 import numpy as np
 import pytest
@@ -150,7 +151,8 @@ OVERFLOW = """document.documentElement.scrollWidth > innerWidth + 1 ? [...docume
 }).slice(0, 4).map(e => e.tagName + '#' + e.id + '.' + e.className) : null"""
 
 
-def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=False):
+def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=False, before_load=None,
+         landing_path=None):
     """Problems found, as text: [] when every step was clean."""
     import websockets
     profile = tempfile.mkdtemp(prefix="photosearch-chrome-")
@@ -176,17 +178,31 @@ def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=Fals
         async def run():
             async with websockets.connect(ws_url, max_size=80_000_000) as ws:
                 n, step = 0, "load"
+                loaded = set()
+                committed = {}
+
+                async def receive():
+                    message = json.loads(await ws.recv())
+                    event = message.get("method")
+                    if event == "Runtime.exceptionThrown":
+                        d = message["params"]["exceptionDetails"]
+                        problems.append(f"{step}: JS error {d.get('exception', {}).get('description', d.get('text'))}")
+                    if event == "Runtime.consoleAPICalled" and message["params"]["type"] == "error":
+                        problems.append(f"{step}: console.error {[a.get('value', a.get('description')) for a in message['params']['args']]}")
+                    if event == "Page.lifecycleEvent":
+                        params = message["params"]
+                        if params["name"] == "load":
+                            loaded.add((params["frameId"], params["loaderId"]))
+                    if event == "Page.frameNavigated":
+                        frame = message["params"]["frame"]
+                        committed[frame["id"], frame["loaderId"]] = frame["url"]
+                    return message
 
                 async def cmd(method, **params):
                     nonlocal n; n += 1; i = n
                     await ws.send(json.dumps(dict(id=i, method=method, params=params)))
                     while True:
-                        m = json.loads(await ws.recv())
-                        if m.get("method") == "Runtime.exceptionThrown":
-                            d = m["params"]["exceptionDetails"]
-                            problems.append(f"{step}: JS error {d.get('exception', {}).get('description', d.get('text'))}")
-                        if m.get("method") == "Runtime.consoleAPICalled" and m["params"]["type"] == "error":
-                            problems.append(f"{step}: console.error {[a.get('value', a.get('description')) for a in m['params']['args']]}")
+                        m = await receive()
                         if m.get("id") == i:
                             return m.get("result", m)
 
@@ -202,7 +218,29 @@ def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=Fals
                     await cmd("Emulation.setTouchEmulationEnabled", enabled=True)
                 if reduced_motion:
                     await cmd("Emulation.setEmulatedMedia", features=[dict(name="prefers-reduced-motion", value="reduce")])
-                await cmd("Page.navigate", url=url)
+                await cmd("Page.enable")
+                await cmd("Page.setLifecycleEventsEnabled", enabled=True)
+                if before_load:
+                    await cmd("Page.addScriptToEvaluateOnNewDocument", source=before_load)
+                try:
+                    async with asyncio.timeout(30):
+                        navigation = await cmd("Page.navigate", url=url)
+                        if not navigation.get("loaderId") or navigation.get("errorText"):
+                            problems.append(f"load: navigation failed ({navigation.get('errorText', 'no document loader')})")
+                            return
+                        frame_id = navigation["frameId"]
+                        if landing_path is None:
+                            # Match this navigation so the initial about:blank load can't start the tour.
+                            while (frame_id, navigation["loaderId"]) not in loaded:
+                                await receive()
+                        else:
+                            # A scripted redirect can replace the original loader before it reaches load.
+                            destination = urljoin(url, landing_path)
+                            while not any(key[0] == frame_id and committed.get(key) == destination for key in loaded):
+                                await receive()
+                except TimeoutError:
+                    problems.append("load: Chrome did not finish loading the page within 30 seconds")
+                    return
                 for step, js, wait in steps:
                     if js.startswith("KEY:"):
                         key = js[4:]
@@ -225,6 +263,44 @@ def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=Fals
         chrome.kill(); chrome.wait()
         shutil.rmtree(profile, ignore_errors=True)
     return problems
+
+
+def test_hash_change_while_page_scripts_are_loading(monkeypatch):
+    early_route = Event()
+    srv = Server()
+    try:
+        handler = srv.httpd.RequestHandlerClass
+        serve = handler.do_GET
+
+        def hold_frame_script(request):
+            if request.path == "/js/frame.js":
+                early_route.wait(10)
+            elif request.path == "/api/startup?early-route=1":
+                early_route.set()
+            serve(request)
+
+        monkeypatch.setattr(handler, "do_GET", hold_frame_script)
+        before_load = """
+          const earlyRoute = setInterval(() => {
+            if (typeof submit !== "function") return;
+            clearInterval(earlyRoute);
+            window.changedBeforeFrame = typeof frameOff === "undefined";
+            addEventListener("hashchange", () => fetch("/api/startup?early-route=1"), {once: true});
+            location.hash = "search/beach";
+          }, 10);
+        """
+        steps = [
+            ("show search results", "", 0.5),
+            ("honor the early route",
+             "if (!window.changedBeforeFrame || R.q !== 'beach' || !R.results.length) "
+             "throw new Error('did not show results for the route set before frame.js loaded')", 0),
+        ]
+        problems = tour(f"http://localhost:{srv.port}/", 1440, 900, False, steps=steps,
+                        reduced_motion=True, before_load=before_load)
+        assert early_route.is_set()
+        assert not problems, "\n".join(problems)
+    finally:
+        srv.close()
 
 
 def test_album_search_and_guest_preview_on_phone(lib, con):
@@ -311,7 +387,7 @@ def test_family_phone_tour(lib):
                                     f"!document.querySelector('#tiles img').src.includes('{lib['beach0']}')) "
                                     "throw new Error('wrong results')", 0),
         ]
-        problems = tour(f"http://localhost:{s.port}/login?{login}", 390, 844, True, steps=steps)
+        problems = tour(f"http://localhost:{s.port}/login?{login}", 390, 844, True, steps=steps, landing_path="/")
         assert not problems, "\n".join(problems)
     finally:
         s.close()
