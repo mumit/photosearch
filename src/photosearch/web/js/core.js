@@ -183,14 +183,7 @@ function lightbox(list, i, keepTrail = false, trigger = document.activeElement, 
   if (!x) return;
   const viewer = $("lb"), opening = !viewer.classList.contains("on");
   const previous = viewer.contains(document.activeElement) ? document.activeElement : null;
-  if (opening) {
-    LB.restore = { trigger, container, uuid: x.uuid };
-    $("keys").hidden = true;
-    for (const child of document.body.children) {
-      if (child === viewer || child.matches("dialog, script") || child.inert) continue;
-      child.inert = true; LB.inert.push(child);
-    }
-  }
+  if (opening) LB.restore = { trigger, container, uuid: x.uuid };
   if (LB.aroundReturn?.results !== list) LB.aroundReturn = null;
   if (!keepTrail) LB.trail = [];
   if (tab === "search" && R.q && !R.like && (list === R.results || list === $("grid")._list)) LB.why = R.q;
@@ -220,8 +213,15 @@ function lightbox(list, i, keepTrail = false, trigger = document.activeElement, 
   $("lbwhy").hidden = !wq;
   if (WHY.on && wq) explainPhoto(x, wq); else whyClear();
   viewer.classList.add("on"); lbTop();
-  if (opening) $("lbclose").focus({preventScroll: true});
-  else lbKeepFocus(previous);
+  if (opening) {
+    $("keys").hidden = true;
+    // Leave nested native dialogs available to viewer actions.
+    for (const child of document.body.children) {
+      if (child === viewer || child.matches("dialog, script") || child.inert) continue;
+      child.inert = true; LB.inert.push(child);
+    }
+    $("lbclose").focus({preventScroll: true});
+  } else lbKeepFocus(previous);
   clearTimeout(LB.timer); LB.timer = setTimeout(() => loadSims(x), 220);  // not on every arrow press while flicking through
 }
 LB.mode = store.get("wander", "like");
