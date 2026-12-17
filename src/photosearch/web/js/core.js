@@ -82,9 +82,12 @@ function route() {
   if (tab !== "search" && FIELDS.some(k => F[k])) { for (const k of FIELDS) F[k] = ""; AUTO = new Set(); renderChips(); }  // chips describe the results on show
   if (modelStage === "ready") views[tab](arg);
 }
-// modes cross-fade where the browser can (the header stays put); the photo views need no help
-addEventListener("hashchange", () => document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches
-  ? document.startViewTransition(route) : route());
+function startRouting() {
+  // Wait for all views to load before responding to a changed fragment.
+  addEventListener("hashchange", () => document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? document.startViewTransition(route) : route());
+  renderChips(); route();
+}
 const go = h => { if (location.hash !== "#" + h) location.hash = h; else route(); };
 const PLACEHOLDER = { home: "Search your photos… e.g. “kids in the snow”", galaxy: "Light up the galaxy… e.g. beach",
                       time: "Something that happens every year… e.g. birthday cake" };
