@@ -85,6 +85,14 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 
 Update this section when something finishes or starts.
 
+- **0.4.0 release candidate:** [release notes](CHANGELOG.md). The upgrade test uses synthetic files from the
+  0.3.0 tag. Keep real libraries out of upgrade and clean-install rehearsals. Publishing still requires approval.
+- **Refine search:** examples belong to the current search only. Keep them out of URLs, albums and remote checks.
+- **Rediscover:** Surprise me respects memory preferences. Test empty selections and repeat behavior on synthetic photos.
+- **Keyboard and phone access:** test suggestion selection, filter dismissal and viewer focus on desktop and
+  phone in headless Chrome. VoiceOver and real-device checks remain open.
+- **Search latency:** the [end-to-end benchmark](FINDINGS.md#end-to-end-search-latency) uses generated thumbnails
+  and an optional offline query encoder. An empty clip index skips sound baselines.
 - **SQLite date and quick indexes:** built. Existing indexes migrate at open. Date-filtered ranking keeps row
   order for equal scores. See the [synthetic benchmark](FINDINGS.md#sqlite-indexes-for-dates-and-quick-vectors).
 - **Search cache revisions:** built. SQLite updates cache revisions with photo, corrected-date and video moment

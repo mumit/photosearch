@@ -1,6 +1,6 @@
 [project]
 name = "photosearch"
-version = "0.3.0"
+version = "0.4.0"
 description = "Search an Apple Photos library by what's in the pictures, and play with it"
 dynamic = ["readme"]
 license = "MIT"
@@ -23,7 +23,7 @@ dependencies = [
     "numpy>=2.5.4",
     "osxphotos>=0.77.2",
     "packaging>=24",
-    "pillow>=12.3.0",
+    "pillow>=13.0.0",
     "pillow-heif>=1.8.1",
     "sentence-transformers>=6.1.0",
     "torch>=2.14.1",
@@ -46,9 +46,12 @@ photosearch-mcp = "photosearch.mcp_server:main"
 requires = ["hatchling", "hatch-fancy-pypi-readme"]
 build-backend = "hatchling.build"
 
-# The source archive: the package, its tests and the docs, not demo/ (its takes are many GB) or data folders
+# The source archive includes tests, written documentation and benchmark scripts.
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/README.md", "/LICENSE", "/FINDINGS.md", "/ROADMAP.md"]
+include = [
+    "/src", "/tests", "/README.md", "/LICENSE", "/FINDINGS.md", "/ROADMAP.md", "/CHANGELOG.md",
+    "/docs/*.md", "/experiments/performance/*.py",
+]
 
 # PyPI shows README.md, where links relative to the repo would break: point them at GitHub
 [tool.hatch.metadata.hooks.fancy-pypi-readme]
