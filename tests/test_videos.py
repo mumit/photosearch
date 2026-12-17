@@ -22,6 +22,22 @@ def test_sound_comes_in_pieces_and_silence_is_skipped():
     assert videos.windows(s(0.5)) == [] and videos.windows(np.zeros(5 * videos.RATE, np.float32)) == []
 
 
+def test_search_without_indexed_moments_only_embeds_the_query(con, lib, monkeypatch):
+    calls = []
+
+    def record(query):
+        calls.append(query)
+        return library.axis("beach")
+
+    monkeypatch.setattr(embed, "embed_query", record)
+    assert search.search(con, "beach")
+    assert calls == ["beach"]
+
+    clip(con, lib["video"], "sound", 10, library.axis("cake"))
+    search.search(con, "beach")
+    assert calls == ["beach", "beach", *videos.SOUND_BASE]
+
+
 def test_a_video_is_found_by_what_is_heard(con, lib):
     clip(con, lib["video"], "frame", 0, library.axis("dog"))
     clip(con, lib["video"], "frame", 12, library.axis("dog"))
