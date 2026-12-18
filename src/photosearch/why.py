@@ -21,8 +21,8 @@ from collections import Counter
 import numpy as np
 
 from . import embed
-from .images import open_image
-from .store import media_root, vectors
+from .images import indexed_image, save_jpeg
+from .store import vectors
 
 BASE = ["a photo", "a picture of something", "people", "a room", "outdoors", "an object", "a scene", "a background"]
 IMAGE_TOKEN = 258880
@@ -92,13 +92,12 @@ def sees(con, v, n=8):
 
 
 def source(con, uuid):
-    row = con.execute("select src, kind from photos where uuid=?", (uuid,)).fetchone()
+    row = con.execute("select kind from photos where uuid=?", (uuid,)).fetchone()
     if not row:
         raise LookupError(uuid)
-    if row[1] != "photo":
+    if row[0] != "photo":
         raise LookupError("only photos can be explained")
-    big = media_root(con) / "large" / f"{uuid}.jpg"
-    return open_image(big if big.exists() else row[0])
+    return indexed_image(con, uuid, 1024, verified_only=True)
 
 
 def explain(con, query, uuid):
@@ -143,5 +142,5 @@ def cmd_why(a):
     print("sees: " + ", ".join(r["sees"]))
     print(f"focus {r['focus']:.2f}: " + ("the whole scene matches, not one part" if r["whole"] else "lit where it matches"))
     out = a.out or f"why-{uuid[:8]}.jpg"
-    overlay(source(con, uuid), r["heat"]).save(out, quality=88)
+    save_jpeg(overlay(source(con, uuid), r["heat"]), out, quality=88)
     print(f"wrote {out}")

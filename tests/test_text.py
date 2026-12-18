@@ -81,7 +81,8 @@ def test_a_stuck_reader_costs_one_photo(monkeypatch, readings, tmp_path):
     import sys
     fake = tmp_path / "reader.py"  # a stand-in for `photosearch read-text`
     fake.write_text("import json, sys, time\n"
-                    "for f in sys.argv[1:]:\n"
+                    "assert sys.argv[1] == '--'\n"
+                    "for f in sys.argv[2:]:\n"
                     "    if 'stuck' in f: time.sleep(60)\n"
                     "    print(json.dumps(None if 'bad' in f else [f.upper()]), flush=True)\n")
     monkeypatch.setattr(text, "READER", [sys.executable, str(fake)])

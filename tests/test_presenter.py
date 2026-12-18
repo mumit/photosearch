@@ -54,7 +54,7 @@ def test_the_page_hides_this_macs_details(con, monkeypatch):
         status, _, body = s.get("/")
         page = json.loads(body.decode().split("const SERVER = ", 1)[1].split(";</script>", 1)[0])
         assert page["demo"] is True and not page["lan"]
-        assert s.get("/api/open?uuid=x")[0] == 403  # it would open Photos on this screen
+        assert s.post("/api/open", dict(uuid="x"))[0] == 403  # it would open Photos on this screen
         assert s.get("/api/search?q=beach")[0] == 200
     finally:
         s.close()

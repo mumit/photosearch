@@ -78,7 +78,7 @@ async function frameNext(step = 1) {
   const el = document.createElement("div");
   const k = FR.at % 4;
   el.className = "fs"; el.style.cssText = `--kx:${[2, -2, 1.5, -1.5][k]}%;--ky:${[1.5, -1, -1.5, 1][k]}%`;
-  el.innerHTML = `<div class="hb" style="background-image:url(${assetUrl(`/thumb/${x.uuid}.jpg`)})"></div><img alt="" class="${(x.ar || 1) < 1.15 && innerWidth > innerHeight ? "contain" : ""}">`;
+  el.innerHTML = `<div class="hb" style="background-image:url(${assetUrl(mediaSrc("thumb", x.uuid))})"></div><img alt="" class="${(x.ar || 1) < 1.15 && innerWidth > innerHeight ? "contain" : ""}">`;
   const img = el.querySelector("img");
   img.onload = () => {
     if (!current()) return;
@@ -93,8 +93,8 @@ async function frameNext(step = 1) {
     $("fpos").textContent = FR.ambient ? "" : `${FR.at + 1} / ${n}`;
     sharpen(img, x.uuid);
   };
-  img.src = assetUrl(`/photo/${x.uuid}.jpg`);
-  const nx = FR.list[FR.at + 1]; if (nx) new Image().src = assetUrl(`/photo/${nx.uuid}.jpg`);
+  img.src = assetUrl(mediaSrc("photo", x.uuid));
+  const nx = FR.list[FR.at + 1]; if (nx) new Image().src = assetUrl(mediaSrc("photo", nx.uuid));
   if (!FR.paused) FR.timer = setTimeout(() => frameNext(), FRAME_MS);
 }
 async function refreshFrame(generation) {

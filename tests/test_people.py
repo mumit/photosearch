@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 from PIL import Image
 
-from photosearch import index, people
+from photosearch import images, index, people
 
 
 def cover(con, name):
@@ -37,8 +37,24 @@ def test_the_crop_is_around_their_face(lib, con):
     con.execute("update photos set faces=? where uuid=?", (json.dumps({"Sam": [0.9, 0.1, 0.05]}), u)); con.commit()
     im = Image.open(io.BytesIO(people.face(con, u, "Sam")))
     assert im.size == (people.FACE_PX, people.FACE_PX)
-    assert len(list(people.FACES.glob(f"{u}-*.jpg"))) == 1  # made once, then kept
+    crop, = people.FACES.glob(f"{u}-*.jpg")
+    assert crop.stat().st_mode & 0o777 == 0o600
     assert people.face(con, u, "Alex") is None
+
+
+def test_face_crop_uses_indexed_thumbnail_when_source_changes(lib, con, tmp_path):
+    u = lib["lisbon2"]
+    source = tmp_path / "photo.jpg"
+    Image.new("RGB", (200, 200), "blue").save(source)
+    with con:
+        con.execute("update photos set src=?, faces=?, revision=? where uuid=?", (
+            str(source), json.dumps({"Sam": [.5, .5, .2]}), json.dumps({"preview": images.file_revision(source)}), u,
+        ))
+    replacement = tmp_path / "replace.jpg"
+    Image.new("RGB", (200, 200), "red").save(replacement)
+    replacement.replace(source)
+    with Image.open(io.BytesIO(people.face(con, u, "Sam"))) as face:
+        assert face.getpixel((160, 160)) != (254, 0, 0)
 
 
 def test_face_positions_count_from_the_top():

@@ -7,6 +7,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Photos">
 <link rel="stylesheet" href="/app.css">
 
+<div id="guest-status" role="status" hidden><span>Checking access to shared photos…</span> <a href="/">Open Photosearch</a></div>
+<div id="app-content">
 <header>
   <a class="brand" href="#home"><i></i><span>photosearch</span></a>
   <div id="omni">
@@ -119,7 +121,10 @@
 
   <section id="world" class="full">
     <div id="wmap"></div>
-    <div id="wbar"><span class="pill" id="wstatus"></span></div>
+    <div id="wbar"><span class="pill" id="wstatus"></span>
+      <button type="button" class="pill" id="wtiles" aria-pressed="false" aria-describedby="wtileshint" hidden>Online map tiles</button>
+      <span class="pill" id="wtileshint" hidden>OpenStreetMap receives this server’s address and the areas you view.</span>
+    </div>
     <div id="wregions"></div>
     <aside id="wsheet"><div id="wsh"></div><div id="wgrid"></div></aside>
   </section>
@@ -180,24 +185,25 @@
   <section id="albums"><div class="pad">
     <div class="kick">Albums</div>
     <h1>Albums that fill themselves</h1>
-    <p class="lede">Save any search as an album, and new photos that match join it on their own. Take a wrong one out and it learns
+    <p class="lede" data-owner>Save any search as an album, and new photos that match join it on their own. Take a wrong one out and it learns
       what you meant. <span data-folder="Copy one to a folder of links, in ~/Pictures/Photosearch albums, whenever you like; only by adding, and your photo folder isn't touched.">Copy one into the Photos app whenever you like; only Photosearch's own albums are touched, and only by adding.</span></p>
     <div class="pgrid" id="albumgrid" style="margin-top:22px"></div>
-    <h2 class="sec">Tidy up</h2>
+    <div data-owner><h2 class="sec">Tidy up</h2>
     <a class="tidy" href="#cleanup"><div class="tart" id="tidyart"></div><div><b>Near-duplicates</b><span id="tidyn">bursts and copies of the same moment</span>
       <small data-folder="Keep the sharpest of each; the rest go to a folder of links to look through in Finder. Nothing is deleted here.">Keep the sharpest of each; the rest go to an album in Photos for you to look through. Nothing is deleted here.</small></div></a>
     <a class="tidy" href="#clutter"><div class="tart" id="clutart"></div><div><b>Clutter and private photos</b><span id="clutn">screenshots, IDs, receipts, accidental shots</span>
-      <small data-folder="Each kind can go to its own folder of links, to look through in Finder. Nothing is deleted here.">Each kind can go to its own album in Photos, to look through, delete or lock away there. Nothing is deleted here.</small></div></a>
+      <small data-folder="Each kind can go to its own folder of links, to look through in Finder. Nothing is deleted here.">Each kind can go to its own album in Photos, to look through, delete or lock away there. Nothing is deleted here.</small></div></a></div>
   </div></section>
 
   <section id="album"><div class="pad" id="alb">
     <div class="edtop"><a href="#albums">← Albums</a><span class="status" id="albstatus"></span><span class="sp"></span>
       <button class="ghost" id="albshare" hidden>Guest preview</button>
       <button class="ghost" id="albshow">▶ Slideshow</button><button class="ghost" id="albphotos" hidden data-folder="Copy to a folder">Copy to Photos</button>
-      <button id="albsave">Create album</button></div>
-    <input id="albname" placeholder="Album name" maxlength="80">
-    <div class="albdef"><input id="albq" placeholder="What's in it… e.g. kids at the beach"><span id="albchips"></span></div>
-    <div class="albcut" id="albcut"><span>Fewer, closest matches</span><input type="range" id="albn" min="1" max="400" value="60"><span>More</span></div>
+      <button id="albsave" data-owner>Create album</button></div>
+    <h1 id="albtitle" hidden></h1>
+    <input id="albname" data-owner placeholder="Album name" maxlength="80">
+    <div class="albdef" data-owner><input id="albq" placeholder="What's in it… e.g. kids at the beach"><span id="albchips"></span></div>
+    <div class="albcut" id="albcut" data-owner><span>Fewer, closest matches</span><input type="range" id="albn" min="1" max="400" value="60"><span>More</span></div>
     <p><b id="albcount"></b> <span class="status" id="albtaught"></span></p>
     <div id="albguest" hidden role="region" aria-label="Guest preview">
       <h2 class="sec">Guest preview</h2><p id="albgueststatus" class="status" role="status"></p>
@@ -208,7 +214,7 @@
     <p class="status albhelp">✕ takes a photo out and teaches the album to find fewer like it · ☆ keeps one in for good. New photos join when they match as well as these.</p>
     <div id="albgrid"></div>
     <div id="albmiss" hidden><h2 class="sec">Just missed</h2><p class="status">Not in the album. ＋ puts one in for good, which also teaches it.</p><div id="albmissgrid"></div></div>
-    <p style="margin-top:28px"><button class="ghost tiny" id="albdel">Delete album</button></p>
+    <p style="margin-top:28px" data-owner><button class="ghost tiny" id="albdel">Delete album</button></p>
   </div></section>
 
   <section id="cleanup"><div class="pad">
@@ -408,7 +414,9 @@
   <div id="memoryrules"></div>
 </dialog>
 
-<script>const SERVER = /*SERVER*/{};</script>
+</div>
+<script nonce="__PHOTOSEARCH_NONCE__">const SERVER = /*SERVER*/{};</script>
+<script src="/js/guest-access.js"></script>
 <script src="/js/core.js"></script>
 <script src="/js/search.js"></script>
 <script src="/js/home.js"></script>
@@ -424,4 +432,4 @@
 <script src="/js/albums.js"></script>
 <script src="/js/judge.js"></script>
 <script src="/js/memory.js"></script>
-<script>startRouting();</script>
+<script nonce="__PHOTOSEARCH_NONCE__">startPage();</script>

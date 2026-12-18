@@ -1,4 +1,6 @@
-import json
+import json, re
+from base64 import b64encode
+from hashlib import sha256
 
 import pytest
 
@@ -46,15 +48,24 @@ def test_render_inlines_photos_for_sending(con):
     r = stories.load_review(con, "trip-2025-03-10", make=True)
     page = stories.render_review(con, r, embed=True)
     assert page.count("data:image/jpeg;base64,") == sum(len(c["photos"]) for c in r["chapters"])
-    data = json.loads(page.split("const R = ", 1)[1].split(";\n", 1)[0])
+    data = json.loads(page.split('type="application/json">', 1)[1].split("</script>", 1)[0])
     assert data["title"] == "Lisbon" and data["kicker"] == "March 10–14, 2025"
 
 
 def test_captions_cant_break_out_of_the_page(con):
     r = stories.load_review(con, "trip-2025-03-10", make=True)
-    r["chapters"][0]["photos"][0]["caption"] = "</script><script>alert(1)</script>"
-    page = stories.render_review(con, r)
-    assert "</script><script>alert(1)" not in page
+    caption = '</ScRiPt><img src="https://example.invalid/x">'
+    r["chapters"][0]["photos"][0]["caption"] = caption
+    r.update(private=True, agent="Private attribution", custom="Private metadata")
+    page = stories.render_review(con, r, embed=True, sharpen=True)
+    data = json.loads(page.split('type="application/json">', 1)[1].split("</script>", 1)[0])
+    assert caption not in page
+    assert data["chapters"][0]["photos"][0]["caption"] == caption
+    assert set(data) == {"title", "kind", "intro", "outro", "kicker", "chapters"}
+    assert "connect-src 'none'" in page
+    script = page.split('<script nonce="__PHOTOSEARCH_NONCE__">', 1)[1].split("</script>", 1)[0]
+    digest = b64encode(sha256(script.encode()).digest()).decode()
+    assert re.search(r"script-src 'sha256-([^']+)'", page)[1] == digest
 
 
 @pytest.mark.parametrize("a, b, text", [

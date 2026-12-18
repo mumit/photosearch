@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from PIL import Image
 
 import library
 from photosearch import embed, search, videos
@@ -63,7 +64,7 @@ def test_the_page_gets_a_videos_frames(con, lib):
     clip(con, lib["video"], "frame", 0, library.axis("dog")); clip(con, lib["video"], "frame", 3, library.axis("dog"))
     d = videos.FRAMES / lib["video"]; d.mkdir(parents=True)
     for t in (0, 3):
-        (d / f"{t}.jpg").write_bytes(b"\xff\xd8 frame")
+        Image.new("RGB", (40, 40), "blue").save(d / f"{t}.jpg")
     srv = Server()
     try:
         assert srv.json(f"/api/frames?uuid={lib['video']}") == [0, 3]
@@ -90,6 +91,7 @@ def test_a_video_file_becomes_frames_and_sound(con, lib, monkeypatch, tmp_path):
     monkeypatch.setattr(embed, "model", lambda audio=False: Hears())
     assert videos.embed_video(con, lib["video"], f) == (3, 1)  # frames at 0, 3 and 6 s; one piece of sound
     assert videos.frame_list(con, lib["video"]) == [0, 3, 6]
+    assert (videos.FRAMES / lib["video"] / "0.jpg").stat().st_mode & 0o777 == 0o600
     first = search.search(con, "a birthday")[0]
     assert first["uuid"] == lib["video"] and first["heard"]
 
@@ -112,7 +114,7 @@ def test_index_reads_new_videos_on_this_mac_and_leaves_icloud_ones(con, lib, mon
     assert con.execute("select count(*) from videos_done").fetchone()[0] == 1  # and the done one isn't read again
 
 
-def test_a_crashed_download_loses_only_the_video_it_was_on(monkeypatch):
+def test_a_crashed_download_loses_only_the_video_it_was_on(monkeypatch, tmp_path):
     """PhotoKit downloads run in their own process; pyobjc once crashed it. The run goes on without that video."""
     runs = []
 
@@ -120,7 +122,12 @@ def test_a_crashed_download_loses_only_the_video_it_was_on(monkeypatch):
         def __init__(self, cmd, **kw):
             uuids = cmd[cmd.index("download-videos") + 2:]
             runs.append(uuids)
-            lines = [f"{uuids[0]} ok /tmp/{uuids[0]}.mov"] if len(runs) == 1 else [f"{u} ok /tmp/{u}.mov" for u in uuids]
+            exported = uuids[:1] if len(runs) == 1 else uuids
+            lines = []
+            for u in exported:
+                path = tmp_path / f"{u}.mov"
+                path.touch()
+                lines.append(f"{u} ok {path}")
             self.stdout, self.returncode = iter(x + "\n" for x in lines), -11 if len(runs) == 1 else 0
 
         def wait(self):
@@ -128,9 +135,21 @@ def test_a_crashed_download_loses_only_the_video_it_was_on(monkeypatch):
 
     monkeypatch.setattr(videos.subprocess, "Popen", Proc)
     monkeypatch.setattr(videos, "DOWNLOAD_BATCH", 3)
-    got = list(videos.downloads(["A", "B", "C", "D"], "/tmp/x"))
+    got = list(videos.downloads(["A", "B", "C", "D"], str(tmp_path)))
     assert [(u, f is not None) for u, f, _ in got] == [("A", True), ("B", False), ("C", True), ("D", True)]
     assert "stopped" in got[1][2] and runs == [["A", "B", "C"], ["C", "D"]]  # B crashed it; C goes to a new process
+
+
+def test_a_download_must_stay_in_its_temporary_directory(monkeypatch, tmp_path):
+    export = tmp_path / "download"
+    export.mkdir()
+    outside = tmp_path / "outside.mov"
+    outside.touch()
+    link = export / "A.mov"
+    link.symlink_to(outside)
+    proc = SimpleNamespace(stdout=[f"A ok {link}\n"], wait=lambda: 0)
+    monkeypatch.setattr(videos.subprocess, "Popen", lambda *args, **kwargs: proc)
+    assert list(videos.downloads(["A"], export)) == [("A", None, "the download did not return a local export")]
 
 
 def test_background_videos_resume_and_only_read_local_visible_edits(con, lib, monkeypatch, tmp_path):

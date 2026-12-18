@@ -162,8 +162,8 @@ function suggest() {
     OV.places.filter(([p]) => wordStart(p, t)).slice(0, 3).forEach(([p, n]) =>
       add("Places", `<span class="g">📍</span><span>${esc(p)}</span><small>${n.toLocaleString()} photos</small>`, () => { $("q").value = ""; searchFor("", only({ place: p })); }));
     OV.stories.filter(s => wordStart(s.title || "", t) || (/^\d{4}$/.test(raw) && s.id === raw) || (s.kind === "trip" && s.start.startsWith(raw)))
-      .slice(0, 4).forEach(s => add("Stories", `${s.cover ? `<img src="/thumb/${s.cover}.jpg" alt="">` : `<span class="g">▶</span>`}<span>${esc(s.title)}${s.kind === "trip" ? " trip" : " · year in review"}</span><small>${s.kind === "trip" ? dateRange(s.start, s.end) : s.photos.toLocaleString() + " photos"} ▶</small>`,
-        () => open(`/review/${s.id}`, "_blank")));
+      .slice(0, 4).forEach(s => add("Stories", `${s.cover ? `<img src="${mediaSrc("thumb", s.cover)}" alt="">` : `<span class="g">▶</span>`}<span>${esc(s.title)}${s.kind === "trip" ? " trip" : " · year in review"}</span><small>${s.kind === "trip" ? dateRange(s.start, s.end) : s.photos.toLocaleString() + " photos"} ▶</small>`,
+        () => open(`/review/${urlSegment(s.id)}`, "_blank", "noopener")));
   }
   if (/^\d{4}$/.test(raw) && OV.years.some(([y]) => y === raw))
     add("Years", `<span class="g">📅</span><span>Best of ${raw}</span>`, () => { $("q").value = ""; searchFor("", only({ after: `${raw}-01-01`, before: `${+raw + 1}-01-01` })); });
@@ -389,7 +389,7 @@ async function moreResults() {
   showResults();
 }
 function title() {
-  if (R.like) return `<img src="/thumb/${R.like}.jpg" alt="">Look-alikes`;
+  if (R.like) return `<img src="${mediaSrc("thumb", R.like)}" alt="">Look-alikes`;
   if (R.q) return `“${esc(R.q)}”`;
   if (F.person) return esc(F.person.split(",").join(" & "));
   if (F.place) return esc(F.place);
@@ -445,7 +445,7 @@ function showResults() {
   const el = $("grid");
   if (!n) return emptySearch(r);
   const albumHash = "#album/new?" + new URLSearchParams({ ...(R.q ? { q: R.q } : {}), ...Object.fromEntries(FIELDS.filter(k => F[k]).map(k => [k, F[k]])) });
-  $("racts").innerHTML = `${R.like || refined ? "" : `<a class="pill" href="${albumHash}" title="save as an album that keeps itself up to date">＋ Album</a>`}<button class="pill" id="rshow">▶ Slideshow</button>${F.person && !F.person.includes(",") ? `<a class="pill" href="#person/${encodeURIComponent(F.person)}">👤 ${esc(firstName(F.person))}'s page</a>` : ""}${R.q ? `<a class="pill" href="#time/${encodeURIComponent(R.q)}">⏳ Through the years</a><a class="pill" href="#galaxy/${encodeURIComponent(R.q)}">✦ In the galaxy</a>` : ""}
+  $("racts").innerHTML = `${!SERVER.local || R.like || refined ? "" : `<a class="pill" href="${albumHash}" title="save as an album that keeps itself up to date">＋ Album</a>`}<button class="pill" id="rshow">▶ Slideshow</button>${F.person && !F.person.includes(",") ? `<a class="pill" href="#person/${encodeURIComponent(F.person)}">👤 ${esc(firstName(F.person))}'s page</a>` : ""}${R.q ? `<a class="pill" href="#time/${encodeURIComponent(R.q)}">⏳ Through the years</a><a class="pill" href="#galaxy/${encodeURIComponent(R.q)}">✦ In the galaxy</a>` : ""}
     ${refined ? "" : `<div class="seg"><button data-s="best" class="${sort === "best" ? "on" : ""}">Best match</button><button data-s="date" class="${sort === "date" ? "on" : ""}">By date</button></div>`}
     ${r.refine_max && (RF.open || r.results.some(x => x.kind === "photo")) ? '<button class="pill" id="rftoggle" aria-controls="rrefine">Refine results</button>' : ""}`;
   $("rshow").onclick = () => { if (el._list.length) openFrame({ list: el._list, title: $("rtitle").textContent }); };

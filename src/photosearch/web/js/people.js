@@ -32,7 +32,7 @@ views.person = async (arg, {refresh = false} = {}) => {
   const only1 = f => "#" + searchHash("", only(f), new Set());
   $("pv").innerHTML = `
     <div class="phead">
-      ${r.portrait ? `<img class="pportrait" src="${faceSrc(r.portrait, name)}" alt="">` : latest ? `<img class="pportrait" src="/thumb/${latest.uuid}.jpg" alt="">` : ""}
+      ${r.portrait ? `<img class="pportrait" src="${faceSrc(r.portrait, name)}" alt="">` : latest ? `<img class="pportrait" src="${mediaSrc("thumb", latest.uuid)}" alt="">` : ""}
       <div><div class="kick">${r.n.toLocaleString()} photos · ${span}</div><h1>${esc(name)}</h1>
         <div class="pbtns">${years.length >= 3 ? `<button id="pgrow">▶ ${esc(firstName(name))} through the years</button>` : ""}
           <a class="pill" href="#frame/?person=${encodeURIComponent(name)}">🖼 Photo frame</a>
@@ -90,7 +90,7 @@ $("calnext").onclick = () => showCal(CAL.year + 1);
 $("cal").addEventListener("pointerover", e => {
   const d = e.target.dataset?.d, x = d && CAL.by.get(d), tip = $("caltip");
   if (!x) { tip.hidden = true; return; }
-  tip.innerHTML = `<img src="/thumb/${x.cover}.jpg" alt=""><div><b>${longDate(d, { weekday: "short", month: "short", day: "numeric" })}</b><br>${x.n} photo${x.n > 1 ? "s" : ""}</div>`;
+  tip.innerHTML = `<img src="${mediaSrc("thumb", x.cover)}" alt=""><div><b>${longDate(d, { weekday: "short", month: "short", day: "numeric" })}</b><br>${x.n} photo${x.n > 1 ? "s" : ""}</div>`;
   const r = e.target.getBoundingClientRect(), hr = $("calbox").getBoundingClientRect();
   tip.hidden = false;
   tip.style.left = Math.min(r.left - hr.left, hr.width - 200) + "px"; tip.style.top = (r.bottom - hr.top + 8) + "px";

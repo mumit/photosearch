@@ -3,6 +3,7 @@
 from contextlib import closing
 
 import numpy as np
+import pytest
 
 from photosearch import config, store, videos
 
@@ -96,7 +97,8 @@ def test_metadata_and_visibility_invalidate_only_their_dependent_caches(con):
     assert videos.clips(con)[4] is not clips
 
 
-def test_cache_does_not_cross_independent_in_memory_databases():
+def test_cache_does_not_cross_independent_in_memory_databases(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     with closing(store.db(":memory:")) as first, closing(store.db(":memory:")) as second:
         for con, value in ((first, 1), (second, 2)):
             with con:
@@ -105,6 +107,20 @@ def test_cache_does_not_cross_independent_in_memory_databases():
         for con, value in ((first, 1), (second, 2), (first, 1)):
             assert store.vectors(con)[1][0, 0] == value
             assert videos.clips(con)[4][0, 0] == value
+    assert not (tmp_path / ":memory:").exists()
+
+
+def test_index_permissions_are_private_and_links_are_rejected(tmp_path):
+    path = tmp_path / "index.sqlite"
+    path.touch(mode=0o644)
+    with closing(store.db(path)) as con, con:
+        con.execute("insert into photos(uuid,vec) values('photo',?)", (vec(1),))
+        for suffix in ("", "-wal", "-shm"):
+            assert path.with_name(path.name + suffix).stat().st_mode & 0o777 == 0o600
+    link = tmp_path / "linked.sqlite"
+    link.symlink_to(path)
+    with pytest.raises(OSError):
+        store.db(link)
 
 
 def test_concurrent_commit_during_vector_cache_miss(tmp_path, monkeypatch):

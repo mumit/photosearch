@@ -2,12 +2,16 @@
 // Plain scripts sharing one global scope, loaded in order by index.html; no build step.
 
 /* ---------- map: where you've been, each place shown by its best photo ---------- */
-const WM = { map: null, cells: null, layer: null, sel: null };
+const WM = { map: null, cells: null, layer: null, disableTiles: null };
+leave.world = () => WM.disableTiles?.();
 views.world = async () => {
-  try { await loadLeaflet(); } catch { $("wstatus").textContent = "The map needs internet (it loads from OpenStreetMap). Your photos stay here."; return; }
+  try { await loadLeaflet(); } catch { $("wstatus").textContent = "The map couldn’t load."; return; }
+  if (tab !== "world") return;
   if (WM.map) return setTimeout(() => WM.map.invalidateSize());
-  WM.map = L.map("wmap", { zoomControl: false, worldCopyJump: true, minZoom: 1 }).setView([30, 0], 2);
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(WM.map);
+  WM.map = L.map("wmap", { zoomControl: false, worldCopyJump: true, minZoom: 1, maxZoom: 19 }).setView([30, 0], 2);
+  addMapGrid(WM.map);
+  WM.disableTiles = offerMapTiles(WM.map, $("wtiles"), 19);
+  $("wtileshint").hidden = false;
   L.control.zoom({ position: "bottomright" }).addTo(WM.map);
   WM.layer = L.layerGroup().addTo(WM.map);
   $("wstatus").textContent = "finding where your photos were taken…";
@@ -19,8 +23,8 @@ views.world = async () => {
   WM.map.on("zoomend", drawWorld);
   // open on home, the busiest region; the chips fly to the others
   showRegions(w.regions);
-  const b = WM.regions[0].bounds;
-  WM.map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: [30, 30] });
+  const b = WM.regions[0]?.bounds;
+  if (b) WM.map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: [30, 30] });
   drawWorld();
 };
 // Places closer than a pin's width at this zoom merge into one pin, shown by the photo of the busiest of them.
@@ -35,7 +39,7 @@ function drawWorld() {
   for (const g of groups) {
     const s = Math.round(38 + 9 * Math.log10(g.n)), h = g.head;
     const icon = L.divIcon({ className: "", iconSize: [s, s], iconAnchor: [s / 2, s / 2],
-      html: `<div class="pin" style="--s:${s}px"><img src="/thumb/${h.cover}.jpg" alt=""><b>${g.n > 999 ? (g.n / 1000).toFixed(1) + "k" : g.n}</b></div>` });
+      html: `<div class="pin" style="--s:${s}px"><img src="${mediaSrc("thumb", h.cover)}" alt=""><b>${g.n > 999 ? (g.n / 1000).toFixed(1) + "k" : g.n}</b></div>` });
     L.marker([h.lat, h.lon], { icon, title: placeLabel(g), riseOnHover: true, zIndexOffset: g.n }).on("click", () => openPlace(g)).addTo(WM.layer);
   }
 }
@@ -54,7 +58,7 @@ async function openPlace(g) {
   const lat = lats.reduce((a, x, k) => a + x * g.cells[k].n, 0) / g.n, lon = lons.reduce((a, x, k) => a + x * g.cells[k].n, 0) / g.n;
   const first = g.cells.map(c => c.first).sort()[0], last = g.cells.map(c => c.last).sort().at(-1);
   $("wsheet").classList.add("on");
-  $("wsh").innerHTML = `<div><div class="kick">${first.slice(0, 4) === last.slice(0, 4) ? first.slice(0, 4) : `${first.slice(0, 4)}–${last.slice(0, 4)}`}</div>
+  $("wsh").innerHTML = `<div><div class="kick">${esc(first.slice(0, 4) === last.slice(0, 4) ? first.slice(0, 4) : `${first.slice(0, 4)}–${last.slice(0, 4)}`)}</div>
     <h2>${esc(placeLabel(g))}</h2><div class="status">${g.n.toLocaleString()} photos</div></div><span class="sp"></span>
     <button class="ghost tiny" id="wplay">▶ Slideshow</button><button class="ibtn" id="wclose" title="close">✕</button>`;
   $("wclose").onclick = () => $("wsheet").classList.remove("on");

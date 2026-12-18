@@ -63,13 +63,25 @@ def test_a_calendar_shows_each_month_of_the_year_before(con, lib):
         book.wall_calendar(con, 2026, months[:11])
 
 
-def test_an_agent_prints_to_a_new_file(con, lib, tmp_path):
+def test_an_agent_prints_to_a_new_file(con, lib, tmp_path, monkeypatch):
     import json
+    from pathlib import Path
     from photosearch import mcp_server
+
+    monkeypatch.setenv("PHOTOSEARCH_EXPORT_DIR", str(tmp_path))
     mcp_server.save_story("story-the-dogs", "The dogs", "", [dict(title="Dogs", photos=[dict(uuid=lib["dog0"])])])
-    first = json.loads(mcp_server.make_book("story-the-dogs", folder=str(tmp_path)))
+    with pytest.raises(ValueError, match="configured Photosearch export directory"):
+        mcp_server.make_book("story-the-dogs", folder=str(tmp_path / "outside"))
+    assert not (tmp_path / "outside").exists()
+    existing = tmp_path / "the-dogs.pdf"
+    sentinel = tmp_path / "keep.txt"
+    sentinel.write_text("keep me")
+    existing.symlink_to(sentinel)
+    first = json.loads(mcp_server.make_book("story-the-dogs"))
     again = json.loads(mcp_server.make_book("story-the-dogs", folder=str(tmp_path)))
-    assert first["file"].endswith("the-dogs.pdf") and again["file"].endswith("the-dogs (2).pdf")
+    assert first["file"].endswith("the-dogs (2).pdf") and again["file"].endswith("the-dogs (3).pdf")
+    assert Path(first["file"]).stat().st_mode & 0o777 == 0o600
+    assert sentinel.read_text() == "keep me"
     assert first["soft"] and first["soft"][0]["date"]  # the made-up photos are small; listed as the agent can find them
     cal = json.loads(mcp_server.make_calendar(2026, folder=str(tmp_path)))
     assert cal["file"].endswith("calendar-2026.pdf") and len(check_pdf(open(cal["file"], "rb").read())) == 13

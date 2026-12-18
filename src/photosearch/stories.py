@@ -4,6 +4,7 @@ import json, re, unicodedata
 from collections import Counter
 from datetime import date, datetime, timedelta
 from hashlib import sha256
+from urllib.parse import quote
 from uuid import uuid4
 
 import numpy as np
@@ -254,6 +255,14 @@ def saved_review(rid):
     """The review you or an agent saved. Automatic previews follow the library as it changes."""
     review = _read_review(rid)
     return review if review and review.get("made_by") != "auto" else None
+
+
+def playback_revision(rid, review):
+    """A saved story can change independently of the index. Automatic stories follow the index."""
+    if review is None or review.get("made_by") == "auto":
+        return "auto"
+    review = dict(review, id=rid, kind=review.get("kind", "year"))
+    return _identified(review)["revision"]
 
 
 def share_review(rid):
@@ -525,22 +534,34 @@ def export_name(review):
     return f"{slug(review['title']) or 'trip'}-{review['start'][:4]}.html"
 
 
-def render_review(con, review, embed=False):
+def render_review(con, review, embed=False, *, sharpen=False, guest_view=None):
     """The slideshow page for a review. embed=True inlines every photo, making one file you can send to family."""
     import base64
     info = photo_info(con, [p["uuid"] for c in review["chapters"] for p in c.get("photos", [])])
     def src(u):
         # 1600 px: sharp on a laptop or TV, and a 27-photo story is ~13 MB, under email attachment limits
-        return "data:image/jpeg;base64," + base64.b64encode(photo_jpeg(con, u, 1600, 80)).decode() if embed else f"/photo/{u}.jpg"
-    public = {k: v for k, v in review.items() if k not in ("revision", "collection_id", "draft_id", "anchor", "private", "kept_day")}
-    data = dict(public, kicker=kicker(review),
+        if embed:
+            return "data:image/jpeg;base64," + base64.b64encode(photo_jpeg(con, u, 1600, 80)).decode()
+        return f"/photo/{quote(u, safe='')}.jpg"
+    data = dict(title=review["title"], kind=review["kind"], intro=review.get("intro", ""),
+                outro=review.get("outro", ""), kicker=kicker(review),
                 chapters=[dict(title=c["title"], text=c.get("text", ""),
                                photos=[dict(src=src(p["uuid"]), caption=p.get("caption", ""),
                                             date=info[p["uuid"]]["date"], place=short_place(info[p["uuid"]]["place"]))
                                        for p in c["photos"] if p["uuid"] in info])
                           for c in review["chapters"]])
+    if sharpen and not embed:
+        data["sharpen"] = review["id"]
     page = (WEB / "review.html").read_text()
-    return page.replace("/*REVIEW*/null", json.dumps(data, ensure_ascii=False).replace("</", "<\\/"))
+    guest = bool(guest_view and not embed)
+    if guest:
+        data["guest_view"] = guest_view
+        data["story"] = review["id"]
+        page = page.replace('id="review-content"', 'id="review-content" hidden', 1)
+    page = page.replace("/*REVIEW_CONNECT*/", "'self'" if guest or sharpen and not embed else "'none'", 1)
+    page = page.replace("/*REVIEW_SCRIPTS*/", " 'self'" if guest else "", 1)
+    page = page.replace("<!--GUEST_ACCESS-->", '<script src="/js/guest-access.js"></script>' if guest else "", 1)
+    return page.replace("/*REVIEW*/null", json.dumps(data, ensure_ascii=False).replace("<", "\\u003c"), 1)
 
 
 def story_uuids(review):

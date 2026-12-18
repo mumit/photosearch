@@ -17,8 +17,9 @@ import calendar, io
 from datetime import date
 from pathlib import Path
 
-from .images import open_image
+from .images import indexed_image
 from .places import short_place
+from .shared import atomic_write
 from .store import DATED, aspect, media_root, photo_info, vectors
 from .stories import MONTHS, kicker, story_uuids
 
@@ -77,9 +78,7 @@ class Book:
 
     def photo(self, uuid):
         """The photo at its best: the full-size copy if there is one, else the local preview."""
-        src = self.con.execute("select src from photos where uuid=?", (uuid,)).fetchone()[0]
-        big = media_root(self.con) / "large" / f"{uuid}.jpg"
-        return open_image(big if big.exists() else src, 6000)
+        return indexed_image(self.con, uuid, 6000)
 
     def done(self, im):
         buf = io.BytesIO()
@@ -240,7 +239,8 @@ def cmd_book(a):
         fetch_large(con, need, log=print)
     data, low = book(con, r, a.size, a.bleed)
     out = Path(a.out or book_name(r))
-    out.write_bytes(data)
+    with atomic_write(out) as f:
+        f.write(data)
     print(f"wrote {out} ({len(data) / 1e6:.1f} MB): {r['title']}, {a.size.upper()} landscape"
           + (", with a 3 mm bleed" if a.bleed else ""))
     for u, dpi in sorted(low.items(), key=lambda x: x[1]):
@@ -302,7 +302,8 @@ def cmd_calendar(a):
         fetch_large(con, need, log=print)
     data, low = wall_calendar(con, year, months, a.title, a.size, a.bleed)
     out = Path(a.out or f"calendar-{year}.pdf")
-    out.write_bytes(data)
+    with atomic_write(out) as f:
+        f.write(data)
     print(f"wrote {out} ({len(data) / 1e6:.1f} MB): {year}, with photos from {a.photos_from or year - 1}, {a.size.upper()} portrait"
           + (", with a 3 mm bleed" if a.bleed else ""))
     for u, dpi in sorted(low.items(), key=lambda x: x[1]):

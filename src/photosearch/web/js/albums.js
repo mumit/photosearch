@@ -10,25 +10,27 @@ views.albums = async () => {
   $("albumgrid").innerHTML = skeleton(4, .75);
   try {
     const r = (await api("/api/albums")).results;
-    $("albumgrid").innerHTML = r.map(x => `<a class="poster" href="#album/${x.id}">
-        ${x.cover ? `<img loading="lazy" src="/thumb/${x.cover}.jpg" alt="">` : ""}
+    $("albumgrid").innerHTML = r.map(x => `<a class="poster" href="#album/${urlSegment(x.id)}">
+        ${x.cover ? `<img loading="lazy" src="${mediaSrc("thumb", x.cover)}" alt="">` : ""}
         ${x.new ? `<span class="by">+${x.new} new since copied to ${inPhotos("Photos", "a folder")}</span>` : ""}
-        <div class="pt"><h3>${esc(x.name)}</h3><small>${albumItemCount(x.n)} · ${albumSummary(x)}</small></div></a>`).join("")
-      + `<a class="poster newalb" href="#album/new"><span>＋</span><div class="pt"><h3>New album</h3><small>from any search, person or place</small></div></a>`;
+        <div class="pt"><h3>${esc(x.name)}</h3><small>${albumItemCount(x.n)}${SERVER.local ? ` · ${albumSummary(x)}` : ""}</small></div></a>`).join("")
+      + (SERVER.local ? `<a class="poster newalb" href="#album/new"><span>＋</span><div class="pt"><h3>New album</h3><small>from any search, person or place</small></div></a>` : "");
   } catch (e) { $("albumgrid").innerHTML = `<p class="status">${esc(e.message)}</p>`; }
+  if (!SERVER.local) return;
   api("/api/dupes", { limit: 3 }).then(r => {
     const d = r.results;
     $("tidyn").textContent = `${d.total.toLocaleString()} groups · ${d.extra.toLocaleString()} extra photos`;
-    $("tidyart").innerHTML = d.groups.flatMap(g => g.photos.slice(0, 1)).map(p => `<img src="/thumb/${p.uuid}.jpg" alt="">`).join("");
+    $("tidyart").innerHTML = d.groups.flatMap(g => g.photos.slice(0, 1)).map(p => `<img src="${mediaSrc("thumb", p.uuid)}" alt="">`).join("");
   }).catch(() => {});
   api("/api/clutter").then(r => {
     const ks = r.results.kinds.filter(k => k.n);
     $("clutn").textContent = ks.length ? ks.map(k => `${k.n.toLocaleString()} ${k.few}`).join(" · ") : "none found";
-    $("clutart").innerHTML = ks.filter(k => k.kind !== "ids").map(k => k.covers[0]).slice(0, 3).map(u => `<img src="/thumb/${u}.jpg" alt="">`).join("");
+    $("clutart").innerHTML = ks.filter(k => k.kind !== "ids").map(k => k.covers[0]).slice(0, 3).map(u => `<img src="${mediaSrc("thumb", u)}" alt="">`).join("");
   }).catch(() => {});
 };
 views.album = async arg => {
   const [id, ps] = (arg || "").split("?");
+  if (!SERVER.local) return viewSharedAlbum(id);
   const request = ++AL.request;
   clearTimeout(AL.timer); AL.timer = 0; AL.del = false; $("albdel").textContent = "Delete album";
   $("albguest").hidden = true;
@@ -56,6 +58,26 @@ views.album = async arg => {
   $("albstatus").textContent = AL.isNew ? "" : "changes save as you go";
   albumRefresh(true);
 };
+async function viewSharedAlbum(id) {
+  const request = ++AL.request;
+  const grid = $("albgrid"), title = $("albtitle"), count = $("albcount"), show = $("albshow");
+  grid._list = []; bindGrid(grid, [], () => skeleton(4));
+  title.hidden = show.hidden = true;
+  count.textContent = $("albstatus").textContent = "";
+  try {
+    const { album, photos } = (await api("/api/album", { id })).results;
+    if (request !== AL.request || tab !== "album") return;
+    title.textContent = album.name; title.hidden = false;
+    count.textContent = albumItemCount(photos.length);
+    grid._list = photos; bindGrid(grid, photos);
+    show.hidden = !photos.length;
+    show.onclick = () => openFrame({ list: photos, title: album.name });
+  } catch (e) {
+    if (request !== AL.request || tab !== "album") return;
+    bindGrid(grid, []);
+    $("albstatus").textContent = e.message;
+  }
+}
 async function albumRefresh(first = false) {
   const a = AL.a;
   const request = ++AL.request;
@@ -249,8 +271,8 @@ function cleanupGroup(g) {
       <small>${g.kind === "copy" ? "the same picture, saved more than once" : `${g.photos.length} shots in a row`}</small><span class="sp"></span>
       <button class="ghost tiny" data-a="nope" title="they're different: stop suggesting this group">Not duplicates</button></div>
     <div class="clrow">${g.photos.map((p, i) => `<figure data-i="${i}" class="${p.uuid === g.keep ? "keep" : ""} ${p.sent ? "sent" : ""}" style="--ar:${clampAr(p.ar)}">
-      <img loading="lazy" src="/thumb/${p.uuid}.jpg" alt=""><button class="zoom" data-a="zoom" title="see it big">⤢</button>
-      <figcaption>${p.uuid === g.keep ? (p.sent ? `✓ keep · it's in maybe delete: take it out ${inPhotos("in Photos", "of that folder")}` : `✓ keep · ${g.why}`) : p.sent ? "in maybe delete" : "tap to keep this one"}</figcaption></figure>`).join("")}</div></div>`;
+      <img loading="lazy" src="${mediaSrc("thumb", p.uuid)}" alt=""><button class="zoom" data-a="zoom" title="see it big">⤢</button>
+      <figcaption>${p.uuid === g.keep ? (p.sent ? `✓ keep · it's in maybe delete: take it out ${inPhotos("in Photos", "of that folder")}` : `✓ keep · ${esc(g.why)}`) : p.sent ? "in maybe delete" : "tap to keep this one"}</figcaption></figure>`).join("")}</div></div>`;
 }
 $("clgroups").onclick = async e => {
   const card = e.target.closest(".clg"); if (!card) return;
@@ -281,7 +303,7 @@ async function clutterLoad() {
   if (!CU.offset) $("clugrid").innerHTML = "";
   const at = CU.photos.length; CU.photos.push(...r.photos); CU.offset += r.photos.length;
   $("clugrid").insertAdjacentHTML("beforeend", r.photos.map((p, i) => `<figure data-i="${at + i}" class="${p.sent ? "sent" : ""}">
-    <img loading="lazy" src="/thumb/${p.uuid}.jpg" alt=""><button class="zoom" data-a="zoom" title="see it big">⤢</button>
+    <img loading="lazy" src="${mediaSrc("thumb", p.uuid)}" alt=""><button class="zoom" data-a="zoom" title="see it big">⤢</button>
     <button class="cluno" data-a="not" title="not clutter: stop suggesting it">✕</button>
     ${p.sent ? `<figcaption>in the album</figcaption>` : ""}</figure>`).join(""));
   if (!CU.total) $("clugrid").innerHTML = `<p class="status">None found.</p>`;

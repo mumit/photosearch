@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from photosearch import albums, cli, family, lan, stories
+from photosearch import albums, cli, family, lan, server, smartbox, stories
 from photosearch.config import THUMBS
 from photosearch.shared import write_json
 from library import axis
@@ -94,13 +94,108 @@ def test_full_library_refinement_requires_a_signed_in_guest(lib, guest_server):
         assert srv.json("/api/refine", body, **signed)
 
 
+def test_full_library_guest_sees_album_photos_and_uses_local_search_only(lib, con, monkeypatch, guest_server):
+    aid = albums.save_album(con, dict(name="Beaches", q="beach", filters=dict(person="Sam"),
+                                      pinned=[lib["beach0"]], removed=[lib["dog0"]]))["id"]
+    a = albums.load_album(aid)
+    write_json(albums.ALBUMS / f"{aid}.json", dict(a, photos_album=dict(name="Owner's Photos album")))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a guest tried to use a provider or fetch a Photos original")
+
+    monkeypatch.setattr(smartbox, "jev_key", lambda: "test-key")
+    monkeypatch.setattr(server, "check", unexpected)
+    monkeypatch.setattr(server.Fetcher, "add", unexpected)
+    monkeypatch.setattr(server.photos_app, "fetch_in_subprocess", unexpected)
+    with guest_server() as srv:
+        signed = guest(login(srv)[1])
+        assert srv.get("/api/search?q=beach&check=1&local_only=0", **signed)[0] == 200
+        assert not srv.json("/api/parse?q=beach&local_only=0", **signed)["jev"]
+        view = srv.json(f"/api/album?id={aid}", **signed)
+        assert view["album"] == dict(id=aid, name="Beaches") and view["photos"]
+        assert set(srv.json("/api/albums", **signed)[0]) == {"id", "name", "n", "cover"}
+        assert srv.get("/review/2025", **signed)[0] == 200
+        for path in ("/api/lan_pairing", "/api/open", "/api/sharp", "/api/review_sharp", "/api/story", "/api/album",
+                     "/review/2025?download=1", "/book/2025.pdf", "/calendar/2026.pdf"):
+            assert srv.post(path, {}, **signed)[0] == 403, path
+
+
+def test_guest_access_is_bound_to_the_session_and_story(lib, guest_server):
+    stories.save_review(dict(id="story-shared", title="Shared story", made_by="you",
+                             chapters=[dict(title="One day", photos=[dict(uuid=lib["beach0"], caption="A day at the beach")])]))
+    path = "/api/guest_access"
+    story_path = path + "?story=story-shared"
+    with guest_server() as srv:
+        code, cookie = login(srv)
+        signed = guest(cookie)
+        status, _, app = srv.get("/", **signed)
+        assert status == 200
+        app_data = json.loads(app.split(b"const SERVER = ", 1)[1].split(b";</script>", 1)[0])
+        status, _, story = srv.get("/review/story-shared", **signed)
+        assert status == 200
+        story_data = json.loads(story.split(b'type="application/json">', 1)[1].split(b"</script>", 1)[0])
+        app_signed = guest(cookie)
+        app_signed["headers"]["X-Photosearch-View"] = app_data["guest_view"]
+        story_signed = guest(cookie)
+        story_signed["headers"]["X-Photosearch-View"] = story_data["guest_view"]
+
+        assert srv.get(path, **guest())[0] == 401
+        assert srv.get(path, **signed)[0] == 403
+        assert srv.get(story_path, **app_signed)[0] == 403
+        assert srv.json(path, **app_signed) is True
+        assert srv.json(story_path, **story_signed) is True
+        assert srv.get(path, **app_signed)[1]["cache-control"] == "no-store"
+        assert cookie.split("=", 1)[1].encode() not in app + story
+
+        stories.save_review(dict(stories.saved_review("story-shared"), private=True))
+        status, _, denied = srv.get(story_path, **story_signed)
+        assert status == 404 and b"A day at the beach" not in denied
+        assert srv.get("/review/story-shared", **signed)[0] == 404
+        assert srv.json(path, **app_signed) is True
+
+        status, headers, _ = srv.post("/login", dict(code=code), **signed)
+        assert status == 200
+        assert srv.get(path, **app_signed)[0] == 401
+        app_signed["headers"]["Cookie"] = headers["set-cookie"].split(";", 1)[0]
+        assert srv.get(path, **app_signed)[0] == 403
+
+def test_guest_access_checks_legacy_story_and_verification_pause(lib, guest_server, monkeypatch):
+    from photosearch import watch
+
+    write_json(stories.review_path("2025"),
+               dict(title="Old story", made_by="you", chapters=[dict(title="One day", photos=[dict(uuid=lib["beach0"])])]))
+    source = {"state": "verified"}
+    monkeypatch.setattr(watch, "library_status", lambda con: (source, {}))
+    with guest_server(pause_lan_when_stale=True) as srv:
+        signed = guest(login(srv)[1])
+        status, _, page = srv.get("/review/2025", **signed)
+        assert status == 200
+        data = json.loads(page.split(b'type="application/json">', 1)[1].split(b"</script>", 1)[0])
+        signed["headers"]["X-Photosearch-View"] = data["guest_view"]
+        assert srv.json("/api/guest_access?story=2025", **signed) is True
+        source["state"] = "pending"
+        assert srv.json("/api/guest_access?story=2025", **signed) == "paused"
+        source["state"] = "verified"
+        stories.review_path("2025").unlink()
+        assert srv.get("/api/guest_access?story=2025", **signed)[0] == 403
+
+    save_story(lib["beach0"])
+    with guest_server(share_story="story-shared") as srv:
+        signed["headers"]["Cookie"] = login(srv)[1]
+        assert srv.get("/api/guest_access?story=2025", **signed)[0] == 403
+
+
 def test_story_edit_removal_and_index_removal_revoke_old_urls(lib, con, guest_server):
     before, after = lib["beach0"], lib["dog0"]
     save_story(before)
     with guest_server(share_story="story-shared") as srv:
         signed = guest(login(srv)[1])
+        revision = srv.json("/api/share_status", **signed)["revision"]
+        srv.json("/api/pick", dict(uuid=before, who="Sam"), **signed)
+        assert srv.json("/api/share_status", **signed)["revision"] == revision
         assert srv.get(f"/photo/{before}.jpg", **signed)[0] == 200
         save_story(after)
+        assert srv.json("/api/share_status", **signed)["revision"] != revision
         assert srv.get(f"/photo/{before}.jpg", **signed)[0] == 404
         assert srv.get(f"/photo/{after}.jpg", **signed)[0] == 200
         con.execute("delete from photos where uuid=?", (after,))
@@ -112,6 +207,7 @@ def test_story_edit_removal_and_index_removal_revoke_old_urls(lib, con, guest_se
         assert srv.json("/api/share", **signed)["items"] == []
         assert srv.json("/api/share?q=dog", **signed)["items"] == []
         (stories.REVIEWS / "story-shared.json").unlink()
+        assert srv.get("/api/share_status", **signed)[0] == 404
         assert srv.get("/api/share", **signed)[0] == 404
 
 

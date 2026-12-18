@@ -29,6 +29,10 @@ def test_server_uses_the_os_assigned_port(shared, monkeypatch, capsys):
         if shared:
             host = f"192.0.2.10:{s.port}"
             assert f"http://{host}" in output
+            status, _, body = s.get("/", host=host)
+            assert status == 200 and b"family passcode" in body
+            assert s.post("/api/lan_pairing", {}, host=host)[0] == 401
+            host = f"localhost:{s.port}"
         assert s.get("/", host=host)[0] == 200
         assert s.get("/", host="localhost:0")[0] == 403
         assert s.post("/api/startup", {}, host=host, headers={"Origin": f"http://{host}"})[0] == 200
@@ -91,7 +95,8 @@ def test_unknowns_are_404(srv):
 def test_story_page_and_download(srv):
     status, _, body = srv.get("/review/trip-2025-03-10")
     assert status == 200 and b"Lisbon" in body
-    status, h, body = srv.get("/review/trip-2025-03-10?download=1")
+    assert srv.get("/review/trip-2025-03-10?download=1")[0] == 405
+    status, h, body = srv.post("/review/trip-2025-03-10?download=1", {})
     assert status == 200 and "attachment" in h["content-disposition"] and b"data:image/jpeg;base64," in body
 
 
@@ -113,11 +118,11 @@ def test_no_host_is_refused(srv):
 
 
 def test_bodies_must_have_a_sane_length(srv):
-    for n in (b"-1", b"abc", str(2 << 20).encode()):
+    for n, expected in ((b"-1", b"400"), (b"abc", b"400"), (str(2 << 20).encode(), b"413")):
         with socket.create_connection(("127.0.0.1", srv.port), timeout=5) as s:
             s.sendall(b"POST /api/album HTTP/1.1\r\nHost: localhost:%d\r\nContent-Type: application/json\r\n"
                       b"Content-Length: %s\r\n\r\n{}" % (srv.port, n))
-            assert s.recv(100).split()[1] == b"413"
+            assert s.recv(100).split()[1] == expected
 
 
 def test_127_0_0_1_is_fine(srv):
@@ -133,10 +138,27 @@ def test_writes_need_json(srv):
 
 
 def test_writes_from_other_origins_are_refused(srv):
-    for origin in ("https://evil.example", "http://localhost:1", "null"):
+    for origin in ("https://evil.example", "http://localhost:1", "null", None):
         assert srv.post("/api/album", dict(name="x", q="beach"), headers={"Origin": origin})[0] == 403
     assert not albums.ALBUMS.exists()
     assert srv.post("/api/album", dict(name="x", q="beach"), headers={"Origin": f"http://localhost:{srv.port}"})[0] == 200
+
+
+def test_ambiguous_hosts_origins_and_incomplete_bodies_are_refused(srv):
+    host = f"localhost:{srv.port}"
+    for extra, length, status in ((f"Host: {host}\r\n", 2, b"403"),
+                                  (f"Origin: http://{host}\r\n", 2, b"403"),
+                                  ("", 3, b"400")):
+        with socket.create_connection(("127.0.0.1", srv.port), timeout=5) as s:
+            message = (f"POST /api/startup HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\n"
+                       f"Content-Type: application/json\r\nContent-Length: {length}\r\n{extra}\r\n{{}}")
+            s.sendall(message.encode())
+            s.shutdown(socket.SHUT_WR)
+            assert s.recv(100).split()[1] == status
+    for path in ("/", "/api/search?q=beach", "/review/2025", "/api/lan_pairing"):
+        assert srv.get(path, headers={"Sec-Fetch-Site": "cross-site"})[0] == 403
+    assert srv.get(f"http://{host}/api/startup")[0] == 400
+    assert srv.get("//api/startup")[0] == 400
 
 
 def test_album_round_trip(srv, photos_app):
@@ -291,19 +313,21 @@ def test_portraits_from_the_page(srv, lib, con):
 
 
 def test_a_story_as_a_photo_book(srv):
-    status, h, body = srv.get("/book/2025.pdf")
+    assert srv.get("/book/2025.pdf")[0] == 405
+    status, h, body = srv.post("/book/2025.pdf", {})
     assert status == 200 and h["content-type"] == "application/pdf" and body.startswith(b"%PDF")
     assert 'filename="photo-book-2025.pdf"' in h["content-disposition"]
 
 
 def test_a_year_as_a_calendar(srv):
-    status, h, body = srv.get("/calendar/2026.pdf?from=2025")
+    assert srv.get("/calendar/2026.pdf?from=2025")[0] == 405
+    status, h, body = srv.post("/calendar/2026.pdf?from=2025", {})
     assert status == 200 and h["content-type"] == "application/pdf" and body.startswith(b"%PDF")
     assert 'filename="calendar-2026.pdf"' in h["content-disposition"]
 
 
 def test_a_story_nobody_made_isnt_found(srv):
-    assert srv.get("/book/story-nobody.pdf")[0] == 404 and srv.get("/review/story-nobody")[0] == 404
+    assert srv.post("/book/story-nobody.pdf", {})[0] == 404 and srv.get("/review/story-nobody")[0] == 404
 
 
 def test_indexing_progress(srv):

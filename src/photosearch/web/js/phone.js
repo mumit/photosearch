@@ -3,7 +3,9 @@
 
 /* ---------- on your phone: the address and passcode as a QR code (shown on the Mac only) ---------- */
 $("phonebtn").hidden = !SERVER.local || SERVER.demo;  // presenter mode: no addresses or passcodes on screen
+let pairingRequest = 0;
 $("phonebtn").onclick = async () => {
+  const request = ++pairingRequest;
   const lan = SERVER.lan;
   const scope = lan?.share;
   const command = `photosearch serve --lan${scope ? ` --share-${scope.kind} ${scope.id}` : ""}${lan?.pause_when_stale ? " --pause-lan-when-stale" : ""}`;
@@ -11,8 +13,8 @@ $("phonebtn").onclick = async () => {
   $("phonebody").innerHTML = lan ? `<div class="kick">On your phone or iPad</div><h2>Scan to open Photosearch</h2>
       <p>${lan.pause_when_stale ? "Guest access pauses when the source can’t be verified. It resumes after the Mac can confirm the index is current." :
         "Guests can keep browsing the current index if the source can’t be verified. Add <code>--pause-lan-when-stale</code> when starting the server to pause access until verification succeeds."}</p>
-      <div id="qr"></div>
-      <p>Or open <b>${esc(lan.url)}</b> and type the passcode <b class="code">${esc(lan.code)}</b></p>
+      <div id="qr" hidden></div>
+      <p id="pairingDetails" role="status">Loading the family passcode…</p>
       <p>${scope ? "Guests can browse, search and love items in the selected collection." : "Guests can open the full library."}</p>
       ${scope?.error ? `<p class="status">${esc(scope.error)}</p>` : ""}
       ${scope?.mode === "live" ? `<p>This share includes new matches as they arrive.</p>` : scope?.mode === "fixed"
@@ -29,11 +31,27 @@ $("phonebtn").onclick = async () => {
   $("phone").hidden = false;
   if (lan) {
     try {
-      if (!window.QRCode) await new Promise((ok, fail) => { const sc = document.createElement("script");
-        sc.src = "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"; sc.onload = ok; sc.onerror = fail; document.head.append(sc); });
-      new QRCode($("qr"), { text: `${lan.url}/login?code=${encodeURIComponent(lan.code)}`, width: 220, height: 220, colorDark: "#000", colorLight: "#fff" });
-    } catch { $("qr").innerHTML = `<p class="status">(The QR code needs internet to draw; type the address instead.)</p>`; }
+      const {url, code, qr} = await post("/api/lan_pairing", {});
+      if (request !== pairingRequest) return;
+      $("pairingDetails").innerHTML = `${qr ? "Or open" : "Open"} <b>${esc(url)}</b> and type the passcode <b class="code">${esc(code)}</b>`;
+      if (qr) {
+        const image = document.createElement("img");
+        image.width = image.height = 220;
+        image.alt = "Scan this code to sign in to Photosearch";
+        image.src = `data:image/png;base64,${qr}`;
+        $("qr").append(image);
+        $("qr").hidden = false;
+      } else {
+        $("phonebody").querySelector("h2").textContent = "Open Photosearch on your phone";
+      }
+    } catch (error) {
+      if (request === pairingRequest) $("pairingDetails").textContent = error.message;
+    }
   }
 };
-$("phonex").onclick = () => { $("phone").hidden = true; };
-$("phone").onclick = e => { if (e.target.id === "phone") $("phone").hidden = true; };
+$("phonex").onclick = () => {
+  ++pairingRequest;
+  $("phone").hidden = true;
+  $("phonebody").replaceChildren();
+};
+$("phone").onclick = e => { if (e.target.id === "phone") $("phonex").click(); };

@@ -100,11 +100,12 @@ def test_full_library_guest_cannot_discover_read_or_edit_private_story(con, lib,
         rid = srv.json("/api/keep_day", body)["id"]
         owner = srv.json(f"/api/story?id={rid}")
         assert all(row["id"] != rid for row in srv.json("/api/stories", **signed))
-        for path in (f"/api/story?id={rid}", f"/api/story_photos?id={rid}", f"/review/{rid}",
+        assert srv.get(f"/review/{rid}", **signed)[0] == 404
+        for path in (f"/api/story?id={rid}", f"/api/story_photos?id={rid}",
                      f"/review/{rid}?download=1", f"/book/{rid}.pdf"):
             status, _, response = srv.get(path, **signed)
-            assert status == 404 and b"Private note" not in response
-        assert srv.post("/api/story", dict(owner, title="Guest edit"), **signed)[0] in (400, 403, 404)
+            assert status == 403 and b"Private note" not in response
+        assert srv.post("/api/story", dict(owner, title="Guest edit"), **signed)[0] == 403
         assert srv.json(f"/api/story?id={rid}")["title"] == "Keep private"
         assert srv.get(f"/thumb/{anchor}.jpg", **signed)[0] == 200
 

@@ -99,7 +99,7 @@ function render() {
 }
 function thumb(u) {
   let im = G.imgs.get(u);
-  if (!im) { im = new Image(); im.onload = draw; im.src = `/thumb/${u}.jpg`; G.imgs.set(u, im); }
+  if (!im) { im = new Image(); im.onload = draw; im.src = mediaSrc("thumb", u); G.imgs.set(u, im); }
   return im;
 }
 function pick(mx, my) {
@@ -118,7 +118,7 @@ cv.onpointermove = e => {
   if (!prev) {  // hover
     const i = G.data ? pick(e.offsetX, e.offsetY) : -1, tip = $("gtip");
     if (i < 0) { tip.style.display = "none"; return; }
-    tip.innerHTML = `<img src="/thumb/${G.data.uuids[i]}.jpg"><div style="padding:3px 2px 0">${G.data.year[i] || "date unknown"}</div>`;
+    tip.innerHTML = `<img src="${mediaSrc("thumb", G.data.uuids[i])}"><div style="padding:3px 2px 0">${G.data.year[i] || "date unknown"}</div>`;
     tip.style.display = "block";
     tip.style.left = Math.min(e.offsetX + 14, G.w - 200) + "px"; tip.style.top = Math.min(e.offsetY + 14, G.h - 220) + "px";
     return;

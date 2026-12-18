@@ -14,7 +14,7 @@ from .config import DATA, DIM
 from .dates import apply as apply_dates
 from .images import verify_jpeg
 from .index import META_COLS, asset_source, index, index_source, meta, updated_revision
-from .shared import held
+from .shared import held, managed_path, private_directory
 from .store import MEDIA_PREFIX, bump_generation, db, library_stamp, media_root, record_library_scan, register, scan_library
 
 DERIVED = ("photos", "skipped", "clips", "videos_done", "texts", "words")
@@ -98,11 +98,11 @@ def validate(con, stage, visible, media):
     for u in indexed:
         if Path(u).name != u or u in ("", ".", ".."):
             raise ValueError("invalid photo ID in the rebuilt index")
-        verify_jpeg(media / "thumbs" / f"{u}.jpg")
+        verify_jpeg(managed_path(media, "thumbs", f"{u}.jpg"))
     for u, t in stage.execute("select uuid, t from clips where kind='frame'"):
         if u not in indexed:
             raise ValueError("the rebuilt index contains a frame without a video")
-        verify_jpeg(media / "frames" / u / f"{int(t)}.jpg")
+        verify_jpeg(managed_path(media, "frames", u, f"{int(t)}.jpg"))
 
 
 def verified_stamp(stage, library, stamp, visible, media):
@@ -141,10 +141,10 @@ def publish(con, media, library, stamp):
             # Retain a fetched original only when the old and new rows describe the same asset revision.
             for u, in con.execute("select p.uuid from photos p join rebuilt.photos r using(uuid) "
                                   "where p.revision is not null and p.revision = r.revision"):
-                full = old_media / "large" / f"{u}.jpg"
+                full = managed_path(old_media, "large", f"{u}.jpg")
                 if full.is_file():
-                    dest = media / "large" / full.name
-                    dest.parent.mkdir(exist_ok=True)
+                    dest = managed_path(media, "large", full.name)
+                    private_directory(dest.parent, restrict_existing=True)
                     dest.hardlink_to(full)
             columns = f"uuid, {META_COLS}, src, vec, quick, source_path, revision"
             for table in DERIVED:

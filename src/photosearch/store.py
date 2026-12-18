@@ -1,5 +1,5 @@
 """The index: photos with their vectors and what Photos knows about them, in data/index.sqlite."""
-import contextlib, hashlib, json, re, sqlite3, threading, time
+import contextlib, hashlib, json, os, re, sqlite3, threading, time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
@@ -9,6 +9,7 @@ import numpy as np
 
 from . import config
 from .config import DATA, DB, DIM, LIBRARY
+from .shared import managed_path, open_private, private_directory
 
 
 def unicode_fold(value):
@@ -16,9 +17,7 @@ def unicode_fold(value):
 
 
 def db(path=None):
-    path = Path(path or DB)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path, check_same_thread=False)
+    con = private_db(path or DB, check_same_thread=False)
     con.create_function("unicode_fold", 1, unicode_fold, deterministic=True)
     con.execute("pragma journal_mode=wal")  # lets `serve` read while `index` writes
     con.execute("""create table if not exists photos(
@@ -59,6 +58,31 @@ def db(path=None):
     # photos in the library that `index` couldn't read, and when it last tried
     con.execute("create table if not exists skipped(uuid text primary key, reason text, at text)")
     _init_cache_revisions(con)
+    return con
+
+
+def private_db(path, **options):
+    """Make the original SQLite file private before SQLite creates journals beside it."""
+    if os.fspath(path) == ":memory:":
+        con = sqlite3.connect(":memory:", **options)
+        con.execute("pragma trusted_schema=off")
+        return con
+    path = Path(path)
+    generation = path.parent.parent == DATA and path.parent.name.startswith(MEDIA_PREFIX)
+    if path.parent == DATA or generation:
+        private_directory(path.parent, restrict_existing=generation or DATA == config.ROOT / "data")
+    else:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open_private(path, os.O_RDWR | os.O_CREAT, "r+b"):
+        pass
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            with open_private(path.with_name(path.name + suffix), os.O_RDONLY, "rb"):
+                pass
+        except FileNotFoundError:
+            pass
+    con = sqlite3.connect(path, **options)
+    con.execute("pragma trusted_schema=off")
     return con
 
 
@@ -114,7 +138,7 @@ def media_root(con):
     name = row[0]
     if not re.fullmatch(re.escape(MEDIA_PREFIX) + r"[0-9a-f]{32}", name):
         raise ValueError("invalid media generation in index")
-    return DATA / name
+    return managed_path(DATA, name)
 
 
 def photo_columns(con):

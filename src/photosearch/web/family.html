@@ -33,7 +33,7 @@
 <main>
   <h1 id="title">Shared photos</h1>
   <form id="search">
-    <input id="query" type="search" aria-label="Search shared photos" placeholder="Search shared photos" maxlength="300">
+    <input id="query" type="search" aria-label="Search shared photos" placeholder="Search shared photos" maxlength="300" autocomplete="off">
     <button type="submit">Search</button>
     <button type="reset" id="clear" hidden>Clear search</button>
   </form>
@@ -46,24 +46,47 @@
   <img id="photo" alt="">
   <p id="caption" hidden></p>
   <form id="pick">
-    <label for="who">Your name</label><input id="who" autocomplete="given-name" maxlength="24" required>
+    <label for="who">Your name</label><input id="who" autocomplete="off" maxlength="24" required>
     <button id="love" type="submit" aria-pressed="false">♡ Love</button>
   </form>
   <p id="pick-status" role="status"></p>
 </dialog>
-<script>
+<script nonce="__PHOTOSEARCH_NONCE__">
   const el = id => document.getElementById(id);
   const viewer = el("viewer"), tiles = el("tiles"), status = el("status"), who = el("who"), love = el("love");
   let query = "", offset = 0, request = 0, current = null, loved = [];
-  let generation = null, paused = false;
-  try { who.value = JSON.parse(localStorage.getItem("who")) || ""; } catch {}
+  let generation = null, revision = null, paused = true, statusRequest = 0, statusTimer = 0;
+  try {
+    localStorage.removeItem("who");
+    who.value = sessionStorage.getItem("photosearch-family-name") || "";
+  } catch {}
 
   async function api(path, body) {
     const res = await fetch(path, body && {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
-    if (res.status === 401) location.replace("/login");
-    const data = await res.json();
-    if (!res.ok) throw Object.assign(new Error(data.error), {startup: data.startup});
+    if (res.status === 401) { clearShare({forgetSearch: true}); location.replace("/login"); }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(data.error || "Shared photos are unavailable."),
+      {status: res.status, startup: data.startup});
     return data.results;
+  }
+
+  function clearPhoto() {
+    current = null; loved = []; love.disabled = true;
+    if (viewer.open) viewer.close();
+    el("photo").removeAttribute("src");
+    el("caption").textContent = ""; el("caption").hidden = true;
+    showLove();
+  }
+
+  function clearShare({forgetSearch = false} = {}) {
+    ++request; clearPhoto();
+    tiles.replaceChildren(); offset = 0; el("more").hidden = true;
+    el("title").textContent = "Shared photos";
+    document.title = "Photosearch";
+    if (forgetSearch) {
+      query = el("query").value = "";
+      el("clear").hidden = true;
+    }
   }
 
   function makeTile(item) {
@@ -71,7 +94,7 @@
     button.className = "tile";
     button.type = "button";
     button.setAttribute("aria-label", item.caption || (item.kind === "video" ? "Open video preview" : "Open photo"));
-    img.src = `/thumb/${item.uuid}.jpg`;
+    img.src = `/thumb/${encodeURIComponent(item.uuid)}.jpg`;
     img.alt = "";
     img.loading = "lazy";
     button.append(img);
@@ -80,7 +103,7 @@
       badge.textContent = "Video";
       button.append(badge);
     }
-    button.onclick = () => openPhoto(item);
+    button.onclick = () => { if (button.isConnected && !paused) openPhoto(item); };
     return button;
   }
 
@@ -104,27 +127,32 @@
         : query ? "No matches in this collection." : "This collection has no photos yet.";
     } catch (error) {
       if (id !== request) return;
+      clearShare({forgetSearch: [401, 403, 404].includes(error.status)});
       status.textContent = error.message;
       if (["idle", "loading", "labels"].includes(error.startup?.stage)) {
-        setTimeout(() => { if (id === request) load(reset); }, 1000);
+        const retry = request;
+        setTimeout(() => { if (retry === request) load(true); }, 1000);
       }
     }
   }
 
   async function followShare() {
+    clearTimeout(statusTimer);
+    const id = ++statusRequest;
     try {
       const r = await api("/api/share_status");
-      const changed = generation !== null && generation !== r.generation;
+      if (id !== statusRequest) return;
+      const changed = generation !== r.generation || revision !== r.revision;
       const resumed = paused && !r.paused;
-      generation = r.generation; paused = r.paused;
-      if (paused || changed) {
-        ++request; current = null; viewer.close(); el("photo").removeAttribute("src");
-        tiles.replaceChildren(); el("more").hidden = true;
-      }
+      generation = r.generation; revision = r.revision; paused = r.paused;
+      if (paused || changed) clearShare({forgetSearch: paused});
       if (paused) status.textContent = r.message;
-      else if (changed || resumed || request === 0) load(true);
-    } catch (error) { if (!request) status.textContent = error.message; }
-    setTimeout(followShare, 15000);
+      else if (changed || resumed) load(true);
+    } catch (error) {
+      if (id !== statusRequest) return;
+      clearShare({forgetSearch: true}); paused = true; status.textContent = error.message;
+    }
+    statusTimer = setTimeout(followShare, 15000);
   }
 
   const picker = () => who.value.trim().replace(/\s+/g, " ");
@@ -140,7 +168,7 @@
     current = selection;
     loved = [];
     showLove();
-    el("photo").src = `/photo/${item.uuid}.jpg`;
+    el("photo").src = `/photo/${encodeURIComponent(item.uuid)}.jpg`;
     el("caption").textContent = item.caption;
     el("caption").hidden = !item.caption;
     love.disabled = true;
@@ -152,14 +180,16 @@
       love.disabled = false;
       showLove();
     } catch (error) {
-      if (current === selection) el("pick-status").textContent = error.message;
+      if (current !== selection) return;
+      if ([403, 404, 503].includes(error.status)) { clearShare({forgetSearch: true}); paused = true; followShare(); }
+      else el("pick-status").textContent = error.message;
     }
   }
 
   el("search").onsubmit = event => { event.preventDefault(); query = el("query").value.trim(); load(true); };
   el("search").onreset = () => { query = ""; load(true); };
   el("more").onclick = () => load();
-  viewer.onclose = () => { current = null; el("photo").removeAttribute("src"); };
+  viewer.onclose = () => { if (!viewer.open) clearPhoto(); };
   who.oninput = showLove;
   el("pick").onsubmit = async event => {
     event.preventDefault();
@@ -169,16 +199,24 @@
     love.disabled = true;
     try {
       const picks = await api("/api/pick", {uuid: selection.item.uuid, who: name, on: !loved.includes(name)});
-      try { localStorage.setItem("who", JSON.stringify(name)); } catch {}
       if (current !== selection) return;
+      try { sessionStorage.setItem("photosearch-family-name", name); } catch {}
       loved = picks;
       showLove();
     } catch (error) {
-      if (current === selection) el("pick-status").textContent = error.message;
+      if (current !== selection) return;
+      if ([403, 404, 503].includes(error.status)) { clearShare({forgetSearch: true}); paused = true; followShare(); }
+      else el("pick-status").textContent = error.message;
     } finally {
       if (current === selection) love.disabled = false;
     }
   };
+  addEventListener("pagehide", () => {
+    clearTimeout(statusTimer); ++statusRequest;
+    clearShare({forgetSearch: true}); paused = true; status.textContent = "";
+  });
+  addEventListener("pageshow", event => { if (event.persisted) followShare(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) followShare(); });
   followShare();
 </script>
 </html>

@@ -115,23 +115,27 @@ def require_album_identity(album, expected):
         raise LookupError("this album has been replaced; reopen it to make changes")
 
 
-def albums(con):
+def albums(con, *, include_sync=True):
     out = []
     for f in sorted(ALBUMS.glob("*.json"), key=lambda f: -f.stat().st_mtime) if ALBUMS.exists() else []:
         a = json.loads(f.read_text())
         ids = album_members(con, a)
-        synced = a.get("photos_album", {}).get("synced")
-        out.append(dict(id=a["id"], name=a["name"], q=a.get("q", ""), filters=a.get("filters", {}), n=len(ids), cover=ids[0] if ids else None,
-                        new=None if synced is None else len(set(ids) - set(synced))))
+        synced = a.get("photos_album", {}).get("synced") if include_sync else None
+        summary = dict(id=a["id"], name=a["name"], n=len(ids), cover=ids[0] if ids else None)
+        if include_sync:
+            summary.update(q=a.get("q", ""), filters=a.get("filters", {}),
+                           new=None if synced is None else len(set(ids) - set(synced)))
+        out.append(summary)
     return out
 
 
-def album_view(con, aid):
-    a = album_with_identity(aid)
+def album_view(con, aid, *, include_editor=True):
+    a = album_with_identity(aid) if include_editor else load_album(aid)
     ids, ranked = album_selection(con, a)
     info = photo_info(con, ids)
     moments = {p.uuid: p.moment for p in ranked if p.moment}
-    return dict(album=a, photos=[dict(info[u], **moments.get(u, {})) for u in ids if u in info])
+    details = a if include_editor else dict(id=a["id"], name=a["name"])
+    return dict(album=details, photos=[dict(info[u], **moments.get(u, {})) for u in ids if u in info])
 
 
 def criteria(body):

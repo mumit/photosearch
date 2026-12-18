@@ -8,7 +8,8 @@ const GAMES = {
   first: { name: "Which Came First?", glyph: "⚖️", text: "Two photos. Tap the older one.", art: "linear-gradient(180deg, transparent 10%, rgba(70,40,130,.55) 45%, #1e1236 82%)" },
 };
 // game: which one this is (a round that loads after quitting or a new game drops itself); phase: where the game is
-const P = { mode: null, round: 0, rounds: 10, players: [], turn: 0, cur: null, guess: null, map: null, layers: [], game: 0, phase: "menu" };
+const P = { mode: null, round: 0, rounds: 10, players: [], turn: 0, cur: null, guess: null, map: null, layers: [],
+            disableTiles: null, game: 0, phase: "menu" };
 // a game's state machine: P.phase moves only by these (gameMove), so a double tap or a round that loads after
 // quitting is refused in one place
 const GAME = {
@@ -24,12 +25,16 @@ function gameMove(event) {
   return P.phase = to;
 }
 const COLORS = ["#f2b33d", "#5cc8ff", "#ff7aa8", "#7bd88f", "#c79bff", "#ff9f5a"];
-views.play = () => { if (!P.mode) playMenu(); };
+views.play = () => { if (!P.mode) playMenu(); else P.map?.invalidateSize(); };
+leave.play = () => P.disableTiles?.();
 const loadCollage = once(async () => (await api("/api/rediscover", { n: 9 })).results);
 function players() { return store.get("players", []); }
+function removeGameMap() {
+  P.map?.remove(); P.map = null; P.disableTiles = null; P.layers = [];
+}
 function playMenu() {
   if (P.phase !== "menu") gameMove("quit");
-  P.mode = null; P.game++;
+  P.mode = null; P.game++; removeGameMap();
   const best = store.get("best", {}), ps = players();
   $("playroot").innerHTML = `
     <div class="kick">Play</div>
@@ -39,20 +44,20 @@ function playMenu() {
       <form id="addp"><input id="pname" placeholder="${ps.length ? "+ another player" : "+ add players (optional)"}" maxlength="16"></form></div>
     <div class="cards">
       ${Object.entries(GAMES).map(([m, g]) => `<div class="card" data-mode="${m}" style="--art:${g.art}"><div class="collage"></div><span class="glyph">${g.glyph}</span><h3>${g.name}</h3>
-        <p>${g.text}</p><p style="margin-top:10px"><b>Best: ${best[m] ?? "–"}</b> / 1000</p></div>`).join("")}
-      <div class="card" id="detcard" style="--art:linear-gradient(180deg, transparent 10%, rgba(40,70,40,.55) 45%, #142414 82%)"><div class="collage"></div><span class="glyph">🕵️</span><h3>Date Detective</h3>
-        <p>Photos without a real date. Your answer becomes the date.</p></div>
+        <p>${g.text}</p><p style="margin-top:10px"><b>Best: ${esc(best[m] ?? "–")}</b> / 1000</p></div>`).join("")}
+      ${SERVER.local ? `<div class="card" id="detcard" style="--art:linear-gradient(180deg, transparent 10%, rgba(40,70,40,.55) 45%, #142414 82%)"><div class="collage"></div><span class="glyph">🕵️</span><h3>Date Detective</h3>
+        <p>Photos without a real date. Your answer becomes the date.</p></div>` : ""}
       <div class="card" id="tncard" style="--art:linear-gradient(180deg, transparent 10%, rgba(30,60,110,.55) 45%, #0d1a30 82%)"><div class="collage"></div><span class="glyph">⏳</span><h3>Then and Now</h3>
         <p>${inPhotos("The same spot or the same person, years apart.", "The same spot, years apart.")}</p></div>
-      ${SERVER.folder ? "" : `<div class="card" id="rccard" style="--art:linear-gradient(180deg, transparent 10%, rgba(120,90,20,.55) 45%, #2e230a 82%)"><div class="collage"></div><span class="glyph">📸</span><h3>Recreate This</h3>
+      ${!SERVER.local || SERVER.folder ? "" : `<div class="card" id="rccard" style="--art:linear-gradient(180deg, transparent 10%, rgba(120,90,20,.55) 45%, #2e230a 82%)"><div class="collage"></div><span class="glyph">📸</span><h3>Recreate This</h3>
         <p>Pick an old photo, take it again today, see them side by side.</p></div>`}
       <a class="card" href="#math" style="--art:linear-gradient(180deg, transparent 10%, rgba(110,25,70,.55) 45%, #2c0d1f 82%)"><div class="collage"></div><span class="glyph">∑</span><h3>Photo Math</h3>
         <p>This photo + snow − summer = ?</p></a>
-      <a class="card" href="#judge" style="--art:linear-gradient(180deg, transparent 10%, rgba(60,60,60,.55) 45%, #1a1a1a 82%)"><div class="collage"></div><span class="glyph">⚖︎</span><h3>Judge a Test</h3>
-        <p>Two rows of photos for a search. Which fit? Helps tune search.</p></a>
+      ${SERVER.local ? `<a class="card" href="#judge" style="--art:linear-gradient(180deg, transparent 10%, rgba(60,60,60,.55) 45%, #1a1a1a 82%)"><div class="collage"></div><span class="glyph">⚖︎</span><h3>Judge a Test</h3>
+        <p>Two rows of photos for a search. Which fit? Helps tune search.</p></a>` : ""}
     </div>`;
   $("playroot").querySelectorAll(".card[data-mode]").forEach(c => c.onclick = () => startGame(c.dataset.mode));
-  $("detcard").onclick = () => detective();
+  if ($("detcard")) $("detcard").onclick = () => detective();
   $("tncard").onclick = () => thenNow();
   if ($("rccard")) $("rccard").onclick = () => recreate();  // not for a folder of photos: it needs names
   $("playroot").querySelector(".players").onclick = e => {
@@ -68,7 +73,7 @@ function playMenu() {
   loadCollage().then(r => {
     if (epoch !== memoryEpoch) return;
     document.querySelectorAll("#playroot .collage").forEach((c, k) =>
-      c.innerHTML = r.slice((k * 2) % 8, (k * 2) % 8 + 3).map(x => `<img src="/thumb/${x.uuid}.jpg" alt="">`).join(""));
+      c.innerHTML = r.slice((k * 2) % 8, (k * 2) % 8 + 3).map(x => `<img src="${mediaSrc("thumb", x.uuid)}" alt="">`).join(""));
   }).catch(() => {});
 }
 async function startGame(mode) {
@@ -79,7 +84,7 @@ async function startGame(mode) {
   P.rounds = P.players.length > 1 ? 5 * P.players.length : 10;
   if (mode === "place") {
     const game = P.game;
-    try { await loadLeaflet(); } catch { if (game === P.game) { gameMove("fail"); P.mode = null; $("playroot").insertAdjacentHTML("afterbegin", `<p class="status">The map didn't load: are you offline?</p>`); } return; }
+    try { await loadLeaflet(); } catch { if (game === P.game) { gameMove("fail"); P.mode = null; $("playroot").insertAdjacentHTML("afterbegin", `<p class="status">The map couldn’t load.</p>`); } return; }
     if (game !== P.game) return;  // quit while the map loaded
   }
   loadRound();
@@ -94,6 +99,7 @@ async function gameRound(mode) {
 }
 function nextRound() {
   if (P.phase !== "revealed") return;  // a double tap
+  removeGameMap();
   if (P.round >= P.rounds) { gameMove("end"); return endGame(); }
   gameMove("next"); loadRound();
 }
@@ -117,19 +123,21 @@ async function loadRound() {
   if (P.mode === "first") {
     $("playroot").innerHTML = head + `
       <h2 class="ask">Which came first?</h2>
-      <div class="pair">${c.pair.map((x, k) => `<figure data-k="${k}"><img src="/photo/${x.uuid}.jpg" alt=""><figcaption></figcaption></figure>`).join("")}</div>
+      <div class="pair">${c.pair.map((x, k) => `<figure data-k="${k}"><img src="${mediaSrc("photo", x.uuid)}" alt=""><figcaption></figcaption></figure>`).join("")}</div>
       <div class="gfoot"><div class="reveal" id="reveal"></div><button id="go" hidden>Next →</button></div>`;
     c.pair.forEach((x, k) => sharpen($("playroot").querySelectorAll(".pair img")[k], x.uuid));
     $("playroot").querySelector(".pair").onclick = e => { const f = e.target.closest("figure"); if (f && P.phase === "guessing") { P.guess = +f.dataset.k; reveal(); } };
   } else {
     $("playroot").innerHTML = head + `
       <div id="play-area">
-        <img id="play-photo" src="/photo/${c.uuid}.jpg" alt="">
+        <img id="play-photo" src="${mediaSrc("photo", c.uuid)}" alt="">
         <div id="guess">${P.mode === "year" ? `
           <div id="bigyear">${Math.round((c.first + c.last) / 2)}</div>
           <input type="range" id="yr" min="${c.first}" max="${c.last}" value="${Math.round((c.first + c.last) / 2)}">
           <div class="score"><span>${c.first}</span><span>${c.last}</span></div>` : `
-          <div id="map"></div><div class="status">tap the map to drop your pin</div>`}
+          <div id="map"></div><div class="status">tap the map to drop your pin</div>
+          <button type="button" class="ghost tiny" id="gtiles" aria-pressed="false" aria-describedby="gtileshint" hidden>Online map tiles</button>
+          <div class="status" id="gtileshint">OpenStreetMap receives this server’s address and the areas you view, including revealed locations.</div>`}
           <button id="go">Guess</button>
           <div class="reveal" id="reveal"></div>
         </div>
@@ -137,8 +145,9 @@ async function loadRound() {
     sharpen($("play-photo"), c.uuid);
     if (P.mode === "year") $("yr").oninput = () => { $("bigyear").textContent = $("yr").value; };
     else {
-      P.map = L.map("map", { worldCopyJump: true }).setView([20, 0], 1);
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap" }).addTo(P.map);
+      P.map = L.map("map", { worldCopyJump: true, minZoom: 1, maxZoom: 18 }).setView([20, 0], 1);
+      addMapGrid(P.map);
+      P.disableTiles = offerMapTiles(P.map, $("gtiles"), 18);
       P.map.on("click", ev => {
         if (P.phase !== "guessing") return;
         P.guess = ev.latlng; P.layers.forEach(l => l.remove());
@@ -163,7 +172,7 @@ function reveal() {
     pts = right ? 100 : 0;
     const figs = $("playroot").querySelectorAll(".pair figure");
     figs.forEach((f, k) => { f.classList.add(k === older ? "right" : "wrong");
-      f.querySelector("figcaption").innerHTML = `<b>${c.pair[k].date.slice(0, 4)}</b> ${longDate(c.pair[k].date, { month:"long", day:"numeric" })}${c.pair[k].place ? " · " + esc(short(c.pair[k].place)) : ""}`; });
+      f.querySelector("figcaption").innerHTML = `<b>${esc(c.pair[k].date.slice(0, 4))}</b> ${longDate(c.pair[k].date, { month:"long", day:"numeric" })}${c.pair[k].place ? " · " + esc(short(c.pair[k].place)) : ""}`; });
     const gap = Math.abs(+a.date.slice(0, 4) - +b.date.slice(0, 4));
     msg = right ? `Right! ${gap ? `${gap} year${gap > 1 ? "s" : ""} apart.` : "Same year, but yes."}` : `Not this time: the other one is older${gap ? ` by ${gap} year${gap > 1 ? "s" : ""}` : ""}.`;
     $("go").hidden = false;
@@ -175,7 +184,8 @@ function reveal() {
     if (!P.guess) return;
     const d = km([P.guess.lat, P.guess.lng], [c.lat, c.lon]);
     pts = Math.round(100 * Math.exp(-d / 600));
-    P.layers.push(L.marker([c.lat, c.lon]).addTo(P.map), L.polyline([P.guess, [c.lat, c.lon]], { dashArray: "6", color: me.color }).addTo(P.map));
+    P.layers.push(L.circleMarker([c.lat, c.lon], { radius: 8, color: "#3b82f6", fillOpacity: .8 }).addTo(P.map),
+      L.polyline([P.guess, [c.lat, c.lon]], { dashArray: "6", color: me.color }).addTo(P.map));
     P.map.fitBounds(L.latLngBounds([P.guess, [c.lat, c.lon]]).pad(0.4));
     msg = `${esc(c.place) || "Here"}: ${d < 1 ? "spot on" : Math.round(d).toLocaleString() + " km away"}.`;
   }
@@ -223,11 +233,11 @@ async function detective(done) {
     ${done ? `<div class="reveal dtdone">${done}</div>` : ""}
     <h2 class="ask">When were these taken?</h2>
     <p class="status">${g.album ? `The album “${esc(g.album)}”` : "Photos that look alike, with no album to go on"} · ${g.photos.length} photo${g.photos.length > 1 ? "s" : ""} · tap one to leave it out</p>
-    <div class="dtgrid">${shown.map((x, k) => `<figure data-k="${k}"><img src="/thumb/${x.uuid}.jpg" alt="" loading="lazy"></figure>`).join("")}</div>
+    <div class="dtgrid">${shown.map((x, k) => `<figure data-k="${k}"><img src="${mediaSrc("thumb", x.uuid)}" alt="" loading="lazy"></figure>`).join("")}</div>
     ${more ? `<p class="status">and ${more} more from the same album</p>` : ""}
     <div id="play-area" class="dtarea">
       <div><h3>Clues</h3><ul class="clues">${g.clues.map(c => `<li>${esc(c)}</li>`).join("") || "<li>None.</li>"}</ul>
-        ${g.alike.length ? `<h3>It looks like these</h3><div class="dtalike">${g.alike.map(x => `<figure><img src="/thumb/${x.uuid}.jpg" alt=""><figcaption>${photoDate(x, { month:"short", year:"numeric" })}</figcaption></figure>`).join("")}</div>` : ""}</div>
+        ${g.alike.length ? `<h3>It looks like these</h3><div class="dtalike">${g.alike.map(x => `<figure><img src="${mediaSrc("thumb", x.uuid)}" alt=""><figcaption>${photoDate(x, { month:"short", year:"numeric" })}</figcaption></figure>`).join("")}</div>` : ""}</div>
       <div id="guess">
         <div id="bigyear">${y0}</div>
         <div class="dtyear"><button class="ghost" data-d="-1" aria-label="a year earlier">‹</button>
@@ -285,7 +295,7 @@ async function thenNow(at = 0) {
       ? "It needs photos where Photos names the same person, at least 4 years apart."
       : "It needs photos with GPS from the same spot, at least 4 years apart."}</p>`;
   } else {
-    const x = L[at], side = (p, label) => `<figure data-u="${p.uuid}"><img src="/photo/${p.uuid}.jpg" alt="">
+    const x = L[at], side = (p, label) => `<figure data-u="${esc(p.uuid)}"><img src="${mediaSrc("photo", p.uuid)}" alt="">
       <figcaption><b>${label}</b> ${photoDate(p, { month: "long", year: "numeric" })}</figcaption></figure>`;
     const where = x.who ? esc(firstName(x.who)) : x.now.place ? esc(short(x.now.place)) : "";
     $("playroot").innerHTML = head + `
@@ -338,23 +348,23 @@ async function recreate(tab = RC.tab, note = "") {
   if (tab === "ideas") {
     body = `<h2 class="ask">Which would be fun to take again?</h2>
       <p class="status">Old photos that look posed. Tap ＋ to add one to your list, then take it again with your phone. When the new photo is in Photos and <code>photosearch index</code> has run, it shows up under To do.</p>
-      <div class="rcgrid">${RC.ideas.map(x => `<figure data-u="${x.uuid}"><img src="/thumb/${x.uuid}.jpg" alt="" loading="lazy">
-        <figcaption><span>${who(x)} · ${when(x)}</span><button class="rcadd" data-u="${x.uuid}" aria-label="add to my list">＋</button></figcaption></figure>`).join("")}</div>
+      <div class="rcgrid">${RC.ideas.map(x => `<figure data-u="${esc(x.uuid)}"><img src="${mediaSrc("thumb", x.uuid)}" alt="" loading="lazy">
+        <figcaption><span>${who(x)} · ${when(x)}</span><button class="rcadd" data-u="${esc(x.uuid)}" aria-label="add to my list">＋</button></figcaption></figure>`).join("")}</div>
       ${RC.more ? `<p style="text-align:center"><button class="ghost" id="rcmore">More ideas</button></p>` : ""}`;
   } else if (tab === "todo") {
     body = !st.todo.length ? `<h2 class="ask">Nothing on your list yet.</h2><p class="status">Pick some under Ideas.</p>`
       : `<div class="rctodo">${st.todo.map(x => `<div class="rcrow">
-          <figure data-u="${x.then.uuid}"><img src="/thumb/${x.then.uuid}.jpg" alt=""><figcaption>${who(x)} · ${when(x.then)}</figcaption></figure>
-          ${x.shot ? `<figure data-u="${x.shot.uuid}" class="rcshot"><img src="/thumb/${x.shot.uuid}.jpg" alt=""><figcaption>${when(x.shot)}</figcaption></figure>
-            <div class="rcask"><b>Is this the new one?</b><button data-a="yes" data-u="${x.then.uuid}" data-m="${x.shot.uuid}">Yes</button><button class="ghost" data-a="no" data-u="${x.then.uuid}" data-m="${x.shot.uuid}">No</button></div>`
-            : `<div class="rcask"><span class="status">Not taken yet</span><button class="ghost" data-a="unpick" data-u="${x.then.uuid}">Remove</button></div>`}
+          <figure data-u="${esc(x.then.uuid)}"><img src="${mediaSrc("thumb", x.then.uuid)}" alt=""><figcaption>${who(x)} · ${when(x.then)}</figcaption></figure>
+          ${x.shot ? `<figure data-u="${esc(x.shot.uuid)}" class="rcshot"><img src="${mediaSrc("thumb", x.shot.uuid)}" alt=""><figcaption>${when(x.shot)}</figcaption></figure>
+            <div class="rcask"><b>Is this the new one?</b><button data-a="yes" data-u="${esc(x.then.uuid)}" data-m="${esc(x.shot.uuid)}">Yes</button><button class="ghost" data-a="no" data-u="${esc(x.then.uuid)}" data-m="${esc(x.shot.uuid)}">No</button></div>`
+            : `<div class="rcask"><span class="status">Not taken yet</span><button class="ghost" data-a="unpick" data-u="${esc(x.then.uuid)}">Remove</button></div>`}
         </div>`).join("")}</div>`;
   } else {
     body = !st.done.length ? `<h2 class="ask">None done yet.</h2>`
       : st.done.map(x => `<h2 class="ask">${who(x) ? `${who(x)} · ` : ""}${x.years} years apart</h2>
-          <div class="tnpair">${[["Then", x.then], ["Now", x.now]].map(([l, p]) => `<figure data-u="${p.uuid}"><img src="/photo/${p.uuid}.jpg" alt="" loading="lazy">
+          <div class="tnpair">${[["Then", x.then], ["Now", x.now]].map(([l, p]) => `<figure data-u="${esc(p.uuid)}"><img src="${mediaSrc("photo", p.uuid)}" alt="" loading="lazy">
             <figcaption><b>${l}</b> ${photoDate(p, { month: "long", year: "numeric" })}</figcaption></figure>`).join("")}</div>
-          <p style="text-align:right"><button class="ghost" data-a="undo" data-u="${x.then.uuid}">Not a match</button></p>`).join("");
+          <p style="text-align:right"><button class="ghost" data-a="undo" data-u="${esc(x.then.uuid)}">Not a match</button></p>`).join("");
   }
   $("playroot").innerHTML = head + `<div id="rcbody">${body}</div>`;
   $("quit").onclick = e => { e.preventDefault(); playMenu(); };
@@ -392,16 +402,44 @@ function refreshMemoryPlay() {
   playMenu();
 }
 
-function loadLeaflet() {
-  if (window.L) return Promise.resolve();
-  const css = document.createElement("link");
-  css.rel = "stylesheet"; css.href = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css";
-  document.head.append(css);
+const loadLeaflet = once(() => {
+  if (!document.querySelector('link[href="/vendor/leaflet.min.css"]')) {
+    const css = document.createElement("link");
+    css.rel = "stylesheet"; css.href = "/vendor/leaflet.min.css";
+    css.integrity = "sha256-M3v8pcq9A7OYFbJwD+vis7ft9VkhxZzUn4jssyghIwM=";
+    document.head.append(css);
+  }
   return new Promise((ok, fail) => {
     const s = document.createElement("script");
-    s.src = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"; s.onload = ok; s.onerror = fail;
+    s.integrity = "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=";
+    s.src = "/vendor/leaflet.min.js"; s.onload = ok; s.onerror = fail;
     document.head.append(s);
   });
+});
+
+function addMapGrid(map) {
+  const lines = [];
+  for (let lat = -60; lat <= 60; lat += 30) lines.push([[lat, -180], [lat, 180]]);
+  for (let lon = -180; lon <= 180; lon += 30) lines.push([[-85, lon], [85, lon]]);
+  L.polyline(lines, { interactive: false, color: "#888", opacity: .35, weight: 1 }).addTo(map);
+}
+
+function offerMapTiles(map, button, maxZoom) {
+  let tiles;
+  const disable = () => {
+    tiles?.remove(); tiles = null;
+    button.setAttribute("aria-pressed", "false");
+  };
+  button.hidden = false;
+  button.onclick = () => {
+    if (tiles) return disable();
+    tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom, referrerPolicy: "origin",
+      attribution: '© <a href="https://www.openstreetmap.org/copyright" rel="noreferrer">OpenStreetMap</a>',
+    }).addTo(map);
+    button.setAttribute("aria-pressed", "true");
+  };
+  return disable;
 }
 
 /* ---------- photo math ---------- */
@@ -414,7 +452,7 @@ $("mchips").onclick = e => { const i = e.target.dataset.i; if (i == null) return
 $("mw").oninput = () => { $("mwv").textContent = (+$("mw").value).toFixed(1); };
 function setMathBase(x) {
   M.base = x;
-  $("mathbase").innerHTML = x ? `<img src="/thumb/${x.uuid}.jpg"><a href="#math" id="mclear" class="status">change</a>`
+  $("mathbase").innerHTML = x ? `<img src="${mediaSrc("thumb", x.uuid)}"><a href="#math" id="mclear" class="status">change</a>`
                               : `<input id="mtext" placeholder="start from… e.g. a street" style="width:220px">`;
   if (x) $("mclear").onclick = e => { e.preventDefault(); setMathBase(null); };
 }
