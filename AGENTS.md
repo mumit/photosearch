@@ -89,8 +89,6 @@ Update this section when something finishes or starts.
   Cover nested OCR quotes, metadata in older cached images and guest access after restoring a tab.
   Verify guest access, session rotation, offline maps, provider payloads and packaged assets before release.
   See [Security and privacy](docs/security.md).
-- **0.4.0 release candidate:** [release notes](CHANGELOG.md). The upgrade test uses synthetic files from the
-  0.3.0 tag. Keep real libraries out of upgrade and clean-install rehearsals. Publishing still requires approval.
 - **Refine search:** examples belong to the current search only. Keep them out of URLs, albums and remote checks.
 - **Rediscover:** Surprise me respects memory preferences. Test empty selections and repeat behavior on synthetic photos.
 - **Keyboard and phone access:** test suggestion selection, filter dismissal and viewer focus on desktop and
@@ -124,8 +122,9 @@ Update this section when something finishes or starts.
 
 - **Known-item search evaluation:** built. The [demo pilot](FINDINGS.md#known-item-search-pilot) used thumbnail-informed
   queries. A human trial using the [paired comparison protocol](docs/known-item-evaluation.md) has yet to run.
-- **Launch posts:** Highlight important changes so I can post those to X/LinkedIn.
-- **PyPI package:** done. 0.3.0 is on PyPI (tag `v0.3.0`; 0.1.0 was the first); `uv tool install photosearch`, then `photosearch update`. An installed copy keeps its index in `~/Library/Application Support/photosearch/`. Each release: README → Releasing, with the token in `.env` (`UV_PUBLISH_TOKEN`; don't print it).
+- **Launch posts:** Highlight important changes so I can post those to X/LinkedIn. The 0.4.0 posts and media
+  (`demo/whats-new-0.4.0.toml`, run accepted Dec 18) are in my launch folder (`release-0.4.0.md`), not posted yet.
+- **PyPI package:** done. 0.4.0 is on PyPI (tag `v0.4.0`, Dec 18; 0.1.0 was the first); `uv tool install photosearch`, then `photosearch update`. An installed copy keeps its index in `~/Library/Application Support/photosearch/`. Each release: README → Releasing (the upgrade test uses synthetic files from the last tag; keep real libraries out of rehearsals), with the token in `.env` (`UV_PUBLISH_TOKEN`; don't print it).
 - **Launch video with reshoot:** done. `demo/` records the Oct 15 video again, with ? Why and Then and Now added, and replaces `tools/launch` and `tools/director`. I accepted the final on Oct 28. Posts for it and the short cut of what's new are drafted in my launch folder (`whats-new.md`), not posted yet.
 - **Demo leftovers:** the demo Photos library, its import folder, `data-demo/` and a separate Claude config folder for the demo takes are still on disk. I haven't decided whether to keep them. Before the demo library is deleted, Photos must be switched back to my library (hold Option while opening Photos).
 - **Date detective:** done. 851 of 1,042 undated photos are dated; the rest are small loose groups.
