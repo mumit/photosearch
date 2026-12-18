@@ -1,5 +1,5 @@
 """Membership and browsing for one collection shared with LAN guests."""
-import re
+import hashlib, hmac, re, secrets
 from threading import Lock
 
 from . import albums, folders, startup, stories
@@ -23,8 +23,8 @@ def fixed_members(con, album, ids):
 
 
 def album_share_preview(con, aid, view, offset):
-    album = albums.album_with_identity(aid)
-    mode, snapshot = album_grant(aid, album["collection_id"])
+    album = albums.load_album(aid)
+    mode, snapshot = album_grant(aid, album.get("collection_id"))
     matches = albums.album_members(con, album)
     current = fixed_members(con, album, snapshot) if mode == "fixed" else matches if mode == "live" else []
     current_ids, match_ids = set(current), set(matches)
@@ -54,6 +54,7 @@ class FamilyShare:
         self.fixed_album = fixed_album
         self.fixed = None
         self.revision = self.cached = None
+        self.browser_key = secrets.token_bytes(32)
 
     def close(self):
         with self.lock:
@@ -105,6 +106,22 @@ class FamilyShare:
         # data_version is relative to a single connection. A smart album can change when the index changes.
         version = self.con.execute("pragma data_version").fetchone()[0] if self.kind == "album" else None
         return file, version
+
+    def browser_revision(self):
+        """An opaque change signal without ranking an album or revealing local source metadata."""
+        try:
+            if self.kind == "photos-album":
+                self.collection()
+                with self.lock:
+                    stamp = self.revision
+            else:
+                with self.lock:
+                    stamp, _ = self.source_revision()
+                    self.saved_collection()
+        except (LookupError, OSError, ValueError, TypeError, AttributeError) as ex:
+            raise LookupError("the shared collection is unavailable") from ex
+        # The index generation is reported separately. Changes such as a new Love don't reset the page.
+        return hmac.new(self.browser_key, repr(stamp).encode(), hashlib.sha256).hexdigest()
 
     def load(self):
         if self.kind == "album":
@@ -162,4 +179,6 @@ class FamilyShare:
             info = photo_info(con, ids)
             hits = [info[u] for u in ids if u in info]
         items = [dict(uuid=p["uuid"], kind=p["kind"], caption=collection[p["uuid"]]) for p in hits[:PAGE_SIZE]]
+        if self.collection() != (title, collection) or len(indexed_ids(con, [p["uuid"] for p in items])) != len(items):
+            raise LookupError("the shared collection changed while browsing")
         return dict(title=title, items=items, more=len(hits) > PAGE_SIZE)

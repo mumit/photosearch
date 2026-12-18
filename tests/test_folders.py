@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 
 from photosearch import folders, index, photos_app, store
+from photosearch.images import indexed_preview
 
 
 def photo(path, when=None, offset=None, gps=None, color=(200, 120, 40), size=(64, 48)):
@@ -61,6 +62,22 @@ def test_a_files_id_follows_its_content(folder):
     again = store.photos_db(str(folder)).photos()
     assert {p.uuid for p in again} == first
     assert next(p for p in again if p.path.endswith("renamed.jpg")).albums == ["Lisbon 2025"]
+
+
+def test_folder_preview_survives_identical_replacement_only(folder):
+    asset = next(p for p in store.photos_db(str(folder)).photos() if p.path.endswith("beach.jpg"))
+    source, _, evidence = index.asset_source(asset)
+    revision = json.dumps(evidence)
+    assert indexed_preview(source, revision, verified_only=True) == source
+
+    replacement = folder / "replacement.jpg"
+    shutil.copyfile(source, replacement)
+    replacement.replace(source)
+    assert indexed_preview(source, revision, verified_only=True) == source
+
+    photo(replacement, color=(0, 0, 255))
+    replacement.replace(source)
+    assert indexed_preview(source, revision) is None
 
 
 def test_rescans_read_only_new_files(folder, monkeypatch):

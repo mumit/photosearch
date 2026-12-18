@@ -13,13 +13,13 @@ function dateRange(a, b) {
 }
 function poster(x, acts = false) {
   const by = x.private ? "Private story" : { agent: `✨ by ${esc(x.agent || "an AI agent")}`, claude: "✨ by Claude", you: "✏️ by you" }[x.made_by];
-  const year = x.kind === "year", next = +x.id + 1;
+  const year = x.kind === "year", next = +x.id + 1, id = urlSegment(x.id);
   const days = x.private ? (x.kept_day ? dateRange(x.kept_day, x.kept_day) + " · " : "") : x.kind === "trip" ? dateRange(x.start, x.end) + " · "
-    : x.kind === "own" ? (x.start.slice(0, 4) === x.end.slice(0, 4) ? dateRange(x.start, x.end) : `${x.start.slice(0, 4)}–${x.end.slice(0, 4)}`) + " · " : "";
-  return `<a class="poster ${year ? "year" : ""}" href="/review/${x.id}" target="_blank" title="${x.made_by ? "play" : "make & play"}">
-    ${x.cover ? `<img loading="lazy" src="${assetUrl(`/thumb/${x.cover}.jpg`)}" alt="">` : ""}
+    : x.kind === "own" ? (x.start.slice(0, 4) === x.end.slice(0, 4) ? dateRange(x.start, x.end) : `${esc(x.start.slice(0, 4))}–${esc(x.end.slice(0, 4))}`) + " · " : "";
+  return `<a class="poster ${year ? "year" : ""}" href="/review/${id}" target="_blank" rel="noopener" title="Play story">
+    ${x.cover ? `<img loading="lazy" src="${assetUrl(mediaSrc("thumb", x.cover))}" alt="">` : ""}
     ${by && !year ? `<span class="by">${by}${x.edited ? ", edited" : ""}</span>` : ""}
-    ${acts ? `<span class="pacts">${x.made_by ? `<span data-go="/review/${x.id}?download=1" title="download, to send to family">⤓</span><span data-go="/book/${x.id}.pdf" title="a photo book to print (PDF)">📖</span>` : ""}${year ? `<span data-go="/calendar/${next}.pdf?from=${x.id}" title="a ${next} wall calendar to print (PDF): each month a photo from that month of ${x.id}">📅</span>` : ""}<span data-go="#edit/${x.id}" title="edit">✎</span></span>` : ""}
+    ${acts && SERVER.local ? `<span class="pacts">${x.made_by ? `<span data-export="/review/${id}?download=1" title="download, to send to family">⤓</span><span data-export="/book/${id}.pdf" title="a photo book to print (PDF)">📖</span>` : ""}${year ? `<span data-export="/calendar/${next}.pdf?from=${id}" title="a ${next} wall calendar to print (PDF): each month a photo from that month of ${id}">📅</span>` : ""}<span data-go="#edit/${id}" title="edit">✎</span></span>` : ""}
     <div class="pt"><h3>${esc(x.title)}</h3><small>${days}${x.photos.toLocaleString()} photos${by && year ? " · " + by : ""}</small></div>
   </a>`;
 }
@@ -30,8 +30,8 @@ views.stories = async () => {
   const own = r.filter(x => x.kind === "own");
   const lead = own.find(x => x.cover) || r.find(x => x.cover);
   $("storylead").hidden = !lead;
-  $("storylead").innerHTML = lead ? `<a href="/review/${lead.id}" target="_blank" rel="noopener">
-    <img src="/thumb/${lead.cover}.jpg" alt="">
+  $("storylead").innerHTML = lead ? `<a href="/review/${urlSegment(lead.id)}" target="_blank" rel="noopener">
+    <img src="${mediaSrc("thumb", lead.cover)}" alt="">
     <span>▶ Play ${esc(lead.title)}</span></a>` : "";
   $("ownsec").hidden = !own.length;
   $("own").innerHTML = own.map(x => poster(x, true)).join("");
@@ -39,11 +39,25 @@ views.stories = async () => {
   $("years").innerHTML = r.filter(x => x.kind === "year").map(x => poster(x, true)).join("");
 };
 loadStories.fresh = async () => (await api("/api/stories")).results;  // edits change titles and authors
-// links inside a poster link: open their own target, not the slideshow
-document.addEventListener("click", e => {
-  const a = e.target.closest(".pacts [data-go]"); if (!a) return;
+// A poster action opens the editor or downloads a file created by an explicit POST.
+document.addEventListener("click", async e => {
+  const a = e.target.closest(".pacts [data-go], .pacts [data-export]"); if (!a) return;
   e.preventDefault(); e.stopPropagation();
-  location.href = a.dataset.go;
+  if (a.dataset.go) { location.hash = a.dataset.go; return; }
+  if (a.getAttribute("aria-busy") === "true") return;
+  a.setAttribute("aria-busy", "true");
+  try {
+    const res = await fetch(a.dataset.export, { method: "POST", headers: {"content-type": "application/json"}, body: "{}" });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "The export could not be made.");
+    const filename = res.headers.get("content-disposition")?.match(/filename="([\w.-]+)"/i)?.[1];
+    const file = await res.blob(), link = document.createElement("a");
+    const url = URL.createObjectURL(file);
+    link.href = url;
+    link.download = filename || (file.type === "application/pdf" ? "photosearch.pdf" : "photosearch.html");
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch (e) { alert(e.message); }
+  finally { a.removeAttribute("aria-busy"); }
 }, true);
 
 /* ---------- story editor ---------- */
@@ -144,7 +158,7 @@ addEventListener("pagehide", () => {
 function renderEdit() {
   const s = E.story;
   for (const f of ["title", "intro", "outro"]) $("ed" + f).value = s[f] || "";
-  $("edplay").href = `/review/${s.id}`;
+  $("edplay").href = `/review/${urlSegment(s.id)}`;
   $("edundo").disabled = !E.undo.length;
   $("edchapters").innerHTML = s.chapters.map((c, ci) => `
     <div class="ch" data-ch="${ci}">
@@ -158,7 +172,7 @@ function renderEdit() {
       <div class="strip">
         ${c.photos.map((p, i) => `
           <figure draggable="true" data-i="${i}">
-            <img src="/thumb/${p.uuid}.jpg" loading="lazy" alt="" draggable="false">
+            <img src="${mediaSrc("thumb", p.uuid)}" loading="lazy" alt="" draggable="false">
             <div class="tools"><button data-a="left" title="earlier">←</button><span class="sp"></span>
               <button data-a="swap" title="swap for a similar photo">↻</button><button data-a="del" title="remove">✕</button>
               <span class="sp"></span><button data-a="right" title="later">→</button></div>
@@ -477,7 +491,7 @@ function renderPick(what) {
   const have = used();
   $("pickstatus").textContent = E.found.length ? `${E.found.length} ${what} · dimmed ones are already in the story` : `no ${what}`;
   $("pickgrid").innerHTML = E.found.map((p, k) => `<figure data-k="${k}" class="${have.has(p.uuid) ? "used" : ""}">
-    <img src="/thumb/${p.uuid}.jpg" loading="lazy" alt=""><small>${shortDate(p.date)}${p.place ? " · " + esc(p.place.split(",")[0]) : ""}</small></figure>`).join("");
+    <img src="${mediaSrc("thumb", p.uuid)}" loading="lazy" alt=""><small>${shortDate(p.date)}${p.place ? " · " + esc(p.place.split(",")[0]) : ""}</small></figure>`).join("");
 }
 $("pickgrid").onclick = e => {
   const fig = e.target.closest("figure"); if (!fig || fig.classList.contains("used") || !E.pick) return;

@@ -25,6 +25,7 @@ from pathlib import Path
 
 from . import embed, startup, states, watch
 from .config import DATA
+from .shared import atomic_write
 from .store import coverage, db, index_library, other_indexes, photos_db, register, visible_photos
 from .index import cmd_index, cmd_thumbs
 from .search import search, similar
@@ -84,7 +85,8 @@ def cmd_review(a):
         if need := [u for u in story_uuids(r) if needs_fetch(con, u)]:
             print(f"fetching full-size copies of {len(need)} photos from iCloud…")
             fetch_large(con, need, log=print)
-        Path(a.export).write_text(render_review(con, r, embed=True))
+        with atomic_write(a.export, "w") as f:
+            f.write(render_review(con, r, embed=True))
         print(f"wrote {a.export} ({Path(a.export).stat().st_size / 1e6:.1f} MB): one file, opens in any browser")
 
 

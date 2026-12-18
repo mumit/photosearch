@@ -10,10 +10,10 @@ import numpy as np
 from . import embed, folders
 from .config import DIM, MODEL, THUMB_PX
 from .dates import apply as apply_dates
-from .shared import held
+from .shared import held, managed_path, private_directory
 from .store import (bump_generation, db, default_library, index_library, library_stamp, media_root, other_indexes,
                     record_library_scan, register, scan_library)
-from .images import open_image, verify_jpeg
+from .images import file_revision, indexed_preview, open_image, save_jpeg, verify_jpeg
 from .text import read_all as read_text
 from .videos import embed_videos, remove_frames
 
@@ -71,22 +71,12 @@ def best_local_image(p):
     return None
 
 
-def file_revision(path):
-    """Identify a local revision independently of its name. Moving it can change ctime."""
-    if path:
-        try:
-            st = Path(path).stat()
-            return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns]
-        except FileNotFoundError:
-            pass
-    return None
-
-
 def asset_source(p):
     """The source path, the image to read, and the evidence for its current revision."""
     if isinstance(p, folders.File):
         # Generating a RAW or video preview must wait until any superseded cache is removed.
-        return p.path, None, {"digest": p.digest}
+        return p.path, None, {"digest": p.digest, "preview": p.file_revision
+                              if p.isphoto and Path(p.path).suffix.lower() in folders.PILLOW else None}
     edited = getattr(p, "hasadjustments", False)
     source = getattr(p, "path_edited" if edited else "path", None)
     sidecar = getattr(p, "adjustments_path", None) if edited else None
@@ -108,7 +98,8 @@ def updated_revision(prior, current):
     """Compare the evidence available on both scans, remembering a preview that just went offline."""
     if prior:
         before = json.loads(prior)
-        changed = any(v is not None and before.get(k) is not None and v != before[k] for k, v in current.items())
+        changed = any(v is not None and before.get(k) is not None and v != before[k] for k, v in current.items()
+                      if k != "preview" or "digest" not in current)
         current = dict(before, **{k: v for k, v in current.items() if v is not None})
         return json.dumps(current, sort_keys=True), changed
     return json.dumps(current, sort_keys=True), False
@@ -241,12 +232,14 @@ def reconcile(con, pdb, library, stamp, lib, sources, done, *, retry_only=False)
                 bump_generation(con)
             apply_dates(con)  # keep my dates in the same commit, so no reader sees the placeholders
         # The new membership is already in effect if clearing the files fails. The next scan retries cleanup.
+        faces = managed_path(media, "faces")
+        for crop in faces.glob("*.jpg"):
+            if crop.name[:36] in expired_media and crop.name[36:37] == "-":
+                crop.unlink(missing_ok=True)
         for u in expired_media:
             for directory, suffix in (("thumbs", ".jpg"), ("thumbs", ".part.jpg"), ("large", ".jpg"), ("large", ".part"),
                                       ("previews", ".jpg"), ("previews", ".part.jpg")):
-                (media / directory / f"{u}{suffix}").unlink(missing_ok=True)
-            for crop in (media / "faces").glob(f"{u}-*.jpg"):
-                crop.unlink(missing_ok=True)
+                (managed_path(media, directory) / f"{u}{suffix}").unlink(missing_ok=True)
             remove_frames(con, u)
         with con:
             con.execute("delete from meta where key='visibility_cleanup'")
@@ -299,13 +292,13 @@ def index(con, a, *, staging=False):
     if quick and embed.VISION_TOKENS != 280:
         sys.exit("--quick is for an index at the default 280 vision tokens")
     media = media_root(con)
-    thumbs, previews = media / "thumbs", media / "previews"
+    thumbs, previews = (managed_path(media, name) for name in ("thumbs", "previews"))
     for p in lib.values():
         if isinstance(p, folders.File):
             p.preview_dir = previews
     sources = {u: asset_source(p) for u, p in lib.items()}
     done = reconcile(con, pdb, library, stamp, lib, sources, done, retry_only=retry)
-    thumbs.mkdir(parents=True, exist_ok=True)
+    private_directory(thumbs, restrict_existing=True)
     pending = lib.keys() - done
     if skipped_mode:
         skipped_ids = due_skips(con) if skipped_mode == "due" else {
@@ -340,26 +333,24 @@ def index(con, a, *, staging=False):
         nonlocal n
         if not batch:
             return
-        vecs = m.encode([{"image": im} for _, im, _ in batch], batch_size=len(batch),
+        vecs = m.encode([{"image": im} for _, im, _, _ in batch], batch_size=len(batch),
                         normalize_embeddings=True).astype(np.float32)
         if vecs.shape != (len(batch), DIM) or not np.isfinite(vecs).all():
             raise ValueError("the model returned invalid photo embeddings")
         if quick:
             vecs = vecs - shift
         with held("asset-media"), con:
-            for (p, im, src), v in zip(batch, vecs):
+            for (p, im, src, preview_stamp), v in zip(batch, vecs):
                 source, _, observed = sources[p.uuid]
-                revision, _ = updated_revision(None, observed)
+                revision, _ = updated_revision(None, dict(observed, preview=preview_stamp))
                 th = im.copy(); th.thumbnail((THUMB_PX, THUMB_PX))
-                dest = thumbs / f"{p.uuid}.jpg"
-                part = dest.with_suffix(".part.jpg")
-                th.save(part, quality=82); part.replace(dest)
+                save_jpeg(th, managed_path(thumbs, f"{p.uuid}.jpg"), quality=82)
                 con.execute(f"insert or replace into photos (uuid, {META_COLS}, src, vec, quick, source_path, revision) "
                             f"values ({','.join('?' * (N_META + 6))})",
                             (p.uuid, *meta(p), src, v.tobytes(), 1 if quick else None, source, revision))
                 con.execute("delete from skipped where uuid=?", (p.uuid,))
             bump_generation(con)
-            apply_dates(con, [p.uuid for p, _, _ in batch])  # a restored photo may already have a date I chose
+            apply_dates(con, [p.uuid for p, _, _, _ in batch])  # a restored photo may already have a date I chose
         n += len(batch); batch.clear()
         rate = n / (time.time() - t0)
         print(f"\r{n}/{len(todo)}  {rate:.1f}/s  eta {(len(todo)-n)/max(rate,1e-9)/60:.0f} min  skipped {skipped}   ",
@@ -379,7 +370,15 @@ def index(con, a, *, staging=False):
         if not src:
             skip(p, UNAVAILABLE); continue
         try:
-            batch.append((p, open_image(src), src))
+            expected = sources[p.uuid][2].get("preview")
+            with_ctime = bool(expected and len(expected) == 5)
+            stamp_before = file_revision(src, with_ctime=with_ctime)
+            if stamp_before is None or (expected is not None and expected != stamp_before):
+                skip(p, UNAVAILABLE); continue
+            im = open_image(src)
+            if file_revision(src, with_ctime=with_ctime) != stamp_before:
+                skip(p, UNAVAILABLE); continue
+            batch.append((p, im, src, stamp_before))
         except (FileNotFoundError, PermissionError):
             skip(p, UNAVAILABLE); continue
         except Exception as ex:
@@ -415,12 +414,12 @@ def cmd_thumbs(a):
 def rebuild_thumbs(con):
     """Repair absent or corrupt JPEGs and resize smaller ones when a better source is available."""
     rebuilt, failed, t0 = 0, 0, time.time()
-    rows = con.execute("select uuid, src from photos").fetchall()
+    rows = con.execute("select uuid, src, revision from photos").fetchall()
     media = media_root(con)
-    thumbs = media / "thumbs"
-    thumbs.mkdir(parents=True, exist_ok=True)
-    for i, (u, src) in enumerate(rows, 1):
-        th = thumbs / f"{u}.jpg"
+    thumbs = managed_path(media, "thumbs")
+    private_directory(thumbs, restrict_existing=True)
+    for i, (u, src, revision) in enumerate(rows, 1):
+        th = managed_path(thumbs, f"{u}.jpg")
         try:
             have = max(verify_jpeg(th))
         except (OSError, ValueError):
@@ -428,7 +427,7 @@ def rebuild_thumbs(con):
         if have >= THUMB_PX:
             continue
         im, error = None, None
-        for path in (media / "large" / f"{u}.jpg", src):
+        for path in (managed_path(media, "large", f"{u}.jpg"), indexed_preview(src, revision)):
             try:
                 if not path or not Path(path).is_file():
                     continue
@@ -445,16 +444,13 @@ def rebuild_thumbs(con):
                 failed += 1
                 print(f"\n  could not repair {u}: {error or 'no readable source on this Mac'}")
         elif max(im.size) > have:
-            part = th.with_suffix(".part.jpg")
             try:
                 with held("asset-media"):
-                    im.save(part, quality=82)
-                    part.replace(th)
+                    save_jpeg(im, th, quality=82)
                 rebuilt += 1
             except OSError as ex:
                 failed += 1
                 print(f"\n  could not write {u}: {ex}")
-                part.unlink(missing_ok=True)
         if i % 200 == 0:
             print(f"\r{i}/{len(rows)}  rebuilt {rebuilt}", end="", flush=True)
     print(f"\rrebuilt {rebuilt} of {len(rows)} thumbnails in {(time.time() - t0) / 60:.1f} min")

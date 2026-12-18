@@ -1,7 +1,7 @@
 """`serve --lan`: phones and tablets on the home Wi-Fi get in with the family passcode, and only then.
 
 The HTTP tests connect through this Mac's own Wi-Fi address, so the server sees a device that isn't this Mac."""
-import json, os, stat, time
+import base64, json, os, stat, time
 
 import pytest
 
@@ -20,8 +20,9 @@ def access():
 
 
 def test_passcode_looks_like_words_and_a_number(access):
-    a, b, n = access.st["passcode"].split("-")
-    assert a in lan.WORDS and b in lan.WORDS and 10 <= int(n) <= 99
+    *words, number = access.st["passcode"].split("-")
+    assert len(words) == 4 and all(word in lan.WORDS for word in words)
+    assert len(number) == 3 and number.isascii() and number.isdigit()
 
 
 def test_passcode_file_is_private(access):
@@ -29,8 +30,8 @@ def test_passcode_file_is_private(access):
 
 
 def test_typing_is_forgiving(access):
-    a, b, n = access.st["passcode"].split("-")
-    assert access.sign_in("1.2.3.4", f"  {a.title()} {b.upper()}  {n} ")
+    code = access.st["passcode"].replace("-", "  ").upper()
+    assert access.sign_in("1.2.3.4", f"  {code} ")
 
 
 def test_sessions(access):
@@ -39,11 +40,27 @@ def test_sessions(access):
     assert not access.signed_in(f"ps_session={token}x") and not access.signed_in("ps_session=") and not access.signed_in(None)
     assert lan.LanAccess(8765).signed_in(f"ps_session={token}")  # kept across restarts
     assert not lan.LanAccess(8765, new=True).signed_in(f"ps_session={token}")  # --new-passcode signs everyone out
+    assert not access.signed_in(f"ps_session={token}")  # running servers lose access too
+
+
+def test_session_replacement_and_expiry(access, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    code = access.st["passcode"]
+    first = access.sign_in("1.2.3.4", code)
+    replaced = access.sign_in("1.2.3.4", code, cookies=f"ps_session={first}")
+    assert not access.signed_in(f"ps_session={first}")
+    assert access.signed_in(f"ps_session={replaced}")
+    assert not access.signed_in(f"ps_session={replaced}; ps_session={replaced}")
+    assert replaced not in lan.LAN_FILE.read_text()
+    assert json.loads(lan.LAN_FILE.read_text())["sessions"] == {lan.token_digest(replaced): int(now[0]) + lan.SESSION_AGE}
+    now[0] += lan.SESSION_AGE
+    assert not access.signed_in(f"ps_session={replaced}")
 
 
 def test_wrong_guesses_lock_that_device_out_for_longer_each_time(access, monkeypatch):
     now = [1000.0]
-    monkeypatch.setattr(time, "time", lambda: now[0])
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
     for _ in range(4):
         with pytest.raises(PermissionError, match="not it"):
             access.sign_in("1.2.3.4", "wrong")
@@ -144,11 +161,17 @@ def test_a_made_up_cookie_doesnt_work(srv):
     assert phone(srv, "GET", "/api/people", cookie="ps_session=guess")[0] == 401
 
 
-@needs_wifi
-def test_the_mac_itself_needs_no_passcode_and_is_shown_it(srv):
+def test_the_mac_can_pair_from_the_phone_panel(srv):
     status, _, body = srv.get("/")
     server = json.loads(body.decode().split("const SERVER = ", 1)[1].split(";</script>", 1)[0])
-    assert server["local"] and server["lan"] == dict(url=f"http://{IP}:{srv.port}", code=srv.passcode)
+    assert status == 200 and server["local"] and server["lan"] == dict(url=f"http://{IP}:{srv.port}")
+    assert srv.passcode.encode() not in body
+    assert srv.get("/api/lan_pairing")[0] == 405
+    assert srv.post("/api/lan_pairing", {}, headers={"Origin": None})[0] == 403
+    pair = srv.json("/api/lan_pairing", {})
+    assert pair["url"] == server["lan"]["url"] and pair["code"] == srv.passcode
+    pytest.importorskip("Quartz")
+    assert base64.b64decode(pair["qr"]).startswith(b"\x89PNG\r\n\x1a\n")
 
 
 @needs_wifi

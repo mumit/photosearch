@@ -1,16 +1,18 @@
 """The smart search box: filters (photo or video, season, dates, no people, no selfies) read out of plain words. With a
 TypeSafe key Jev can read them. Local-only mode and provider errors use keyword rules on this Mac. On 40 searches
 their author never saw, the rules got 196 of 200 answers right and Jev 198 (FINDINGS.md, Smart search without Jev)."""
-import functools, json, os, re
+import json, os, re, urllib.request
 from calendar import monthrange
-from collections import Counter
+from collections import defaultdict
 from datetime import date, timedelta
+from unicodedata import category, normalize
 
 from .config import ROOT
 from .search import SEASONS
-from .text import quoted
+from .text import split_quotes
 
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
+JEV_RESPONSE_MAX = 256 * 1024
 # Cut-offs picked on 20 labelled queries, then checked on 20 fresh ones (95/100 answers right).
 NO_PEOPLE_P, NO_SELFIES_P, CHOICE_P = 0.7, 0.85, 0.6
 JEV_QUESTIONS = {
@@ -49,21 +51,47 @@ def jev_enabled(requested=False):
     return not local_only(requested) and bool(jev_key())
 
 
-def ask_jev(text):
+class NoJevRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise OSError("Jev returned a redirect")
+
+
+def jev_request(state, questions):
+    """Send only the given state and questions to the configured Jev endpoint."""
     key = None if local_only() else jev_key()
     if not key:
         raise ValueError("Jev is disabled or has no API key")
-    return _ask_jev(text, key)
-
-
-@functools.lru_cache(maxsize=256)
-def _ask_jev(text, key):
-    import urllib.request
     req = urllib.request.Request(JEV_URL, method="POST", headers={"Authorization": f"Bearer {key}",
                                                                   "Content-Type": "application/json"},
-                                 data=json.dumps(dict(model="jev-latest", state=text, questions=JEV_QUESTIONS)).encode())
-    with urllib.request.urlopen(req, timeout=4) as r:
-        return json.load(r)["answers"]
+                                 data=json.dumps(dict(model="jev-latest", state=state, questions=questions)).encode())
+    with urllib.request.build_opener(NoJevRedirects()).open(req, timeout=4) as response:
+        data = response.read(JEV_RESPONSE_MAX + 1)
+    if len(data) > JEV_RESPONSE_MAX:
+        raise ValueError("Jev response is too large")
+    answers = json.loads(data)["answers"]
+    return {name: check_answer(answers[name], question) for name, question in questions.items()}
+
+
+def probability(value):
+    if type(value) not in (int, float) or not 0 <= value <= 1:
+        raise ValueError("Jev returned an invalid probability")
+    return value
+
+
+def check_answer(answer, question):
+    if question["type"] == "noul":
+        return {"noul": probability(answer["noul"])}
+    choice = answer["choice"]
+    if choice not in question["criteria"]:
+        raise ValueError("Jev returned an unknown choice")
+    return {"choice": choice, "confidence": probability(answer.get("confidence", 1))}
+
+
+def ask_jev(text):
+    text = provider_text(text)
+    if not text:
+        raise ValueError("Jev needs unquoted search words with unambiguous quotation marks")
+    return jev_request(text, JEV_QUESTIONS)
 
 
 # The keyword rules (experiments/smart-search/ has the first version, as measured). Change them only with a new set of
@@ -127,24 +155,50 @@ def read_words(text, today=None):
                 no_people=dict(noul=float(_no_people(text))), no_selfies=dict(noul=float(_no_selfies(text))))
 
 
-def mask(con, text):
-    """Replace indexed tags and unambiguous first names in the submitted text."""
+def name_normalize(value):
+    value = normalize("NFKC", value).translate(str.maketrans("’‘‐‑", "''--"))
+    return " ".join("".join(c for c in value if category(c) != "Cf").split())
+
+
+def name_mask(con):
+    """Prepare a mask for tagged names and first names in this library."""
     people = sorted({p for (j,) in con.execute("select distinct persons from photos") for p in json.loads(j) if p.split()},
                     key=lambda name: (-len(name), name))
-    if not people:
-        return [], text
-    firsts = Counter(p.split()[0].lower() for p in people)
-    aliases = [(p, p) for p in people]
-    aliases += [(p.split()[0], p) for p in people if len(p.split()) > 1 and firsts[p.split()[0].lower()] == 1]
-    pattern = re.compile("|".join(rf"\b({re.escape(name)})\b" for name, _ in aliases), re.I)
-    found = set()
+    aliases = defaultdict(set)
+    for person in people:
+        if name := name_normalize(person).casefold():
+            aliases[name].add(person)
+            aliases[name.split()[0]].add(person)
+    if not aliases:
+        return lambda text: ([], text)
+    names = sorted(aliases, key=lambda name: (-len(name), name))
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, names)) + r")(?!\w)")
 
-    def replace(match):
-        found.add(aliases[match.lastindex - 1][1])
-        return "someone"
+    def redact(text):
+        text = name_normalize(text)
+        offsets = [i for i, c in enumerate(text) for _ in c.casefold()] + [len(text)]
+        found, parts, start = set(), [], 0
+        for match in pattern.finditer(text.casefold()):
+            matches = aliases[match[0]]
+            if len(matches) == 1:
+                found.update(matches)
+            parts.extend((text[start:offsets[match.start()]], "someone"))
+            start = offsets[match.end()]
+        parts.append(text[start:])
+        return [p for p in people if p in found], "".join(parts)
 
-    masked = pattern.sub(replace, text)
-    return [p for p in people if p in found], masked
+    return redact
+
+
+def mask(con, text):
+    """Mask names and return the people identified unambiguously for local filtering."""
+    return name_mask(con)(text)
+
+
+def provider_text(text):
+    """Use only unquoted words from a query whose quotation marks are unambiguous."""
+    _, words, safe = split_quotes(text)
+    return words if safe else ""
 
 
 def last_two(season, today):
@@ -165,15 +219,15 @@ def parse_query(con, text, today=None, reader="auto", local=False):
     searches and provider errors. reader="rules" or "jev" selects a provider for evals, where a disabled or failed
     Jev raises an error."""
     today = today or date.today()
-    _, text = quoted(text)
+    _, text, safe = split_quotes(text)
     found, masked = mask(con, text) if text else ([], "")
     a, by = None, "rules"
     if reader == "jev":
         if not jev_enabled(local):
             raise ValueError("Jev is disabled or has no API key")
-        if masked:
+        if masked and safe:
             a, by = ask_jev(masked), "jev"
-    elif masked and reader == "auto" and jev_enabled(local):
+    elif masked and safe and reader == "auto" and jev_enabled(local):
         try:
             a, by = ask_jev(masked), "jev"
         except Exception:  # offline, a bad key, a rate limit: the rules still read it

@@ -21,7 +21,8 @@ import numpy as np
 
 from . import embed
 from .config import DATA, DIM, THUMB_PX
-from .shared import held, user_held
+from .images import open_image, save_jpeg
+from .shared import held, managed_path, private_directory, user_held
 from .store import bump_generation, cache_revision, indexed, media_root, visible_asset
 
 FRAMES = DATA / "frames"  # FRAMES/<uuid>/<seconds>.jpg, for showing the moment
@@ -42,30 +43,44 @@ def forget(con, uuid):
 
 
 def remove_frames(con, uuid):
+    root = managed_path(media_root(con), "frames")
+    if Path(uuid).name != uuid or uuid in ("", ".", ".."):
+        raise ValueError("invalid photo ID")
+    directory = root / uuid
     try:
-        shutil.rmtree(media_root(con) / "frames" / uuid)
+        if directory.is_symlink():
+            directory.unlink()
+        else:
+            shutil.rmtree(directory)
     except FileNotFoundError:
         pass
 
 
+VIDEO_FORMATS = "mov,mp4,m4a,3gp,3g2,mj2,avi,mpeg,mpegvideo,mpegts,mpegtsraw,m4v,matroska,webm,asf,flv"
+
+
+def ffmpeg_input(path):
+    """Use a local video file and demuxers that do not interpret playlists."""
+    source = Path(path).resolve(strict=True)
+    if not source.is_file():
+        raise ValueError("video source is not a regular file")
+    return ["-protocol_whitelist", "file", "-format_whitelist", VIDEO_FORMATS, "-i", str(source)]
+
+
 def sound_of(path):
     """Mono 16 kHz samples as float32 in [-1, 1]; empty if the video has no sound."""
-    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"],
+    r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *ffmpeg_input(path), "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"],
                        capture_output=True)
     return np.frombuffer(r.stdout, np.int16).astype(np.float32) / 32768
 
 
 def frames_of(path):
     """[(seconds, image)], a frame every FRAME_EVERY seconds from the start."""
-    from PIL import Image
     with tempfile.TemporaryDirectory() as tmp:
-        subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vf",
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *ffmpeg_input(path), "-vf",
                         f"fps=1/{FRAME_EVERY}:start_time=0:round=down:eof_action=pass,scale={FRAME_EMBED_PX}:{FRAME_EMBED_PX}:force_original_aspect_ratio=decrease",
                         "-q:v", "3", f"{tmp}/%05d.jpg"], check=True)
-        out = []
-        for i, f in enumerate(sorted(Path(tmp).glob("*.jpg"))):
-            im = Image.open(f); im.load(); out.append((i * FRAME_EVERY, im.convert("RGB")))
-        return out
+        return [(i * FRAME_EVERY, open_image(f, FRAME_EMBED_PX)) for i, f in enumerate(sorted(Path(tmp).glob("*.jpg")))]
 
 
 def windows(x):
@@ -86,9 +101,13 @@ def embed_video(con, uuid, path):
     rows = []
     if fr:
         V = m.encode([im for _, im in fr], batch_size=8, normalize_embeddings=True).astype(np.float32)
-        d = media_root(con) / "frames" / uuid; d.mkdir(parents=True, exist_ok=True)
+        frames = managed_path(media_root(con), "frames")
+        d = managed_path(frames, uuid)
+        for directory in (frames, d):
+            private_directory(directory, restrict_existing=True)
         for (t, im), v in zip(fr, V):
-            im.thumbnail((THUMB_PX, THUMB_PX)); im.save(d / f"{t}.jpg", quality=80)
+            im.thumbnail((THUMB_PX, THUMB_PX))
+            save_jpeg(im, managed_path(d, f"{t}.jpg"), quality=80)
             rows.append((uuid, "frame", t, v.tobytes()))
     if so:
         V = m.encode([{"audio": {"array": x, "sampling_rate": RATE}} for _, x in so], batch_size=4,
@@ -123,7 +142,14 @@ def downloads(uuids, tmp):
             u, _, rest = line.rstrip("\n").partition(" ")
             if u in batch and u not in seen:
                 seen.add(u)
-                yield (u, rest[3:], None) if rest.startswith("ok ") else (u, None, rest)
+                if rest.startswith("ok "):
+                    exported = Path(rest[3:]).resolve()
+                    if exported.is_relative_to(Path(tmp).resolve()) and exported.is_file():
+                        yield u, exported, None
+                    else:
+                        yield u, None, "the download did not return a local export"
+                else:
+                    yield u, None, rest
         proc.wait()
         left = [u for u in batch if u not in seen]
         if left:  # it crashed on the first of these; the others go to a new process
@@ -141,7 +167,8 @@ def cmd_download_videos(a):
         if not p or not visible_asset(p):
             continue
         try:
-            d = Path(a.dir) / u; d.mkdir(parents=True, exist_ok=True)
+            d = managed_path(Path(a.dir), u)
+            private_directory(d)
             # the original, even of an edited video: PhotoKit rendering an edit crashed the process every time
             with user_held("photokit"):
                 r = PhotoExporter(p).export(str(d), options=ExportOptions(download_missing=True, use_photokit=True,
@@ -323,6 +350,6 @@ def frame_list(con, uuid):
     """The seconds at which a video has a kept frame, for flipping through it."""
     if not indexed(con, uuid):
         return []
-    frames = media_root(con) / "frames"
+    frames = managed_path(media_root(con), "frames", uuid)
     return [int(r[0]) for r in con.execute("select t from clips where uuid=? and kind='frame' order by t", (uuid,))
-            if (frames / uuid / f"{int(r[0])}.jpg").exists()]
+            if managed_path(frames, f"{int(r[0])}.jpg").is_file()]

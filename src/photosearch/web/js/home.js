@@ -82,7 +82,7 @@ function heroShow(k) {
   const x = HOME.slides[k], el = $("hslides").children[k];
   const img = el.querySelector("img");
   if (!img.getAttribute("src")) {
-    img.src = assetUrl(`/thumb/${x.uuid}.jpg`);
+    img.src = assetUrl(mediaSrc("thumb", x.uuid));
     el.querySelector(".hb").style.backgroundImage = `url(${img.src})`;
   }
   [...$("hslides").children].forEach((s, j) => s.classList.toggle("on", j === k));

@@ -46,7 +46,7 @@ def test_metadata_search_keeps_vector_order_and_literal_matches(tmp_path):
         assert [p["name"] for p in people.people(con)] == names
 
 
-def test_mask_deduplicates_name_lists_and_preserves_ambiguous_first_names(tmp_path):
+def test_mask_deduplicates_name_lists_and_redacts_ambiguous_first_names(tmp_path):
     with closing(store.db(tmp_path / "names.sqlite")) as con, con:
         con.executemany("insert into photos(uuid,persons) values(?,?)", (
             (str(i), json.dumps(names)) for i, names in enumerate([
@@ -54,5 +54,6 @@ def test_mask_deduplicates_name_lists_and_preserves_ambiguous_first_names(tmp_pa
             ])
         ))
         assert smartbox.mask(con, "Élodie and Élodie Roy with Moe") == (
-            ["Élodie Roy", "Moe Zeno"], "Élodie and someone with someone",
+            ["Élodie Roy", "Moe Zeno"], "someone and someone with someone",
         )
+        assert smartbox.mask(con, "E\u0301lodie at the park") == ([], "someone at the park")

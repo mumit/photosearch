@@ -7,7 +7,7 @@ or find photos that look like one you pick. Photosearch builds and searches the 
 [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) model. Use `photosearch serve --local-only`
 to keep smart search on the Mac even when a Jev key is configured.
 
-[What's new in 0.4.0 and how to upgrade](CHANGELOG.md)
+[What's new in 0.4.0 and how to upgrade](CHANGELOG.md) · [Security and privacy](docs/security.md)
 
 ![A search, ? Why, the Galaxy growing and lit up by a search, Photo Math, the map and Then and Now](docs/photosearch.gif)
 
@@ -261,7 +261,7 @@ and show as chips you can remove. On a phone, the modes move to a dock at the bo
 | **Home** | Opens on **On this day**: a slow slideshow of today's date in earlier years, most striking first, which trip you were on (with a link to its story), and ‹ › to step through other days (`photosearch today` does the same in the terminal). Below it are shelves: *Rediscover* (random photos worth another look, ↻ to shuffle), the people you've tagged, your trips, ideas to search for, the other modes, *Day by day* (a calendar of the year, each day coloured by how many photos it has; hover for its best photo, click for the day) and your years. Photos that look like documents, screenshots or ID cards are left out. |
 | **Search** | Describe a photo (in English or most other languages: *une plage au coucher du soleil* works), or a sound in a video (see [Videos](#videos-whats-heard-in-them-and-later-moments)). Results keep their shape, in rows like a photo book, sorted by best match or by date. Picking a person or place from the suggestions shows their most interesting photos. Put what you *don't* want in **without…** (e.g. "selfies"): the model is weak at "no …" inside the description. Put words in "quotes" to find them written in the photo: *"Costco" receipt*. The model reads big, clear text by itself, so quotes are for exact words and small print. Every search has its own address, so back and forward work. |
 | **People** | A page per person tagged in Photos: their best photo from every year (**▶ through the years** plays them in turn), who they're most often photographed with, their places and favourite photos. Portraits are picked by the search model as the closest thing to a close-up of a face, and shown cropped around the person's face where Photos knows it. To choose one yourself, open a photo they're tagged in and tap **👤 Portrait** (on the Mac): it's used everywhere they appear. Names anywhere (suggestions, the big photo view) lead here. |
-| **Map** | Everywhere you've been, each place as a pin showing its best photo and how many were taken there. It opens on home; chips along the bottom fly to the other regions (named like trips: "Lisbon", "Sintra & Cascais") or show everywhere. Nearby places merge until you zoom in. Tap a pin for that place's best photos, or **▶ Slideshow** them. Map tiles come from OpenStreetMap (so it needs internet); your photos never leave the Mac. |
+| **Map** | Everywhere you've been, each place as a pin showing its best photo and how many were taken there. It opens on home; chips along the bottom fly to the other regions (named like trips: "Lisbon", "Sintra & Cascais") or show everywhere. Nearby places merge until you zoom in. Tap a pin for that place's best photos, or **▶ Slideshow** them. Pins work offline. Enabling the OpenStreetMap background shares the viewed area and server address with the tile provider. |
 | **Galaxy** | Your whole library on one zoomable map, with similar photos next to each other and colored by year. Scroll to zoom, drag to pan, hover to peek. Type in the search box to see where, say, "beach" lives, and the map glides there; the faces along the bottom light up everyone's photos of one person. **▶** plays the years: the library grows from the first photo, each year's new ones standing out. The first visit takes a minute to lay out the map. |
 | **Time Machine** | Pick something that happens every year ("birthday cake", "christmas tree") and flip through the best match from each year, or follow one person (👤): their best photo each year, or just their birthdays. ▶ or space plays them in turn, slowly dissolving or as a quick **Flipbook**. |
 | **Play** | *Guess the Year*, *Guess the Place* and *Which Came First?* (two photos: tap the older one). Play alone (10 rounds, best scores kept) or add players to pass the phone around: everyone gets 5 turns and the end shows who won. **Photo Math** lives here too: start from a photo or words, then add and take away ideas, *this photo + snow − summer*. **Date Detective** asks when photos without a real date were taken, and your answer becomes their date (see [Date the undated photos](#date-the-undated-photos)). **Then and Now** shows two photos at least 4 years apart, side by side: *Same spot* (GPS within 150 m) or *Same person* (named in Photos, so it reaches back before GPS). **Judge a Test** lets you judge an experiment's blind sheets (see [Experiments](#experiments-photosearch-eval)). **Recreate This** suggests old photos worth taking again, and shows the new one beside the old (see [Recreate an old photo](#recreate-an-old-photo)). |
@@ -337,8 +337,10 @@ photos: each is described in words (when it was taken, Photos' labels, what the 
 how bright and colourful it is) and Jev says which look right, which nudges their order. That helps most with how a
 photo looks ("black and white", "a storm"), adds about a third of a second, and says when the current search was checked.
 Albums use the local ranking. TypeSafe receives the unquoted part of the query in both steps, with indexed names
-and unambiguous first names replaced by "someone". Place names and unrecognized names outside quotes can still be
-sent. Quoted words stay on the Mac and match text found in photos. The result descriptions include the month and time of day,
+and tagged first names replaced by "someone". Place names and unrecognized names outside quotes can still be
+sent. Use double quotes to match text found in photos. For example, in `museum "admit one"` the phrase
+`admit one` stays on the Mac. If quotes are nested or incomplete, both smart search steps stay local.
+The result descriptions include the month and time of day,
 Photos labels, model labels, the count of named people, image properties and flags. Photo files, stored location
 fields, stored names and text extracted by OCR are omitted from the descriptions. See [FINDINGS.md](FINDINGS.md#checking-the-first-results-with-jev).
 
@@ -399,14 +401,21 @@ keeps every literal match, plus any photos pinned by hand. A semantic album save
 its pins until you choose **Save reviewed matches** in the album. Existing semantic cutoffs are kept on upgrade.
 The updated scoring can change which items reach them, so check Guest preview before granting access again.
 
-The server prints an address like `http://192.168.4.112:8765` and a passcode like `maple-river-42` (kept in `data/lan.json`).
-On the Mac's page, the 📱 button shows a QR code: scan it with a phone camera and the phone is signed in. Or open the
-address and type the passcode. Restarting with a different collection, switching between scoped and full-library
+On the Mac, open the localhost address printed by the server. The Wi-Fi address always opens the guest view.
+Choose 📱 to see the address, family passcode and QR code. Treat the QR code like a password.
+Scan it with a phone camera to sign in. Or open the address and type the passcode.
+Restarting with a different collection, switching between scoped and full-library
 access, or adding `--new-passcode` to your serve command makes a new passcode and signs every device out. Deleting a
 shared collection closes guest access to it. To share a replacement, start the server again with that collection
-selected and use the new passcode, even if its name and address stayed the same. Upgrading from version 0.3.0
-issues a new passcode when you explicitly start an existing scoped share again. Smart albums shared with the same
-command after upgrading start with a fixed selection. Five wrong guesses lock a device out for a minute, then longer each time.
+selected and use the new passcode, even if its name and address stayed the same.
+The first LAN start after upgrading from 0.3.0 replaces the old passcode and signs devices out.
+A new sign-in lasts up to a year. Smart albums shared with the same
+command after upgrading start with a fixed selection. Five wrong guesses lock an address out for a minute, then longer each time.
+
+Guests can browse and love photos in their share. Searches from a guest stay local to Photosearch. Editing
+stories and albums, requesting originals, exporting books and judging search tests require the owner view.
+Open a story from the owner view to request sharper copies automatically. A bookmarked player uses local copies.
+A full-library share can reveal names, dates and locations. Choose a single collection when possible.
 
 In Safari, **Share → Add to Home Screen** keeps it as an app with its own icon, full screen. With full-library access,
 a spare iPad makes a good photo frame: open 🖼 Photo frame and pick what it shows. *Open in Photos* only appears on the
@@ -423,8 +432,9 @@ and in the photo frame (⚙ What to show → ♥ Family picks, everyone's or one
 are kept in this index (table `picks`), not in Photos, so a phone can add them. Names aren't checked: it's for a family
 that trusts each other. On Home, *change* next to your name lets the next person pick on the same device.
 
-Good to know: the connection is plain HTTP, so the passcode and photos cross your home Wi-Fi unencrypted. That's fine on
-a home network you trust, but don't use `--lan` on public Wi-Fi. The first time, macOS may ask whether Python may
+**Use a trusted private network only.** Plain HTTP carries the passcode, cookies and pictures without transport
+encryption. Never expose this port to the internet or run behind a proxy that forwards requests to localhost.
+The first time, macOS may ask whether Python may
 accept incoming connections: allow it. Without `--lan`, the server only answers on this Mac.
 
 ### Search from the command line
@@ -473,8 +483,12 @@ Then, in a new Claude Code session, ask things like *"find photos of Sam at the 
 album"*. The agent searches, **looks at the results** on a numbered contact sheet, drops the wrong ones, and only then
 answers or builds the album. Tools: `search_photos` (with `exclude`, people, place, date and kind filters),
 `similar_photos`, `best_per_year`, `view_photos`, `library_overview`, `on_this_day`, `list_stories`, `story_highlights`, `save_story`,
-`make_album` (adds only, never removes), `make_book` and `make_calendar` (a PDF to print, written to `~/Downloads`),
+`make_album` (adds only, never removes), `make_book` and `make_calendar` (a PDF to print, written to `exports/` inside the data folder),
 and `eval_sheet` and `score_eval_sheet` for judging experiments.
+
+Set `PHOTOSEARCH_EXPORT_DIR` for the MCP server to choose a different export directory. Use a dedicated private
+folder. An agent has owner access and may forward pictures and text to its provider. Check the agent's permissions
+and data settings before connecting it.
 
 **Another agent** can use it if it:
 
@@ -514,11 +528,10 @@ photos taken near home (the morning you left).
 **Stories of any photos.** An agent can also make a story from any photos, from any years: *"make a photo book of
 Grandma for her 80th, a chapter a decade"*, *"Lily's first year"*, *"every time we went to the cabin"*. It searches the
 whole library, looks at what it finds, saves the story (under **Your stories**, with an id like
-`story-grandma-at-80`) and can print it as a photo book (`make_book`), into `~/Downloads`. Its days run from its first
+`story-grandma-at-80`) and can print it as a photo book (`make_book`), in the exports folder. Its days run from its first
 photo to its last, and **+ Add photos** in the editor searches the whole library.
 
-**✎** on a story's card opens the editor: drag photos to reorder them or move them between chapters (on a phone or
-iPad, press and hold a photo first), ↻ swap one
+**✎** on a story's card opens the editor: drag photos to reorder them or move them between chapters, ↻ swap one
 for a look-alike from the same days, ✕ remove, **+ Add photos** (that story's highlights, or search within its days),
 and edit the title, chapter titles and captions. Changes save as you go, with undo (⌘Z). Hidden or unavailable
 photos keep their places and captions in the saved story and reappear when indexed again.
@@ -599,7 +612,7 @@ Dates can only be set on the Mac, not from a phone on the Wi-Fi.
    **Remove** takes a photo off the list.
 5. **See them (✅ Done)**, side by side with the years between. **Not a match** sends a pair back to To do.
 
-The list lives in photosearch's index, never in Photos. It works over LAN sharing too, so the family can pick.
+The list lives in photosearch's index, never in Photos. Choose and confirm recreations on the Mac.
 
 If the new photo doesn't show up: check it's in Photos on the Mac and `index` has run since. Otherwise it may not
 look alike enough: a new shot needs 0.80 (`MATCH_AT` in `recreate.py`), a first guess until a real recreation is
@@ -801,7 +814,7 @@ The [CI timing comparison](FINDINGS.md#test-server-startup-on-macos) covers the 
 An installed copy keeps its index across upgrades, so a new version must still open the index an older one made.
 
 1. Update `version` in `pyproject.toml`, run `uv lock` and review [the release notes](CHANGELOG.md).
-2. Run the fast and browser suites. The fast suite includes a synthetic upgrade from 0.3.0.
+2. Complete the [security checks](docs/security.md#checks-before-publishing) and run the fast and browser suites. The fast suite includes a synthetic upgrade from 0.3.0.
 3. Build from the release commit with `uv build` in a clean checkout. Inspect the source archive and wheel.
    Install the wheel in a fresh environment and check both entry points and the packaged web page with temporary data.
 4. Tag the tested commit with the version from `pyproject.toml` prefixed by `v`. Push the release commit and tag.

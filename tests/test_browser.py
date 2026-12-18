@@ -1,6 +1,5 @@
 """Every view of the web page in headless Chrome, at desktop and phone size, against the made-up library: no JavaScript
-errors, nothing wider than the screen. Slow (a few minutes) and needs Chrome and the internet (map tiles, the
-libraries the page loads), so it only runs when asked:
+errors, nothing wider than the screen. Slow (a few minutes) and needs Chrome, so it only runs when asked:
 
     uv run pytest -m browser                          # PHOTOSEARCH_SHOTS=dir also saves a screenshot of every step
 """
@@ -13,7 +12,7 @@ from urllib.parse import urlencode, urljoin
 import numpy as np
 import pytest
 
-from photosearch import evals, lan, stories, why
+from photosearch import albums, evals, lan, stories, why
 from photosearch.search import search
 from library import axis, noise, unit
 from server import Server
@@ -158,6 +157,8 @@ def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=Fals
     profile = tempfile.mkdtemp(prefix="photosearch-chrome-")
     active_port = Path(profile) / "DevToolsActivePort"
     chrome = subprocess.Popen([CHROME, "--headless", "--disable-gpu", "--hide-scrollbars", "--remote-debugging-port=0",
+                               "--disable-background-networking", "--disable-component-update", "--no-first-run",
+                               "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
                                f"--user-data-dir={profile}", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     problems = []
     try:
@@ -220,8 +221,9 @@ def tour(url, width, height, phone, shots=None, steps=STEPS, reduced_motion=Fals
                     await cmd("Emulation.setEmulatedMedia", features=[dict(name="prefers-reduced-motion", value="reduce")])
                 await cmd("Page.enable")
                 await cmd("Page.setLifecycleEventsEnabled", enabled=True)
-                if before_load:
-                    await cmd("Page.addScriptToEvaluateOnNewDocument", source=before_load)
+                await cmd("Page.addScriptToEvaluateOnNewDocument", source="""
+                  addEventListener("securitypolicyviolation", event => console.error(event.violatedDirective, event.blockedURI));
+                """ + (before_load or ""))
                 try:
                     async with asyncio.timeout(30):
                         navigation = await cmd("Page.navigate", url=url)
@@ -366,13 +368,48 @@ def test_tour(monkeypatch, con, lib, width, height, phone):
         s.close()
 
 
-def test_family_phone_tour(lib):
+def test_owner_phone_panel_draws_the_qr_offline(monkeypatch):
+    pytest.importorskip("Quartz")
+    monkeypatch.setattr(lan, "lan_ip", lambda: "192.0.2.10")
+    s = Server(lan=True)
+    try:
+        steps = [
+            ("open the Phone panel", "if (SERVER.lan.code || $('phonebtn').hidden) throw new Error('unexpected pairing state'); "
+             "$('phonebtn').click()", 1),
+            ("check the invitation", "const qr = $('qr').querySelector('img'); "
+             "if ($('qr').hidden || !qr?.naturalWidth || !qr.src.startsWith('data:image/png;base64,')) "
+             "throw new Error('missing local QR'); "
+             "if (!$('pairingDetails').textContent.includes('192.0.2.10') || !$('pairingDetails').querySelector('.code')) "
+             "throw new Error('missing manual pairing details'); $('phonex').click()", 0),
+            ("close the invitation", "if (!$('phone').hidden || $('phonebody').childElementCount) "
+             "throw new Error('pairing details stayed on the page')", 0),
+        ]
+        assert not (problems := tour(f"http://localhost:{s.port}/", 1440, 900, False, steps=steps)), "\n".join(problems)
+    finally:
+        s.close()
+
+
+def test_family_phone_tour(lib, monkeypatch):
     stories.save_review(dict(id="story-browser", title="A family weekend", made_by="you",
                              chapters=[dict(photos=[dict(uuid=lib["beach0"], caption="At the beach")])]))
+    monkeypatch.setattr(lan, "lan_ip", lambda: "192.0.2.10")
     s = Server(lan=True, share_story="story-browser")
     try:
         s.httpd.RequestHandlerClass.local = lambda self: False
         login = urlencode(dict(code=json.loads(lan.LAN_FILE.read_text())["passcode"]))
+        handler = s.httpd.RequestHandlerClass
+        get = handler.do_GET
+
+        def change_share(request):
+            if request.path == "/api/share_status?fixture=edit":
+                current = stories.saved_review("story-browser")
+                stories.save_review(dict(current, title="Another weekend",
+                                         chapters=[dict(photos=[dict(uuid=lib["dog0"], caption="With the dog")])]))
+            if request.path == "/api/share_status?fixture=revoke":
+                stories.save_review(stories.saved_review("story-browser"), replace=True)
+            return get(request)
+
+        monkeypatch.setattr(handler, "do_GET", change_share)
         steps = [
             ("signed in", "", 2),
             ("shared photo", "if (document.getElementById('title').textContent !== 'A family weekend') throw new Error('wrong share'); "
@@ -385,9 +422,249 @@ def test_family_phone_tour(lib):
                        "document.getElementById('search').requestSubmit()", 1),
             ("only shared results", "if (document.querySelectorAll('#tiles button').length !== 1 || "
                                     f"!document.querySelector('#tiles img').src.includes('{lib['beach0']}')) "
-                                    "throw new Error('wrong results')", 0),
+                                    "throw new Error('wrong results'); document.querySelector('#tiles button').click()", 0.2),
+            ("collection changed", "fetch('/api/share_status?fixture=edit').then(() => followShare())", 0.5),
+            ("previous collection cleared", "if (el('viewer').open || el('photo').hasAttribute('src') || el('caption').textContent || "
+                                             f"document.querySelector('#tiles img[src*=\"{lib['beach0']}\"]') || el('pick-status').textContent) "
+                                             "throw new Error('stale photo survived the collection edit'); "
+                                             "if (el('title').textContent !== 'Another weekend' || el('query').value !== 'beach' || el('clear').hidden) "
+                                             "throw new Error('the new title or existing search was lost'); el('clear').click()", 0.5),
+            ("new collection available", f"if (!document.querySelector('#tiles img')?.src.includes('{lib['dog0']}')) "
+                                         "throw new Error('the changed collection did not load'); document.querySelector('#tiles button').click(); "
+                                         "el('query').value = 'private search text'", 0.25),
+            ("collection revoked", "fetch('/api/share_status?fixture=revoke').then(() => followShare())", 0.5),
+            ("share data cleared", "if (el('viewer').open || el('photo').hasAttribute('src') || el('caption').textContent || "
+                                   "el('tiles').children.length || el('query').value || el('title').textContent !== 'Shared photos' || "
+                                   "document.title !== 'Photosearch') throw new Error('revoked share data survived')", 0),
         ]
-        problems = tour(f"http://localhost:{s.port}/login?{login}", 390, 844, True, steps=steps, landing_path="/")
+        problems = tour(f"http://localhost:{s.port}/login#{login}", 390, 844, True, steps=steps, landing_path="/")
+        assert not problems, "\n".join(problems)
+    finally:
+        s.close()
+
+
+def test_full_guest_browses_saved_albums_without_owner_requests(con, monkeypatch):
+    album = albums.save_album(con, {"name": "Sam’s photos", "filters": {"person": "Sam"}})
+    stories.save_review(dict(stories.auto_review(con, "2024"), made_by="you"))
+    monkeypatch.setattr(lan, "lan_ip", lambda: "192.0.2.10")
+    s = Server(lan=True)
+    try:
+        monkeypatch.setattr(s.httpd.RequestHandlerClass, "local", lambda self: False)
+        login = urlencode(dict(code=json.loads(lan.LAN_FILE.read_text())["passcode"]))
+        steps = [
+            ("albums", "go('albums')", 0.5),
+            ("open read-only album", "if (document.querySelector('#albumgrid .newalb') || !$('tidyart').closest('[data-owner]').hidden) "
+                                     f"throw new Error('owner album controls visible'); go('album/{album['id']}')", 0.5),
+            ("shared album photos", "if ($('albtitle').textContent !== 'Sam’s photos' || !$('albsave').hidden || "
+                                    "!$('albname').hidden || $('albshow').hidden || document.querySelector('#albgrid .tacts')) "
+                                    "throw new Error('read-only album is incomplete'); document.querySelector('#albgrid .tileopen').click()", 0.5),
+            ("shared photo", "if (!$('lb').classList.contains('on') || !$('lbimg').naturalWidth || !$('lbopen').hidden) "
+                             "throw new Error('guest viewer controls incorrect'); go('album/new')", 0.5),
+            ("owner album route", "if (tab !== 'albums') throw new Error('guest entered a new album'); go('edit/2024')", 0.5),
+            ("guest story posters", "if (tab !== 'stories' || !document.querySelector('#years .poster') || document.querySelector('#years .pacts')) "
+                                    "throw new Error('guest stories missing or editable'); go('judge')", 0.5),
+            ("guest games", "if (tab !== 'play' || !$('tncard') || $('detcard') || $('rccard') || document.querySelector('#playroot [href=\"#judge\"]')) "
+                            "throw new Error('guest games incorrect'); go('search/beach')", 0.5),
+            ("guest search", "if (!document.querySelector('#grid .tile') || document.querySelector('#racts [href^=\"#album\"]')) "
+                             "throw new Error('guest search controls incorrect'); "
+                             "if (window.apiCalls.some(path => /^\\/api\\/(?:sharp|dupes|clutter|evals|story\\?|album_preview)/.test(path))) "
+                             "throw new Error('guest requested an owner API')", 0),
+        ]
+        problems = tour(f"http://localhost:{s.port}/login#{login}", 390, 844, True, steps=steps, landing_path="/",
+                        reduced_motion=True, before_load="""
+                          window.apiCalls = [];
+                          const fixtureFetch = window.fetch;
+                          window.fetch = (url, ...args) => { window.apiCalls.push(url); return fixtureFetch(url, ...args); };
+                        """)
+        assert not problems, "\n".join(problems)
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("failure, wait", [("network", 0.4), ("timeout", 4.5)])
+def test_full_guest_masks_search_until_rechecked_and_clears_it_on_failure(monkeypatch, failure, wait):
+    monkeypatch.setattr(lan, "lan_ip", lambda: "192.0.2.10")
+    s = Server(lan=True)
+    try:
+        monkeypatch.setattr(s.httpd.RequestHandlerClass, "local", lambda self: False)
+        login = urlencode(dict(code=json.loads(lan.LAN_FILE.read_text())["passcode"]))
+        steps = [
+            ("search", "go('search/beach')", 0.6),
+            ("hide a loaded search", """
+              document.querySelector('#grid .tileopen').click();
+              if (!$('lb').classList.contains('on')) throw new Error('photo did not open');
+              window.fixtureHidden = true;
+              document.dispatchEvent(new Event('visibilitychange'));
+              if (!$('app-content').hidden || $('lb').checkVisibility()) throw new Error('hidden viewer remained visible');
+            """, 0),
+            ("hold the foreground access check", """
+              window.fixtureHold = new Promise(resolve => window.fixtureRelease = resolve);
+              window.fixtureHidden = false;
+              document.dispatchEvent(new Event('visibilitychange'));
+              if (!$('app-content').hidden) throw new Error('search exposed before revalidation');
+              window.fixtureRelease();
+            """, 0.5),
+            ("resume the same search", f"""
+              if ($('app-content').hidden || !location.hash.includes('beach') ||
+                  !$('lb').classList.contains('on') || !document.querySelector('#grid .tile'))
+                throw new Error('verified search context was lost');
+              window.fixtureFail = {json.dumps(failure)};
+              dispatchEvent(new Event('online'));
+            """, wait),
+            ("clear the active page after an access failure", """
+              if (document.querySelector('#app-content, img[src*="/thumb/"], img[src*="/photo/"], dialog[open]') ||
+                  location.hash || $('guest-status').hidden)
+                throw new Error('failed access left guest content on the page');
+            """, 0),
+        ]
+        problems = tour(f"http://localhost:{s.port}/login#{login}", 390, 844, True, steps=steps, landing_path="/",
+                        reduced_motion=True, before_load="""
+                          const actualFetch = window.fetch;
+                          Object.defineProperty(document, "hidden", {get: () => !!window.fixtureHidden});
+                          window.fetch = async (path, ...options) => {
+                            if (path === "/api/guest_access") {
+                              if (window.fixtureFail === "network") throw new TypeError("Network unavailable");
+                              if (window.fixtureFail === "timeout") return new Promise((resolve, reject) =>
+                                options[0].signal.addEventListener("abort", () => reject(options[0].signal.reason), {once: true}));
+                              if (window.fixtureHold) await window.fixtureHold;
+                            }
+                            return actualFetch(path, ...options);
+                          };
+                        """)
+        assert not problems, "\n".join(problems)
+    finally:
+        s.close()
+
+
+def test_online_guest_story_stops_and_clears_when_made_private(lib, monkeypatch):
+    review = stories.save_review(dict(id="story-browser", title="Family story", kind="own", made_by="you",
+                                      start="2025-03-10", end="2025-03-10",
+                                      chapters=[dict(title="One day", photos=[dict(uuid=lib["beach0"], caption="At the beach")])]))
+    monkeypatch.setattr(lan, "lan_ip", lambda: "192.0.2.10")
+    s = Server(lan=True)
+    try:
+        handler = s.httpd.RequestHandlerClass
+        monkeypatch.setattr(handler, "local", lambda self: False)
+        serve = handler.do_GET
+
+        def update_story(request):
+            if request.path == "/api/guest_access?fixture=private":
+                stories.save_review(dict(review, private=True))
+            return serve(request)
+
+        monkeypatch.setattr(handler, "do_GET", update_story)
+        login = urlencode(dict(code=json.loads(lan.LAN_FILE.read_text())["passcode"]))
+        steps = [
+            ("check story access", "", 0.5),
+            ("play the online story", "document.getElementById('go').click(); show(2)", 0.4),
+            ("hide for back-forward cache", """
+              if (!playing || !document.querySelector('.slide.on > img')?.naturalWidth)
+                throw new Error('guest story was not playing');
+              dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+              if (!reviewContent.hidden || document.title !== 'Photosearch') throw new Error('story survived pagehide');
+            """, 0),
+            ("verify before restoring playback", """
+              window.fixtureHold = new Promise(resolve => window.fixtureRelease = resolve);
+              dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}));
+              if (!reviewContent.hidden) throw new Error('story shown before revalidation');
+              window.fixtureRelease();
+            """, 0.4),
+            ("resume the verified story", """
+              if (reviewContent.hidden || document.title !== 'Family story' || at !== 2 || !playing)
+                throw new Error('verified story did not resume');
+              fetch('/api/guest_access?fixture=private').then(() => dispatchEvent(new Event('online')));
+            """, 0.5),
+            ("clear playback and captions", """
+              if (playing || !reviewContent.hidden || document.title !== 'Photosearch' ||
+                  document.querySelector('.slide, #review-data, img[src*="/photo/"]') ||
+                  document.body.textContent.includes('At the beach') || document.getElementById('story-access').hidden)
+                throw new Error('revoked story data survived');
+            """, 0),
+        ]
+        problems = tour(f"http://localhost:{s.port}/login#{login}", 390, 844, True, steps=steps,
+                        landing_path="/review/story-browser", before_load="""
+                          if (location.pathname === "/") location.replace("/review/story-browser");
+                          const actualFetch = window.fetch;
+                          window.fetch = async (path, ...options) => {
+                            if (path.startsWith("/api/guest_access?story=") && window.fixtureHold) await window.fixtureHold;
+                            return actualFetch(path, ...options);
+                          };
+                        """)
+        assert not problems, "\n".join(problems)
+    finally:
+        s.close()
+
+
+def test_world_map_loads_local_assets_and_requires_tile_opt_in():
+    s = Server()
+    try:
+        steps = [
+            ("world map", "go('world')", 0.6),
+            ("local assets", "const css = document.querySelector('link[href=\"/vendor/leaflet.min.css\"]'); "
+                             "const js = document.querySelector('script[src=\"/vendor/leaflet.min.js\"]'); "
+                             "if (!css?.sheet || !css.integrity || !js?.integrity || !WM.map || !document.querySelector('#wmap .pin')) "
+                             "throw new Error('vendored map assets did not load'); "
+                             "if (document.querySelector('#wmap .leaflet-tile') || performance.getEntriesByType('resource').some(r => new URL(r.name).origin !== location.origin)) "
+                             "throw new Error('map loaded external resources without opt-in'); "
+                             "document.querySelector('#wregions [data-k=\"1\"]').click()", 1.2),
+            ("enable tiles with local stand-in", "window.tileURLs = []; const original = L.TileLayer.prototype.getTileUrl; "
+                 "L.TileLayer.prototype.getTileUrl = function(coords) { window.tileURLs.push(original.call(this, coords)); "
+                 "return 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'; }; $('wtiles').click()", 0.25),
+            ("online tile settings", "if (!window.tileURLs.length || !window.tileURLs.every(url => url.startsWith('https://tile.openstreetmap.org/')) || "
+                                      "document.querySelector('#wmap .leaflet-tile')?.referrerPolicy !== 'origin') "
+                                      "throw new Error('incorrect online tile URL or referrer policy'); go('home')", 0.25),
+            ("leaving stops tiles", "if ($('wtiles').getAttribute('aria-pressed') !== 'false' || document.querySelector('#wmap .leaflet-tile')) "
+                                    "throw new Error('tiles remained active after leaving'); go('play')", 0.25),
+            ("place game", "document.querySelector('#playroot [data-mode=place]').click()", 0.5),
+            ("guess locally", "if (!P.map || document.querySelector('#map .leaflet-tile')) throw new Error('place game needs online tiles'); "
+                              "P.map.fire('click', {latlng: L.latLng(P.cur.lat, P.cur.lon)}); $('go').click(); "
+                              "if (P.phase !== 'revealed' || !Number.isFinite(P.map.getCenter().lat)) throw new Error('offline place guess failed')", 0),
+        ]
+        problems = tour(f"http://localhost:{s.port}/", 390, 844, True, steps=steps, reduced_motion=True)
+        assert not problems, "\n".join(problems)
+    finally:
+        s.close()
+
+
+def test_downloaded_story_plays_with_unsafe_caption_as_text(con, tmp_path):
+    r = stories.auto_review(con, "2024")
+    caption = '</ScRiPt><img src="https://example.invalid/x">'
+    r["chapters"][0]["photos"][0]["caption"] = caption
+    path = tmp_path / "synthetic-story.html"
+    path.write_text(stories.render_review(con, r, embed=True), encoding="utf-8")
+    steps = [
+        ("open downloaded story", "document.getElementById('go').click(); show(2)", 0.4),
+        ("render caption as text", f"if (document.querySelector('.slide.on .cap .t')?.textContent !== {json.dumps(caption)} || "
+                                   "!document.querySelector('.slide.on > img')?.naturalWidth || document.querySelector('img[src^=https]')) "
+                                   "throw new Error('downloaded story did not render safely')", 0),
+    ]
+    problems = tour(path.as_uri(), 390, 844, True, steps=steps, reduced_motion=True)
+    assert not problems, "\n".join(problems)
+
+
+def test_story_poster_downloads_an_export_from_its_post(con):
+    stories.save_review(dict(stories.auto_review(con, "trip-2025-03-10"), made_by="you"))
+    s = Server()
+    try:
+        steps = [
+            ("stories", "go('stories')", 0.5),
+            ("explicit export", "document.querySelector('#trips [data-export$=\"download=1\"]').click()", 0.75),
+            ("browser download", "if (window.exportMethod !== 'POST' || window.downloaded !== 'lisbon-2025.html' || "
+                                 "!window.exportedStory?.includes('data:image/jpeg;base64,')) "
+                                 "throw new Error('story was not downloaded through the export action')", 0),
+        ]
+        problems = tour(f"http://localhost:{s.port}/", 1000, 780, False, steps=steps, reduced_motion=True, before_load="""
+          const fixtureFetch = window.fetch, createObjectURL = URL.createObjectURL;
+          window.fetch = (url, options) => {
+            if (url === '/review/trip-2025-03-10?download=1') window.exportMethod = options?.method;
+            return fixtureFetch(url, options);
+          };
+          URL.createObjectURL = blob => {
+            if (blob.type.startsWith('text/html')) blob.text().then(html => { window.exportedStory = html; });
+            return createObjectURL(blob);
+          };
+          HTMLAnchorElement.prototype.click = function() { window.downloaded = this.download; };
+        """)
         assert not problems, "\n".join(problems)
     finally:
         s.close()

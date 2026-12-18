@@ -21,7 +21,7 @@ from .config import DATA
 from .embed import VISION_TOKENS
 from .index import due_skips
 from .states import Machine
-from .shared import write_json
+from .shared import open_private, write_json
 from .store import checked_library, db, library_changed, library_uuids, video_counts
 
 FIRST, EVERY = 60, 15 * 60  # seconds: a minute after `serve` starts, then every quarter of an hour
@@ -152,7 +152,7 @@ def job(con):
 
 def last_line(log, start):
     """The last line `index` wrote to the log from byte start on: why it stopped."""
-    with open(log, "rb") as f:
+    with open_private(log, os.O_RDONLY, "rb") as f:
         f.seek(start)
         lines = [x.strip() for x in re.split(r"[\r\n]", f.read().decode(errors="replace")) if x.strip()]
     return lines[-1] if lines else ""
@@ -174,11 +174,11 @@ def check(con, log=print):
         f"retrying {n:,} skipped previews…" if kind == "retry" else
         "reconciling the index with the library…" if kind == "new" else f"redoing {n:,} quick first photos at full quality…")
     f = DATA / "index.log"
-    start = f.stat().st_size if f.exists() else 0
     move(kind, since=time.time(), error=None)
     r = None
     try:
-        with open(f, "a") as out:
+        with open_private(f, os.O_WRONLY | os.O_APPEND | os.O_CREAT, "a") as out:
+            start = os.fstat(out.fileno()).st_size
             r = subprocess.run(cmd, stdout=out, stderr=subprocess.STDOUT, preexec_fn=lambda: os.nice(10),
                                env=dict(os.environ, PHOTOSEARCH_STOP_WITH=str(os.getpid())))  # index.stop_with
     finally:
@@ -209,7 +209,7 @@ def check_videos(con, log=print):
     move("videos", since=time.time(), error=None)
     result = None
     try:
-        with path.open("a") as out:
+        with open_private(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, "a") as out:
             result = subprocess.run(VIDEO, stdout=out, stderr=subprocess.STDOUT,
                                     env=dict(os.environ, PHOTOSEARCH_STOP_WITH=str(os.getpid())))
     finally:

@@ -1,9 +1,14 @@
 <!doctype html>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-shPk6BqyKBZOkRA1LhP34POMzVQkN8KgZmOsoprpEuI='/*REVIEW_SCRIPTS*/; style-src 'unsafe-inline'; img-src 'self' data:; connect-src /*REVIEW_CONNECT*/; base-uri 'none'; form-action 'none'">
 <title>Year in Review</title>
 <style>
   :root { --bg:#0c0c0e; --fg:#f5f5f4; --mut:#a8a29e; --acc:#fbbf24; }
   * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  #story-access { margin:32px; }
+  #story-access a { color:inherit; }
   html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:16px/1.4 -apple-system, system-ui, sans-serif;
                overflow:hidden; user-select:none; -webkit-user-select:none; }
   #bars { position:fixed; top:10px; left:12px; right:12px; display:flex; gap:3px; z-index:3; }
@@ -16,9 +21,11 @@
   .slide { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; opacity:0; transition:opacity .6s; }
   .slide.on { opacity:1; }
   .photo img { width:100%; height:100%; object-fit:contain; }  /* scales up small previews too */
-  .photo.on img { animation:drift 7s ease-out forwards; }
+  .photo.on > img { animation:drift 7s ease-out forwards; }
   @keyframes drift { from { transform:scale(1.0); } to { transform:scale(1.06); } }
-  .blur { position:absolute; inset:-40px; background-size:cover; background-position:center; filter:blur(40px) brightness(.45); }
+  .blur { position:absolute; inset:-40px; filter:blur(40px) brightness(.45); }
+  .blur img { object-fit:cover; }
+  .photo > img { position:relative; }
   .cap { position:absolute; left:0; right:0; bottom:0; padding:60px 28px 28px; background:linear-gradient(transparent, rgba(0,0,0,.75)); }
   .cap .t { font-size:clamp(18px, 2.6vw, 28px); font-weight:600; text-shadow:0 1px 8px #000; max-width:900px; }
   .cap .m { color:#d6d3d1; font-size:14px; margin-top:4px; }
@@ -35,44 +42,57 @@
   #hint { position:fixed; left:14px; bottom:16px; z-index:3; color:var(--mut); font-size:12px; opacity:.7; }
   @media (max-width:600px) { .cap { padding:50px 18px 22px; } #hint { display:none; } }
 </style>
+<p id="story-access" role="status" hidden><span>Checking access to this story…</span> <a href="/">Open Photosearch</a></p>
+<div id="review-content">
 <div id="bars"></div>
 <div id="stage"></div>
 <div id="ctl"><button id="pp" title="play / pause (space)">❚❚</button><button id="fs" title="full screen (f)">⛶</button></div>
 <div id="hint">tap right / left · space to pause</div>
-<script>
-const R = /*REVIEW*/null;
+</div>
+<!--GUEST_ACCESS-->
+<script id="review-data" type="application/json">/*REVIEW*/null</script>
+<script nonce="__PHOTOSEARCH_NONCE__">
+const reviewData = document.getElementById("review-data");
+let R = JSON.parse(reviewData.textContent);
+reviewData.textContent = "";
+reviewData.remove();
 const DUR = { photo: 5200, card: 3200 };
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 const fmt = d => { const [y, m, day] = d.split("-").map(Number); return new Date(y, m - 1, day).toLocaleDateString(undefined, { month:"long", day:"numeric" }); };
 
-// one flat list of slides: cover, then each chapter's card and photos, then an ending card
-const slides = [{ type:"card", html:`<div class="k">${esc(R.kicker || "Year in review")}</div><h1>${esc(R.title)}</h1><p>${esc(R.intro)}</p><button id="go">▶ Play</button>` }];
-for (const c of R.chapters) {
-  slides.push({ type:"card", html:`<div class="k">Chapter ${R.chapters.indexOf(c) + 1}</div><h2>${esc(c.title)}</h2>${c.text ? `<p>${esc(c.text)}</p>` : ""}` });
-  for (const p of c.photos) slides.push({ type:"photo", ...p });
-}
-slides.push({ type:"card", html:`<h2>${esc(R.title)}</h2><p>${esc(R.outro || "That's a wrap.")}</p><button id="again">↺ Watch again</button>` });
-
-document.title = R.kind === "year" ? R.title + " · Year in Review" : R.title;
+const reviewContent = document.getElementById("review-content");
 const stage = document.getElementById("stage"), bars = document.getElementById("bars");
-bars.innerHTML = slides.slice(1).map(() => "<i><b></b></i>").join("");
-const els = slides.map(s => {
-  const d = document.createElement("div");
-  d.className = "slide " + s.type;
-  d.innerHTML = s.type === "photo"
-    ? `<div class="blur" style="background-image:url('${s.src}')"></div><img alt="" loading="lazy" src="${s.src}" style="position:relative">
-       <div class="cap"><div class="t">${esc(s.caption)}</div><div class="m">${fmt(s.date)}${s.place ? " · " + esc(s.place) : ""}</div></div>`
-    : s.html;
-  stage.append(d); return d;
-});
+const slides = [], els = [];
+function mountReview() {
+  // One flat list: cover, then each chapter's card and photos, then an ending card.
+  slides.push({ type:"card", html:`<div class="k">${esc(R.kicker || "Year in review")}</div><h1>${esc(R.title)}</h1><p>${esc(R.intro)}</p><button id="go">▶ Play</button>` });
+  R.chapters.forEach((c, i) => {
+    slides.push({ type:"card", html:`<div class="k">Chapter ${i + 1}</div><h2>${esc(c.title)}</h2>${c.text ? `<p>${esc(c.text)}</p>` : ""}` });
+    for (const p of c.photos) slides.push({ type:"photo", ...p });
+  });
+  slides.push({ type:"card", html:`<h2>${esc(R.title)}</h2><p>${esc(R.outro || "That's a wrap.")}</p><button id="again">↺ Watch again</button>` });
+  bars.innerHTML = slides.slice(1).map(() => "<i><b></b></i>").join("");
+  for (const s of slides) {
+    const d = document.createElement("div");
+    d.className = "slide " + s.type;
+    if (s.type === "photo") {
+      d.innerHTML = '<div class="blur" aria-hidden="true"><img alt="" loading="lazy"></div><img alt="" loading="lazy">' +
+        '<div class="cap"><div class="t"></div><div class="m"></div></div>';
+      for (const img of d.querySelectorAll("img")) img.src = s.src;
+      d.querySelector(".t").textContent = s.caption;
+      d.querySelector(".m").textContent = fmt(s.date) + (s.place ? " · " + s.place : "");
+    } else d.innerHTML = s.html;
+    stage.append(d); els.push(d);
+  }
+}
 
 let at = -1, timer = 0, playing = false;
 function show(i) {
-  if (i < 0 || i >= slides.length) return;
+  if (reviewContent.hidden || i < 0 || i >= slides.length) return;
   if (i > 0) document.getElementById("hint").hidden = true;  // it would sit on top of the captions
   els[at]?.classList.remove("on");
   at = i; els[at].classList.add("on");
-  const img = els[at + 1]?.querySelector("img"); if (img) img.loading = "eager";  // preload the next photo
+  for (const img of els[at + 1]?.querySelectorAll("img") || []) img.loading = "eager";  // preload the next photo
   [...bars.children].forEach((b, j) => { b.className = j < at - 1 ? "done" : j === at - 1 ? "now" : ""; });
   const dur = DUR[slides[at].type];
   bars.style.setProperty("--dur", dur + "ms");
@@ -93,10 +113,35 @@ stage.onclick = e => {
 document.getElementById("pp").onclick = () => play(!playing);
 document.getElementById("fs").onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.();
 addEventListener("keydown", e => {
+  if (reviewContent.hidden) return;
   if (e.key === "ArrowRight") show(at + 1);
   if (e.key === "ArrowLeft") show(at - 1);
   if (e.key === " ") { e.preventDefault(); at === 0 ? (play(true), show(1)) : play(!playing); }
   if (e.key === "f") document.getElementById("fs").click();
 });
-show(0);
+function showReview() {
+  document.title = R.kind === "year" ? R.title + " · Year in Review" : R.title;
+  if (at === -1) mountReview();
+  show(Math.max(0, at));
+}
+if (R.guest_view) {
+  watchGuestAccess({
+    proof: R.guest_view, story: R.story, view: reviewContent, status: document.getElementById("story-access"),
+    onShow: showReview,
+    onHide() {
+      clearTimeout(timer);
+      document.title = "Photosearch";
+    },
+    onRevoke() {
+      R = null; playing = false; at = -1;
+      slides.length = els.length = 0;
+      stage.replaceChildren(); bars.replaceChildren();
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    },
+  });
+} else {
+  if (R.sharpen) fetch("/api/review_sharp", { method: "POST", headers: {"content-type": "application/json"},
+    body: JSON.stringify({ id: R.sharpen }) }).catch(() => {});
+  showReview();
+}
 </script>

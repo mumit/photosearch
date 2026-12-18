@@ -11,7 +11,7 @@ Apple's Vision (LABEL_AT); screenshots are PNGs no camera made, selfies those fr
 ImageIO reads each file's metadata and makes previews of what Pillow can't open (RAW). What's been read is kept in
 FILES (by path and file stat, so a later scan only hashes new and changed files), a database of its own so it never
 waits on `index` writing the index."""
-import json, os, re, stat, subprocess, uuid as uuidlib
+import json, os, re, stat, subprocess, tempfile, uuid as uuidlib
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .config import DATA
-from .shared import held
+from .shared import held, managed_path, private_directory
 
 LINKS = Path.home() / "Pictures" / "Photosearch albums"  # albums, as folders of links: the photo folder isn't touched
 PREVIEWS = DATA / "previews"  # for files Pillow can't read: RAW photos, and videos' first frames
@@ -186,7 +186,8 @@ def exif_date(text, offset=None):
 def video_meta(path):
     """(date, (lat, lon) or None) from a video's own tags, through ffprobe; (None, None) without it."""
     try:
-        r = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", str(path)],
+        from .videos import ffmpeg_input
+        r = subprocess.run(["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", *ffmpeg_input(path)],
                            capture_output=True, text=True, timeout=30)
         tags = json.loads(r.stdout or "{}").get("format", {}).get("tags", {})
     except (OSError, subprocess.TimeoutExpired, ValueError):
@@ -209,14 +210,17 @@ def video_meta(path):
 def preview(path, uid, video, directory=PREVIEWS):
     """A JPEG preview of a file Pillow can't read: ImageIO's for a RAW photo, the first frame of a video (ffmpeg).
     Made once, kept in PREVIEWS; None if it can't be made."""
-    out = directory / f"{uid}.jpg"
+    out = managed_path(directory, f"{uid}.jpg")
     if out.exists():
         return str(out)
-    directory.mkdir(parents=True, exist_ok=True)
-    part = out.with_suffix(".part.jpg")
+    private_directory(directory, restrict_existing=True)
+    fd, part = tempfile.mkstemp(dir=directory, suffix=".jpg")
+    os.close(fd)
+    part = Path(part)
     try:
         if video:
-            subprocess.run(["ffmpeg", "-v", "quiet", "-y", "-ss", "0.5", "-i", str(path), "-frames:v", "1", "-vf",
+            from .videos import ffmpeg_input
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "quiet", "-y", "-ss", "0.5", *ffmpeg_input(path), "-frames:v", "1", "-vf",
                             "scale='min(2048,iw)':-2", str(part)], timeout=60, check=True)
         else:
             import Quartz
@@ -234,16 +238,18 @@ def preview(path, uid, video, directory=PREVIEWS):
         part.rename(out)
         return str(out)
     except (OSError, subprocess.SubprocessError):
-        part.unlink(missing_ok=True)
         return None
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def link_album(name, uuids):
     """An album of a folder's photos, as a folder of links to them in LINKS (made if needed). Only adds, as an album
     in Photos does: a photo already linked isn't linked again. Returns how many were added."""
     name = re.sub(r"[/:]", "-", str(name)).strip().lstrip(".") or "Album"
-    d = LINKS / name
-    d.mkdir(parents=True, exist_ok=True)
+    private_directory(LINKS, restrict_existing=True)
+    d = managed_path(LINKS, name)
+    private_directory(d, restrict_existing=True)
     have = {str(f.resolve()) for f in d.iterdir() if f.is_symlink()}
     from .store import index_library
     lib = Folder(index_library())
@@ -253,15 +259,22 @@ def link_album(name, uuids):
         if target in have:
             continue
         f, k = d / Path(p.path).name, 1
-        while f.exists() or f.is_symlink():
-            k += 1; f = d / f"{Path(p.path).stem} ({k}){Path(p.path).suffix}"
-        f.symlink_to(target); have.add(target); n += 1
+        while True:
+            try:
+                f.symlink_to(target)
+            except FileExistsError:
+                k += 1
+                f = d / f"{Path(p.path).stem} ({k}){Path(p.path).suffix}"
+            else:
+                have.add(target)
+                n += 1
+                break
     return n
 
 
 def files_db():
-    import sqlite3
-    con = sqlite3.connect(FILES, timeout=30)
+    from .store import private_db
+    con = private_db(FILES, timeout=30)
     con.execute("pragma journal_mode=wal")
     con.execute("create table if not exists files(path text primary key, size int, mtime int, uuid text, meta text)")
     con.execute("create table if not exists labels(uuid text primary key, labels text)")
@@ -301,7 +314,7 @@ class File:
     title, persons, face_info, hasadjustments, path_edited = "", [], [], False, None
     preview_dir = PREVIEWS
 
-    def __init__(self, path, uid, date, where, root, flags=(), labels=None, digest=None):
+    def __init__(self, path, uid, date, where, root, flags=(), labels=None, digest=None, signature=None):
         self.path, self.uuid, self.date, self.location = str(path), uid, date, where
         self.ismovie = Path(path).suffix.lower() in VIDEOS
         self.isphoto = not self.ismovie
@@ -309,6 +322,7 @@ class File:
         self.albums = [rel.name] if rel.parts else []
         self.screenshot, self.selfie = "screenshot" in flags, "selfie" in flags
         self.place, self._labels, self.digest = None, labels, digest
+        self.file_revision = [signature[i] for i in (2, 3, 0, 1, 4)] if signature else None
 
     @property
     def labels(self):
@@ -423,7 +437,7 @@ class Folder:
                 if uid not in out:
                     m = json.loads(metadata)
                     out[uid] = File(path, uid, datetime.fromisoformat(m["date"]), tuple(m["where"]) if m["where"] else None,
-                                    self.library_path, m.get("flags", []), labels.get(uid), digest)
+                                    self.library_path, m.get("flags", []), labels.get(uid), digest, signature)
             con.executemany("insert into identities values(?,?)", new)
             if not unavailable:
                 con.executemany("delete from files where path=?", [(p,) for p in known.keys() - entries.keys()

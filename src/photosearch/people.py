@@ -5,8 +5,8 @@ from datetime import datetime
 
 from . import embed
 from .config import DATA
-from .images import open_image
-from .shared import held
+from .images import cached_jpeg, indexed_image
+from .shared import atomic_write, held, managed_path, private_directory
 from .store import DATED, media_root, photo_info, vectors
 from .search import MIN_INTEREST, interest
 from .places import short_place
@@ -75,15 +75,18 @@ def face(con, uuid, name):
     if not spot:
         return None
     media = media_root(con)
-    f = media / "faces" / f"{uuid}-{hashlib.sha1(json.dumps([name, spot, row[2]]).encode()).hexdigest()[:10]}.jpg"
+    directory = managed_path(media, "faces")
+    key = hashlib.sha256(json.dumps([name, spot, row[2]]).encode()).hexdigest()[:16]
+    f = managed_path(directory, f"{uuid}-{key}.jpg")
     try:
-        return f.read_bytes()
+        return cached_jpeg(f)
     except FileNotFoundError:
         pass
-    big = media / "large" / f"{uuid}.jpg"
+    except OSError:
+        return None
     try:
-        im = open_image(big if big.exists() else row[0], 1600)
-    except OSError:  # the preview is gone from the Photos library
+        im = indexed_image(con, uuid, 1600, verified_only=True)
+    except OSError:
         return None
     x, y, size = spot
     w, h = im.size
@@ -91,11 +94,14 @@ def face(con, uuid, name):
     left = min(max(0, x * w - side / 2), w - side); top = min(max(0, y * h - side / 2), h - side)
     out = im.crop((round(left), round(top), round(left + side), round(top + side))).resize((FACE_PX, FACE_PX))
     buf = io.BytesIO(); out.save(buf, "JPEG", quality=85)
+    data = buf.getvalue()
     with held("asset-media"):
         if con.execute(query, (uuid,)).fetchone() != row or media_root(con) != media:
             raise LookupError(uuid)
-        f.parent.mkdir(parents=True, exist_ok=True); f.write_bytes(buf.getvalue())
-    return buf.getvalue()
+        private_directory(directory, restrict_existing=True)
+        with atomic_write(f) as output:
+            output.write(data)
+    return data
 
 
 def person(con, name):

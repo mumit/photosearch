@@ -4,6 +4,13 @@ What to build next, in order. Move an item to **Done** when it ships, with its c
 
 ## Next
 
+**Before 0.4.0** — Review [security and privacy](docs/security.md) against the release build. Exercise
+pairing, revocation, guest permissions and local-only search with a synthetic library.
+
+**Next release after 0.4.0** — Prioritize encrypted family sharing. Make it easy to verify the Mac's
+identity when pairing a phone. Test certificate renewal, device revocation and recovery on real phones
+with a demo library. Keep sharing opt-in and make connection security visible on both devices.
+
 ### 1. Recreate this
 
 **Built, waiting on a real recreation:** Play → Recreate This (`recreate.py`). Ideas are old posed photos of one or

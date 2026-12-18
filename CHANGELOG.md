@@ -2,6 +2,21 @@
 
 ## 0.4.0 (unreleased)
 
+### Privacy on upgrade
+
+- Pair family devices again from the Phone panel on the Mac. Older passcodes and sign-ins expire on upgrade.
+  Guests can still browse and love pictures. Use the Mac for edits, exports and requests for originals.
+- Maps start offline. Choose whether to request a background from OpenStreetMap.
+- Smart search keeps queries with nested or incomplete quotes on the Mac.
+- Older cached thumbnails, face crops and video frames lose embedded comments and private metadata
+  when served. No rebuild is needed.
+- Guest pages and online story players check that sharing is still active. Downloaded stories remain
+  independent copies that play offline.
+- Agent-created PDFs move from Downloads to `exports/` inside the data folder. Override the location with
+  `PHOTOSEARCH_EXPORT_DIR` in the MCP server's environment. Existing PDFs stay where they are.
+
+See [Security and privacy](docs/security.md) before sharing.
+
 ### Find a particular photo
 
 - Search for a scene, then use **Refine results** to show what you mean. Pick a still photo and choose **More like this**

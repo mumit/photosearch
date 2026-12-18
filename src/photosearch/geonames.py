@@ -8,27 +8,41 @@ from pathlib import Path
 
 import numpy as np
 
+from .shared import atomic_write, write_json
+
 CACHE = Path.home() / ".cache" / "photosearch" / "geonames"
 URL = "https://download.geonames.org/export/dump/"
 FAR_KM = 30  # farther than this from any town: just the state and country
 TOWN_SLACK = (3, 2)  # the most populous town within 3 times the nearest one's distance, plus 2 km
 # neighbourhoods (PPLX), and places that were (historical, abandoned, destroyed): Photos names the town itself
 SKIP = {"PPLX", "PPLH", "PPLQ", "PPLW", "PPLCH"}
+DOWNLOAD_MAX = 32 * 1024 * 1024
+CITIES_MAX = 128 * 1024 * 1024
 _places = None
+
+
+def bounded_read(stream, limit):
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("GeoNames file exceeds its size limit")
+    return data
 
 
 def download():
     """The cities, states and countries from GeoNames, into CACHE as places.json and an array of positions."""
     CACHE.mkdir(parents=True, exist_ok=True)
-    get = lambda name: urllib.request.urlopen(URL + name, timeout=60).read()
+    def get(name):
+        with urllib.request.urlopen(URL + name, timeout=60) as response:
+            return bounded_read(response, DOWNLOAD_MAX)
+
     countries = {r[0]: r[4] for r in (line.split("\t") for line in get("countryInfo.txt").decode().splitlines())
                  if r and not r[0].startswith("#") and len(r) > 4}
     states = {r[0]: r[1] for r in (line.split("\t") for line in get("admin1CodesASCII.txt").decode().splitlines()) if len(r) > 1}
     rows = []
-    with zipfile.ZipFile(io.BytesIO(get("cities1000.zip"))) as z:
-        for line in z.read("cities1000.txt").decode().splitlines():
+    with zipfile.ZipFile(io.BytesIO(get("cities1000.zip"))) as z, z.open("cities1000.txt") as cities:
+        for line in bounded_read(cities, CITIES_MAX).decode().splitlines():
             r = line.split("\t")
-            if r[7] not in SKIP:
+            if len(r) > 14 and r[7] not in SKIP:
                 rows.append((r[1], float(r[4]), float(r[5]), states.get(f"{r[8]}.{r[10]}", ""), countries.get(r[8], r[8]),
                              int(r[14] or 0)))
     save(rows)
@@ -37,8 +51,9 @@ def download():
 def save(rows):
     """rows: (name, lat, lon, state, country, population), as the list to look places up in."""
     CACHE.mkdir(parents=True, exist_ok=True)
-    (CACHE / "places.json").write_text(json.dumps([(n, s, c, pop) for n, _, _, s, c, pop in rows], ensure_ascii=False))
-    np.save(CACHE / "where.npy", unit(np.array([r[1:3] for r in rows], np.float64)))
+    write_json(CACHE / "places.json", [(n, s, c, pop) for n, _, _, s, c, pop in rows], ensure_ascii=False)
+    with atomic_write(CACHE / "where.npy") as f:
+        np.save(f, unit(np.array([r[1:3] for r in rows], np.float64)))
 
 
 def unit(latlon):
@@ -57,7 +72,7 @@ def places():
                 print("naming places: downloading GeoNames' list of towns and cities (11 MB, once)…", flush=True)
                 download()
             _places = (json.loads((CACHE / "places.json").read_text()), cKDTree(np.load(CACHE / "where.npy")))
-        except (OSError, ValueError) as ex:
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as ex:
             print(f"naming places: couldn't get GeoNames' list ({ex.__class__.__name__}: {ex}); places stay unnamed for now")
             _places = False
     return _places or None

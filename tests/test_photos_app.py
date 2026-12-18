@@ -1,11 +1,28 @@
 """Adding to albums in the Photos app, with stand-ins for osxphotos (reads the library) and photoscript (drives Photos):
 only ever into the library this index was built from, and only when Photos has that library open."""
-import sys, types
+import io, sys, types
 from argparse import Namespace
 
 import pytest
+from PIL import Image
 
-from photosearch import cli, photos_app, store
+from photosearch import cli, images, photos_app, store
+
+
+def test_served_jpeg_strips_metadata_from_an_older_large_cache(con, lib):
+    uuid = lib["beach0"]
+    cached = store.media_root(con) / "large" / f"{uuid}.jpg"
+    cached.parent.mkdir(exist_ok=True)
+    exif = Image.Exif()
+    exif[270] = "Private camera description"
+    Image.new("RGB", (1200, 800), "yellow").save(cached, exif=exif, comment=b"Private comment")
+
+    with Image.open(io.BytesIO(images.photo_jpeg(con, uuid))) as served:
+        assert served.size == (1200, 800)
+        assert not served.getexif()
+        assert "comment" not in served.info
+    with Image.open(cached) as original:
+        assert original.getexif()[270] == "Private camera description"
 
 
 class FakePhotos:
@@ -185,7 +202,10 @@ def test_spotlight_holds_photos_automation_lock(lib, monkeypatch):
     monkeypatch.setattr(subprocess, "run", run)
     srv = Server()
     try:
-        assert srv.json("/api/open?uuid=" + lib["dog0"]) == {}
+        assert srv.get("/api/open?uuid=" + lib["dog0"])[0] == 405
+        assert srv.post("/api/open", dict(uuid=lib["dog0"]), headers={"Origin": None})[0] == 403
+        assert not called
+        assert srv.json("/api/open", dict(uuid=lib["dog0"])) == {}
     finally:
         srv.close()
     assert len(called) == 1 and called[0][0] == "osascript" and lib["dog0"] in called[0][-1]

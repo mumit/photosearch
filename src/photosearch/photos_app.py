@@ -9,8 +9,8 @@ from .config import DISPLAY_PX, SHARP_PX, THUMB_PX
 from . import folders
 from .states import Machine
 from .store import db, indexed, media_root, photos_db, visible_asset, visible_photos
-from .images import open_image
-from .shared import held, user_held
+from .images import indexed_preview, open_image, save_jpeg
+from .shared import held, managed_path, private_directory, user_held
 from .stories import STORY_ID, load_review, story_uuids
 
 # A full-size copy from iCloud, for the page (photos_app.Fetcher). sharp: here, or the preview is big enough.
@@ -59,7 +59,7 @@ def add_to_photos_album(name, uuids):
     # one process at a time drives Photos (two can stall it); waiting for the turn isn't part of the time limit
     with user_held("photos-app"):
         try:
-            r = subprocess.run([sys.executable, "-m", "photosearch", "add-to-album", "--locked", name, *uuids], capture_output=True,
+            r = subprocess.run([sys.executable, "-m", "photosearch", "add-to-album", "--locked", "--", name, *uuids], capture_output=True,
                                text=True, timeout=120 + len(uuids))
         except subprocess.TimeoutExpired:
             raise LookupError("Photos didn't answer in time; some may have been added. Try again: it only adds what's missing.") from None
@@ -81,13 +81,16 @@ def needs_fetch(con, uuid):
     from PIL import Image
     import pillow_heif
     pillow_heif.register_heif_opener()
-    if (media_root(con) / "large" / f"{uuid}.jpg").exists() or folders.in_use():  # a folder's photo is its own full size
+    row = con.execute("select src, revision, kind from photos where uuid=?", (uuid,)).fetchone()
+    if not row or row[2] != "photo":
         return False
-    row = con.execute("select src, kind from photos where uuid=?", (uuid,)).fetchone()
-    if not row or row[1] != "photo":
+    if managed_path(media_root(con), "large", f"{uuid}.jpg").is_file() or folders.in_use():
         return False
     try:
-        return max(Image.open(row[0]).size) < SHARP_PX
+        if path := indexed_preview(*row[:2]):
+            with Image.open(path) as im:
+                return max(im.size) < SHARP_PX
+        return True
     except Exception:
         return True
 
@@ -117,7 +120,8 @@ def fetch_large(con, uuids, log=None, locked=False):
                 try:
                     r = PhotoExporter(p).export(tmp, options=ExportOptions(download_missing=True, use_photokit=True,
                                                                            edited=p.hasadjustments, timeout=120))
-                    files = [f for f in r.exported if Path(f).suffix.lower() not in (".mov", ".mp4", ".aae")]
+                    files = [Path(f).resolve() for f in r.exported if Path(f).suffix.lower() not in (".mov", ".mp4", ".aae")]
+                    files = [f for f in files if f.is_relative_to(Path(tmp).resolve()) and f.is_file()]
                     if not files:
                         raise RuntimeError(r.error or "nothing exported")
                     im = open_image(files[0], DISPLAY_PX)
@@ -129,12 +133,12 @@ def fetch_large(con, uuids, log=None, locked=False):
                 # A scan may have removed or rebuilt this photo during the download.
                 if revision is None or con.execute(query, (u,)).fetchone() != revision or media_root(con) != media:
                     continue
-                large = media / "large"
-                large.mkdir(parents=True, exist_ok=True)
-                tmp_jpg = large / f"{u}.part"
-                im.save(tmp_jpg, "JPEG", quality=88)
-                tmp_jpg.rename(large / f"{u}.jpg")  # atomic: a reader never sees half a file
-                im.thumbnail((THUMB_PX, THUMB_PX)); im.save(media / "thumbs" / f"{u}.jpg", quality=82)
+                large, thumbs = (managed_path(media, name) for name in ("large", "thumbs"))
+                for directory in (large, thumbs):
+                    private_directory(directory, restrict_existing=True)
+                save_jpeg(im, managed_path(large, f"{u}.jpg"), quality=88)
+                im.thumbnail((THUMB_PX, THUMB_PX))
+                save_jpeg(im, managed_path(thumbs, f"{u}.jpg"), quality=82)
             n += 1
             if log:
                 log(f"  fetched {n}: {u}")

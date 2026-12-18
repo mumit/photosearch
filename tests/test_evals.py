@@ -19,6 +19,19 @@ def test_the_index_against_itself_agrees_completely():
     assert len(list((evals.EVALS / "same" / "sheets").glob("*.jpg"))) == 50
 
 
+def test_run_rejects_paths_and_links_before_opening_the_index(tmp_path, monkeypatch):
+    monkeypatch.setattr(evals, "EVALS", tmp_path / "eval")
+    monkeypatch.setattr(evals, "db", lambda: pytest.fail("invalid run opened the index"))
+    evals.EVALS.mkdir()
+    (evals.EVALS / "linked").symlink_to(tmp_path)
+    for name in ("../outside", str(tmp_path), "linked"):
+        with pytest.raises(ValueError):
+            evals.run(name, "index")
+        with pytest.raises(LookupError):
+            evals.load(name)
+    assert list(tmp_path.iterdir()) == [evals.EVALS]
+
+
 def test_the_same_seed_picks_the_same_photos(con):
     a, b = evals.sample(con, 20, 3), evals.sample(con, 20, 3)
     assert [r[0] for r in a] == [r[0] for r in b] != [r[0] for r in evals.sample(con, 20, 4)]

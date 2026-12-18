@@ -1,21 +1,22 @@
 """`photosearch serve`: the web page and its API."""
-import json, re, sys, time
+import base64, hmac, json, re, secrets, sys, time
 from datetime import date
 from pathlib import Path
+from threading import BoundedSemaphore
 
 import numpy as np
 
 from . import embed, evals, folders, keepday, memory, photos_app, smartbox, startup, watch
 from .config import DATA, LIBRARY, ROOT, WEB
 from .store import ThreadCon, index_library, indexed, indexed_ids, media_root, photo_info, photos_db
-from .images import photo_jpeg
+from .images import cached_jpeg, photo_jpeg
 from .search import MAX_EXAMPLES, best_of, can_refine, refine, search, search_filters, similar
 from .checks import CHECK_N, check
 from .smartbox import parse_query
 from .places import near, world
 from .people import people, person, choose as choose_portrait, face
 from .explore import SURPRISE_HISTORY, around, days, galaxy, game_round, on_this_day, overview, photo_math, rediscover, surprise, timeline
-from .stories import STORY_ID, RevisionConflict, edit_review, export_name, load_review, render_review, stories, story_candidates, story_for_editor, story_uuids
+from .stories import STORY_ID, RevisionConflict, edit_review, export_name, load_review, playback_revision, render_review, saved_review, stories, story_candidates, story_for_editor, story_uuids
 from .albums import album_preview, album_to_photos, album_view, albums, delete_album, save_album
 from .dupes import DUP_LEVELS, dupes, dupes_choose, dupes_send
 from .clutter import clutter, clutter_choose, clutter_send
@@ -26,13 +27,34 @@ from .recreate import ideas as recreate_ideas, post as recreate_post, recreation
 from .videos import frame_list
 from .why import explain, vocab
 from .photos_app import Fetcher
-from .lan import LOGIN, LanAccess
-from .family import FamilyShare, album_share_preview
-from .shared import user_held
+from .lan import LOGIN, SESSION_AGE, LanAccess, pairing_qr
+from .family import UUID, FamilyShare, album_share_preview
+from .shared import managed_path, user_held
 
-VIDEO_FRAME = re.compile(r"[0-9A-F-]{36}/\d{1,6}\.jpg")  # a frame kept by `photosearch videos`
-UUID_ISH = re.compile(r"[0-9A-F-]{36}")
 GUEST_PAUSED = "Sharing is paused while Photosearch checks the library on the Mac. Try again after it has been indexed."
+PUBLIC = {"/login", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/favicon.ico"}
+GUEST_READS = {
+    "/", "/api/indexing", "/api/startup", "/api/memory_status", "/api/surprise", "/api/stories", "/api/today",
+    "/api/around", "/api/search", "/api/info", "/api/parse", "/api/galaxy", "/api/overview", "/api/rediscover",
+    "/api/world", "/api/people", "/api/albums", "/api/album", "/api/person", "/api/days", "/api/near",
+    "/api/timeline", "/api/game", "/api/frames", "/api/why", "/api/picks", "/api/loved", "/api/thennow",
+    "/api/visible", "/api/math",
+}
+GUEST_WRITES = {"/api/pick", "/api/refine"}
+OWNER_ACTIONS = {"/api/open", "/api/review_sharp", "/api/lan_pairing"}
+
+
+def index_generation(con):
+    row = con.execute("select value from meta where key='index_generation'").fetchone()
+    return int(row[0]) if row else 0
+
+
+def story_view(rid, review, generation):
+    return f"story:{rid}:{playback_revision(rid, review)}:{generation}"
+
+
+def export_request(path, q):
+    return path.startswith(("/book/", "/calendar/")) or (path.startswith("/review/") and "download" in q)
 
 
 def app_icon(px):
@@ -65,6 +87,10 @@ MANIFEST = json.dumps(dict(name="Photosearch", short_name="Photos", start_url="/
 
 # The page's own files, by name: nothing else under web/ is served
 STATIC = {"/app.css": "text/css; charset=utf-8"} | {f"/js/{f.name}": "text/javascript; charset=utf-8" for f in (WEB / "js").glob("*.js")}
+STATIC.update({
+    "/vendor/leaflet.min.css": "text/css; charset=utf-8",
+    "/vendor/leaflet.min.js": "text/javascript; charset=utf-8",
+})
 
 
 def presenter_library(a):
@@ -105,7 +131,7 @@ def cmd_serve(a):
 def make_server(a, *, on_ready=None, publish=False):
     """The web server for `serve`'s arguments, listening but not yet answering (serve_forever does)."""
     from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-    from urllib.parse import urlparse, parse_qs
+    from urllib.parse import urlsplit, parse_qs
     demo = presenter_library(a) if getattr(a, "demo", False) else None
     pause_lan = getattr(a, "pause_lan_when_stale", False)
     if pause_lan and not a.lan:
@@ -193,10 +219,10 @@ def make_server(a, *, on_ready=None, publish=False):
             info.update(filters=filters, by=by)
         return info
 
-    def api_open(q):  # reveal in Photos via AppleScript, or a folder's file in Finder (on this Mac's screen, so only for this Mac)
+    def api_open(body):  # reveal in Photos via AppleScript, or a folder's file in Finder
         import subprocess
-        uuid = q.get("uuid", "")
-        if not UUID_ISH.fullmatch(uuid) or not indexed(con, uuid):
+        uuid = body.get("uuid", "")
+        if not UUID.fullmatch(uuid) or not indexed(con, uuid):
             raise LookupError(uuid)
         if folders.in_use():
             if p := photos_db().get_photo(uuid):
@@ -206,7 +232,9 @@ def make_server(a, *, on_ready=None, publish=False):
             subprocess.run(["osascript", "-e", f'tell application "Photos" to spotlight media item id "{uuid}"'])
         return {}
 
-    story_reads = {
+    viewer_reads = {
+        "/api/albums": lambda q, own: albums(con, include_sync=own),
+        "/api/album": lambda q, own: album_view(con, q.get("id", ""), include_editor=own),
         "/api/stories": lambda q, own: stories(con, include_private=own, recommendations=q.get("memories") == "1"),
         "/api/story": lambda q, own: story_for_editor(con, q.get("id", ""), include_private=own),
         "/api/story_photos": lambda q, own: story_candidates(con, q.get("id", ""), q.get("q"), q.get("like"), include_private=own),
@@ -218,19 +246,17 @@ def make_server(a, *, on_ready=None, publish=False):
             raise LookupError(q["uuid"])
         return info[q["uuid"]]
 
-    api = {"/api/indexing": lambda q: watch.progress(con),
-           "/api/today": lambda q: on_this_day(con, q.get("day")),
+    api = {"/api/today": lambda q: on_this_day(con, q.get("day")),
            "/api/sharp": lambda q: {u: fetcher.status(u) for u in q.get("uuids", "").split(",") if u},
            "/api/keep_day": lambda q: keepday.day_preview(con, q.get("uuid", ""), q.get("q", "")),
            "/api/evals": lambda q: evals.runs(), "/api/eval_sheet": api_eval_sheet,
            "/api/eval_results": lambda q: evals.results(q.get("name", ""), q.get("who", "")),
            "/api/around": lambda q: around(con, q.get("uuid", ""), q.get("window", "2h")),
-           "/api/search": api_search, "/api/open": api_open, "/api/info": api_info, "/api/parse": api_parse,
+           "/api/search": api_search, "/api/info": api_info, "/api/parse": api_parse,
            "/api/galaxy": lambda q: galaxy(con), "/api/overview": lambda q: overview(con),
            "/api/rediscover": lambda q: rediscover(con, min(60, int(q.get("n", 24)))),
            "/api/world": lambda q: world(con),
            "/api/people": lambda q: people(con, exclude=memory.muted(con) if q.get("memories") == "1" else ()),
-           "/api/albums": lambda q: albums(con), "/api/album": lambda q: album_view(con, q.get("id", "")),
            "/api/dupes": lambda q: dupes(con, q.get("level", "same") if q.get("level") in DUP_LEVELS else "same",
                                          int(q.get("offset", 0)), min(60, int(q.get("limit", 24)))),
            "/api/person": lambda q: person(con, q.get("name", "")), "/api/days": lambda q: days(con, int(q.get("year", date.today().year))),
@@ -249,6 +275,8 @@ def make_server(a, *, on_ready=None, publish=False):
                                              float(q.get("w", 1)), int(q.get("k", 24)))}
 
     class H(BaseHTTPRequestHandler):
+        timeout = 15
+
         def log_message(self, *x): pass
 
         def handle_one_request(self):
@@ -256,17 +284,70 @@ def make_server(a, *, on_ready=None, publish=False):
             try:
                 super().handle_one_request()
             except startup.Unavailable as ex:
-                self.send(json.dumps(dict(error=str(ex), startup=warmup.status())).encode(), "application/json", 503)
+                status = self.startup_status()
+                message = status["error"] if not self.local() and status["error"] else str(ex)
+                self.send(json.dumps(dict(error=message, startup=status)).encode(), "application/json", 503)
             finally:
                 startup.REQUEST.reset(token)
 
-        def send(self, body, ctype, code=200):
-            self.send_response(code); self.send_header("content-type", ctype)
+        def end_headers(self):
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             self.send_header("cache-control", "no-store")
-            self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
+            super().end_headers()
+
+        def send(self, body, ctype, code=200, *, headers=()):
+            self.send_response(code)
+            self.send_header("content-type", ctype)
+            if ctype.startswith("text/html"):
+                nonce = secrets.token_urlsafe(24)
+                body = body.replace(b'<script nonce="__PHOTOSEARCH_NONCE__">', f'<script nonce="{nonce}">'.encode())
+                self.send_header("Content-Security-Policy",
+                                 f"default-src 'none'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+                                 "img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self'; "
+                                 "manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'")
+            for key, value in headers:
+                self.send_header(key, value)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def error(self, code, message):
+            return self.send(json.dumps(dict(error=message)).encode(), "application/json", code)
+
+        def request_host(self):
+            values = self.headers.get_all("Host") or []
+            return values[0].lower() if len(values) == 1 and values[0].lower() in allowed else None
+
+        def browser_allowed(self, host, *, require_origin=False):
+            origins = self.headers.get_all("Origin") or []
+            site = self.headers.get_all("Sec-Fetch-Site") or []
+            origin_ok = (len(origins) == 1 and origins[0] == f"http://{host}") if origins else not require_origin
+            return origin_ok and (
+                not site or site in (["same-origin"], ["none"]))
+
+        def request_target(self):
+            raw = self.requestline.split()[1]
+            if not raw.startswith("/") or raw.startswith("//") or any(ord(c) < 32 for c in raw):
+                raise ValueError("expected a path")
+            target = urlsplit(raw)
+            if target.fragment or "#" in raw:
+                raise ValueError("expected a path")
+            q = {k: v[0] for k, v in parse_qs(target.query, keep_blank_values=True, max_num_fields=64).items()
+                 if v[0] or k == "download"}
+            return target.path, q
 
         def local(self):
-            return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+            return (self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+                    and self.request_host() in owner_hosts)
+
+        def startup_status(self):
+            status = warmup.status()
+            if not self.local() and status["error"]:
+                status["error"] = "Search is unavailable. Ask the owner to check Photosearch."
+            return status
 
         def guest_paused(self):
             return pause_lan and not self.local() and watch.library_status(con)[0]["state"] != "verified"
@@ -274,13 +355,35 @@ def make_server(a, *, on_ready=None, publish=False):
         def paused_response(self):
             return self.send(json.dumps(dict(error=GUEST_PAUSED)).encode(), "application/json", 503)
 
+        def guest_view_proof(self, view="library"):
+            cookies = "; ".join(self.headers.get_all("Cookie") or [])
+            return lan.view_proof(cookies, view)
+
+        def guest_access(self, own, rid):
+            if own or share:
+                return self.error(403, "this view is unavailable")
+            if rid:
+                try:
+                    review = saved_review(rid)
+                    if (review and review.get("private")) or (review is None and rid.startswith("story-")):
+                        raise LookupError(rid)
+                    view = story_view(rid, review, index_generation(con))
+                except (LookupError, OSError, ValueError, TypeError):
+                    return self.error(404, "this story is unavailable")
+            else:
+                view = "library"
+            proof = self.headers.get("X-Photosearch-View", "")
+            if not re.fullmatch(r"[0-9a-f]{64}", proof) or not hmac.compare_digest(proof, self.guest_view_proof(view)):
+                return self.error(403, "this view is unavailable")
+            result = "paused" if self.guest_paused() else True
+            return self.send(json.dumps(dict(results=result)).encode(), "application/json")
+
         def gate(self, page):
             """True when this request may go on. Every request must name this server (Host), which stops DNS
             rebinding: a website whose name resolves to 127.0.0.1 can't read photos through the visitor's browser.
             This Mac may use everything; other devices (--lan only) need a signed-in session."""
-            if (self.headers.get("host") or "").lower() not in allowed:
-                return self.send(b"forbidden", "text/plain", 403)
-            if self.local() or (lan and lan.signed_in(self.headers.get("cookie"))):
+            cookies = "; ".join(self.headers.get_all("Cookie") or [])
+            if self.local() or (lan and lan.signed_in(cookies)):
                 return True
             if page:
                 return self.send(LOGIN.encode(), "text/html; charset=utf-8")
@@ -304,7 +407,9 @@ def make_server(a, *, on_ready=None, publish=False):
                 if len(parts) == 3 and parts[1] in ("thumb", "photo") and parts[2].endswith(".jpg"):
                     uuid = parts[2][:-4]
                     share.require_member(con, uuid)
-                    data = (media_root(con) / "thumbs" / parts[2]).read_bytes() if parts[1] == "thumb" else photo_jpeg(con, uuid, px=1280)
+                    data = (cached_jpeg(managed_path(media_root(con), "thumbs", parts[2]))
+                            if parts[1] == "thumb" else photo_jpeg(con, uuid, px=1280, verified_only=True))
+                    share.require_member(con, uuid)
                     return self.send(data, "image/jpeg")
             except (LookupError, OSError):
                 return self.send(b'{"error":"no longer shared"}', "application/json", 404)
@@ -324,61 +429,118 @@ def make_server(a, *, on_ready=None, publish=False):
                 results = pick(con, uuid, body.get("who"), bool(body.get("on", True)))
             except LookupError:
                 return self.send(b'{"error":"no longer shared"}', "application/json", 404)
-            except ValueError as ex:
+            except (ValueError, TypeError, RecursionError) as ex:
                 return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 400)
             return self.send(json.dumps(dict(results=results)).encode(), "application/json")
 
+        def owner_action(self, path, q, body):
+            if path == "/api/open":
+                if demo:
+                    return self.error(403, "Open in Photos only works on the Mac")
+                res = api_open(body)
+                return self.send(json.dumps(dict(results=res)).encode(), "application/json")
+            if path == "/api/review_sharp":
+                r = load_review(con, body.get("id", ""), make=True)
+                fetcher.add(story_uuids(r))
+                return self.send(b'{"results":{}}', "application/json")
+            if path == "/api/lan_pairing":
+                if not lan or not lan.active_state():
+                    return self.error(404, "sharing is unavailable")
+                try:
+                    qr = base64.b64encode(pairing_qr(lan.pairing_link())).decode("ascii")
+                except (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError):
+                    qr = None
+                return self.send(json.dumps(dict(results=dict(url=lan.url, code=lan.st["passcode"], qr=qr))).encode(),
+                                 "application/json")
+            if path.startswith("/review/") and STORY_ID.fullmatch(path.removeprefix("/review/")):
+                r = load_review(con, path.removeprefix("/review/"), make=True)
+                photos_app.fetch_in_subprocess(con, story_uuids(r))
+                return self.send(render_review(con, r, embed=True).encode(), "text/html; charset=utf-8",
+                                 headers=(("Content-Disposition", f'attachment; filename="{export_name(r)}"'),))
+            from .book import SIZES, book, book_name, month_picks, wall_calendar
+            size = q.get("size") if q.get("size") in SIZES else "a4"
+            if path.startswith("/book/") and path.endswith(".pdf") and STORY_ID.fullmatch(path[6:-4]):
+                r = load_review(con, path[6:-4], make=True)
+                photos_app.fetch_in_subprocess(con, story_uuids(r))
+                pdf, _ = book(con, r, size, "bleed" in q)
+                name = book_name(r)
+            elif re.fullmatch(r"/calendar/[0-9]{4}\.pdf", path):
+                year = int(path[10:-4])
+                months = month_picks(con, int(q["from"]) if q.get("from", "").isdigit() else year - 1)
+                photos_app.fetch_in_subprocess(con, [m["uuid"] for m in months])
+                pdf, _ = wall_calendar(con, year, months, size=size)
+                name = f"calendar-{year}.pdf"
+            else:
+                raise LookupError("unknown export")
+            return self.send(pdf, "application/pdf", headers=(("Content-Disposition", f'attachment; filename="{name}"'),))
+
         def do_GET(self):
-            u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items() if v[0]}
-            if u.path in ("/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png", "/favicon.ico"):
-                if (self.headers.get("host") or "").lower() not in allowed:  # nothing private here, so no sign-in
-                    return self.send(b"forbidden", "text/plain", 403)
-                if u.path == "/manifest.webmanifest":
+            host = self.request_host()
+            if not host:
+                return self.error(403, "forbidden")
+            try:
+                path, q = self.request_target()
+            except ValueError:
+                return self.error(400, "invalid request")
+            if path in PUBLIC:
+                if path == "/login":
+                    return self.send(LOGIN.encode(), "text/html; charset=utf-8")
+                if path == "/manifest.webmanifest":
                     return self.send(MANIFEST.encode(), "application/manifest+json")
-                return self.send(app_icon(512 if "512" in u.path else 180 if "apple" in u.path else 192), "image/png")
-            if u.path == "/login":
-                return self.send(LOGIN.encode(), "text/html; charset=utf-8") if (self.headers.get("host") or "").lower() in allowed \
-                    else self.send(b"forbidden", "text/plain", 403)
-            if not self.gate(page=not u.path.startswith(("/api/", "/thumb/", "/photo/", "/frame/", "/face/"))):
+                return self.send(app_icon(512 if "512" in path else 180 if "apple" in path else 192), "image/png")
+            if not self.browser_allowed(host):
+                return self.error(403, "forbidden")
+            if not self.gate(page=path == "/"):
                 return
-            if share and not self.local() and u.path == "/api/share_status":
+            own = self.local()
+            if path == "/api/guest_access":
+                return self.guest_access(own, q.get("story"))
+            if share and not own and path == "/api/share_status":
                 paused = self.guest_paused()
-                row = con.execute("select value from meta where key='index_generation'").fetchone()
-                return self.send(json.dumps(dict(results=dict(paused=paused, generation=int(row[0]) if row else 0,
-                                                              message=GUEST_PAUSED if paused else None))).encode(), "application/json")
-            if u.path == "/api/indexing" and (not share or self.local()):
-                status = api["/api/indexing"](q)
-                if self.local():
+                try:
+                    revision = None if paused else share.browser_revision()
+                except LookupError:
+                    return self.error(404, "no longer shared")
+                return self.send(json.dumps(dict(results=dict(paused=paused, generation=index_generation(con),
+                                                              revision=revision, message=GUEST_PAUSED if paused else None))).encode(),
+                                 "application/json")
+            if path == "/api/indexing" and (not share or own):
+                status = watch.progress(con)
+                if own:
                     status["lan_policy"] = "pause" if lan and pause_lan else "serve" if lan else None
                 else:
                     status["error"] = None
+                    status["hint"] = None
+                    status["video"].pop("error", None)
                     status["guest_paused"] = bool(pause_lan and status["source"]["state"] != "verified")
                 return self.send(json.dumps(dict(results=status, total=status["photos"], ms=0)).encode(), "application/json")
-            if u.path not in ("/", "/api/startup") and u.path not in STATIC and self.guest_paused():
+            if path not in ("/", "/api/startup") and path not in STATIC and self.guest_paused():
                 return self.paused_response()
-            if share and not self.local():
-                return self.guest_get(u.path, q)
-            if u.path == "/api/memory_status":
-                return self.send(json.dumps(dict(results=memory.status(self.local()))).encode(), "application/json")
-            if u.path == "/api/surprise":
+            if share and not own:
+                return self.guest_get(path, q)
+            if not own:
+                section = path.split("/")[1]
+                if (path not in GUEST_READS and path not in STATIC
+                        and section not in ("thumb", "photo", "face", "frame", "review")) or (
+                            section == "review" and "download" in q):
+                    return self.error(403, "available on the Mac only")
+                if path in ("/api/search", "/api/parse"):
+                    q["local_only"] = "1"
+            if path in OWNER_ACTIONS or export_request(path, q):
+                return self.send(b'{"error":"use POST"}', "application/json", 405, headers=(("Allow", "POST"),))
+            if path == "/api/memory_status":
+                return self.send(json.dumps(dict(results=memory.status(own))).encode(), "application/json")
+            if path == "/api/surprise":
                 recent = q["recent"].split(",", SURPRISE_HISTORY)[:SURPRISE_HISTORY] if "recent" in q else []
                 con.execute("begin")  # rank and check the candidates against one index snapshot
                 try:
-                    results = None if memory.status(self.local()).get("quiet") else surprise(con, recent)
+                    results = None if memory.status(own).get("quiet") else surprise(con, recent)
                 finally:
                     con.rollback()
                 return self.send(json.dumps(dict(results=results)).encode(), "application/json")
-            if u.path == "/api/memory":
-                if not self.local():
-                    return self.send(json.dumps(dict(error="Memory preferences are available on the Mac.")).encode(), "application/json", 403)
+            if path == "/api/memory":
                 return self.send(json.dumps(dict(results=memory.rule_list(con))).encode(), "application/json")
-            if u.path == "/api/keep_day" and not self.local():
-                return self.send(json.dumps(dict(error="Keep this day is available on the Mac.")).encode(), "application/json", 403)
-            if u.path == "/api/open" and (demo or not self.local()):
-                return self.send(json.dumps(dict(error="Open in Photos only works on the Mac")).encode(), "application/json", 403)
-            if u.path == "/api/album_share_preview":
-                if not self.local():
-                    return self.send(b'{"error":"Guest preview only works on the Mac"}', "application/json", 403)
+            if path == "/api/album_share_preview":
                 try:
                     result = album_share_preview(con, q.get("id", ""), q.get("view", "candidate"), int(q.get("offset", "0")))
                 except ValueError:
@@ -386,12 +548,13 @@ def make_server(a, *, on_ready=None, publish=False):
                 except LookupError as ex:
                     return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 404)
                 return self.send(json.dumps(dict(results=result)).encode(), "application/json")
-            if u.path == "/":
+            if path == "/":
                 # re-read, so edits show on reload; tell the page whether it's on this Mac, and (only then) how phones get in
-                generation = con.execute("select value from meta where key='index_generation'").fetchone()
-                server = dict(local=self.local(), lan=lan and self.local() and dict(url=lan.url, code=lan.st["passcode"]),
-                              demo=bool(demo), folder=folders.in_use(), startup=warmup.status(),
-                              generation=int(generation[0]) if generation else 0)
+                server = dict(local=own, lan=lan and own and dict(url=lan.url),
+                              demo=bool(demo), folder=folders.in_use(), startup=self.startup_status(),
+                              generation=index_generation(con))
+                if not own:
+                    server["guest_view"] = self.guest_view_proof()
                 if server["lan"] and pause_lan:
                     server["lan"]["pause_when_stale"] = True
                 if share:
@@ -401,117 +564,118 @@ def make_server(a, *, on_ready=None, publish=False):
                         if share_error:
                             server["lan"]["share"]["error"] = share_error
                 page = (WEB / "index.html").read_text().replace("/*SERVER*/{}", json.dumps(server).replace("</", "<\\/"), 1)
+                if not own:
+                    page = page.replace('id="app-content"', 'id="app-content" hidden', 1)
                 return self.send(page.encode(), "text/html; charset=utf-8")
-            if u.path == "/api/startup":
-                return self.send(json.dumps(dict(results=warmup.status())).encode(), "application/json")
-            if u.path in STATIC:
-                return self.send((WEB / u.path.lstrip("/")).read_bytes(), STATIC[u.path])
-            name = Path(u.path).name
+            if path == "/api/startup":
+                return self.send(json.dumps(dict(results=self.startup_status())).encode(), "application/json")
+            if path in STATIC:
+                return self.send((WEB / path.lstrip("/")).read_bytes(), STATIC[path])
+            name = Path(path).name
             try:
-                if u.path.startswith("/thumb/"):
-                    f = media_root(con) / "thumbs" / name
+                if path.startswith("/thumb/"):
                     uuid = name.removesuffix(".jpg")
-                    if name != f"{uuid}.jpg" or not indexed(con, uuid):
+                    if path != f"/thumb/{uuid}.jpg" or not UUID.fullmatch(uuid) or not indexed(con, uuid):
                         raise LookupError(uuid)
-                    return self.send(f.read_bytes(), "image/jpeg")
-                if u.path.startswith("/frame/"):  # /frame/UUID/SECONDS.jpg: a video's moment
-                    parts = u.path.split("/")
-                    if len(parts) != 4 or not VIDEO_FRAME.fullmatch(parts[2] + "/" + parts[3]) or not indexed(con, parts[2]):
+                    return self.send(cached_jpeg(managed_path(media_root(con), "thumbs", name)), "image/jpeg")
+                if path.startswith("/frame/"):  # /frame/UUID/SECONDS.jpg: a video's moment
+                    parts = path.split("/")
+                    if (len(parts) != 4 or not UUID.fullmatch(parts[2]) or not re.fullmatch(r"[0-9]{1,6}\.jpg", parts[3])
+                            or not indexed(con, parts[2])):
                         raise LookupError(name)
-                    return self.send((media_root(con) / "frames" / parts[2] / parts[3]).read_bytes(), "image/jpeg")
-                if u.path.startswith("/photo/"):
-                    return self.send(photo_jpeg(con, name.removesuffix(".jpg")), "image/jpeg")
-                if u.path.startswith("/face/"):  # /face/UUID.jpg?who=Name: around their face, else the thumbnail
-                    uuid, f = name.removesuffix(".jpg"), media_root(con) / "thumbs" / name
-                    if not UUID_ISH.fullmatch(uuid) or name != f"{uuid}.jpg" or not indexed(con, uuid):
+                    frame = managed_path(media_root(con), "frames", parts[2], parts[3])
+                    return self.send(cached_jpeg(frame), "image/jpeg")
+                if path.startswith("/photo/"):
+                    uuid = name.removesuffix(".jpg")
+                    if path != f"/photo/{uuid}.jpg" or not UUID.fullmatch(uuid):
                         raise LookupError(uuid)
-                    return self.send(face(con, uuid, q.get("who", "")) or f.read_bytes(), "image/jpeg")
-                if u.path.startswith("/book/") and STORY_ID.fullmatch(name.removesuffix(".pdf")):  # 📖 (book.py)
-                    from .book import SIZES, book, book_name
-                    r = load_review(con, name.removesuffix(".pdf"), make=True, include_private=self.local())
-                    photos_app.fetch_in_subprocess(con, story_uuids(r))  # print wants full size: ~1 s a missing one
-                    pdf, _ = book(con, r, q.get("size") if q.get("size") in SIZES else "a4", "bleed" in q)
-                    self.send_response(200); self.send_header("content-type", "application/pdf")
-                    self.send_header("cache-control", "no-store")
-                    self.send_header("content-disposition", f'attachment; filename="{book_name(r)}"')
-                    self.send_header("content-length", str(len(pdf))); self.end_headers()
-                    return self.wfile.write(pdf)
-                if u.path.startswith("/calendar/") and re.fullmatch(r"\d{4}\.pdf", name):  # 📅 on a year (book.py)
-                    from .book import SIZES, month_picks, wall_calendar
-                    year = int(name[:4])
-                    months = month_picks(con, int(q["from"]) if q.get("from", "").isdigit() else year - 1)
-                    photos_app.fetch_in_subprocess(con, [m["uuid"] for m in months])
-                    pdf, _ = wall_calendar(con, year, months, size=q.get("size") if q.get("size") in SIZES else "a4")
-                    self.send_response(200); self.send_header("content-type", "application/pdf")
-                    self.send_header("cache-control", "no-store")
-                    self.send_header("content-disposition", f'attachment; filename="calendar-{year}.pdf"')
-                    self.send_header("content-length", str(len(pdf))); self.end_headers()
-                    return self.wfile.write(pdf)
-                if u.path.startswith("/review/") and STORY_ID.fullmatch(name):
-                    r = load_review(con, name, make=True, include_private=self.local())
-                    if "download" in q:  # the file goes to family: wait for full-size copies (~1 s per missing one)
-                        photos_app.fetch_in_subprocess(con, story_uuids(r))
-                    else:  # the player shows ~5 s per photo, so queued copies arrive ahead of their slides
-                        fetcher.add(story_uuids(r))
-                    page = render_review(con, r, embed="download" in q).encode()
-                    if "download" in q:  # one self-contained file to send to family
-                        self.send_response(200); self.send_header("content-type", "text/html; charset=utf-8")
-                        self.send_header("cache-control", "no-store")
-                        self.send_header("content-disposition", f'attachment; filename="{export_name(r)}"')
-                        self.send_header("content-length", str(len(page))); self.end_headers()
-                        return self.wfile.write(page)
-                    return self.send(page, "text/html; charset=utf-8")
-                if u.path in api or u.path in story_reads:
+                    return self.send(photo_jpeg(con, uuid, verified_only=not own), "image/jpeg")
+                if path.startswith("/face/"):  # /face/UUID.jpg?who=Name: around their face, else the thumbnail
+                    uuid = name.removesuffix(".jpg")
+                    if path != f"/face/{uuid}.jpg" or not UUID.fullmatch(uuid) or not indexed(con, uuid):
+                        raise LookupError(uuid)
+                    f = managed_path(media_root(con), "thumbs", name)
+                    return self.send(face(con, uuid, q.get("who", "")) or cached_jpeg(f), "image/jpeg")
+                if path == f"/review/{name}" and STORY_ID.fullmatch(name):
+                    generation = None if own else index_generation(con)
+                    r = load_review(con, name, make=True, include_private=own)
+                    sharpen = own and self.headers.get_all("Sec-Fetch-Site") == ["same-origin"]
+                    proof = None if own else self.guest_view_proof(story_view(name, r, generation))
+                    return self.send(render_review(con, r, sharpen=sharpen, guest_view=proof).encode(), "text/html; charset=utf-8")
+                if path in api or path in viewer_reads:
                     t = time.time()
-                    res = story_reads[u.path](q, self.local()) if u.path in story_reads else api[u.path](q)
+                    res = viewer_reads[path](q, own) if path in viewer_reads else api[path](q)
                     total = con.execute("select count(*) from photos").fetchone()[0]
                     extra = dict(checked=res.checked) if isinstance(res, Checked) else {}
-                    if u.path == "/api/search" and not q.get("like") and can_refine(q.get("q", ""), q.get("kind")):
+                    if path == "/api/search" and not q.get("like") and can_refine(q.get("q", ""), q.get("kind")):
                         extra["refine_max"] = MAX_EXAMPLES
                     return self.send(json.dumps(dict(results=res, ms=int((time.time()-t)*1000), total=total, **extra)).encode(),
                                      "application/json")
+            except KeyError:
+                return self.error(400, "missing request field")
             except LookupError as ex:
-                return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 404)
-            except FileNotFoundError:
-                return self.send(b"not found", "text/plain", 404)
+                return self.error(404, str(ex) if own else "not found")
+            except OSError:
+                return self.error(404, "not found")
+            except (ValueError, OverflowError):
+                return self.error(400, "invalid request")
             self.send(b"not found", "text/plain", 404)
 
         def do_POST(self):
-            # Read the body before any answer, refusals too: closing a connection with a body still unread resets it,
-            # and the browser then sees a network error instead of the reason.
+            host = self.request_host()
+            types = self.headers.get_all("Content-Type") or []
             try:
-                n = int(self.headers.get("content-length") or 0)
+                path, q = self.request_target()
             except ValueError:
-                n = -1
-            if not 0 <= n <= 1 << 20:
-                self.close_connection = True
-                return self.send(b"too large", "text/plain", 413)
+                return self.error(400, "invalid request")
+            lengths = self.headers.get_all("Content-Length") or []
+            if self.headers.get_all("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,10}", lengths[0]):
+                return self.error(400, "invalid request length")
+            n = int(lengths[0])
+            if n > (4096 if path == "/login" else 1 << 20):
+                return self.error(413, "request too large")
             raw = self.rfile.read(n)
-            # Only this page may POST. Other sites can't send JSON here without a CORS preflight, which we never
-            # answer; checking Host too stops DNS rebinding (a site whose name resolves to 127.0.0.1).
-            origin = self.headers.get("origin")
-            if ((self.headers.get("host") or "").lower() not in allowed or (origin and urlparse(origin).netloc.lower() not in allowed)
-                    or self.headers.get("content-type", "").split(";")[0].strip() != "application/json"):
-                return self.send(b"forbidden", "text/plain", 403)
-            path = urlparse(self.path).path
+            if len(raw) != n:
+                return self.error(400, "incomplete request")
+            if (not host or not self.browser_allowed(host, require_origin=True) or len(types) != 1
+                    or types[0].split(";")[0].strip().lower() != "application/json"):
+                return self.error(403, "forbidden")
             if path == "/login" and lan:
                 try:
-                    body = json.loads(raw[:4096])
-                    if share:
-                        share.require_current()
-                    token = lan.sign_in(self.client_address[0], body.get("code", ""))
-                except (PermissionError, ValueError, AttributeError, LookupError) as ex:
-                    return self.send(json.dumps(dict(error=str(ex) or "that's not it")).encode(), "application/json", 403)
-                self.send_response(200); self.send_header("content-type", "application/json")
-                self.send_header("set-cookie", f"ps_session={token}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Strict")
-                self.send_header("cache-control", "no-store")
-                self.send_header("content-length", "2"); self.end_headers(); return self.wfile.write(b"{}")
+                    body = json.loads(raw)
+                    if not isinstance(body, dict) or not isinstance(body.get("code"), str):
+                        return self.error(400, "enter the family passcode")
+                    cookies = "; ".join(self.headers.get_all("Cookie") or [])
+                    token = lan.sign_in(self.client_address[0], body["code"], share.require_current if share else None,
+                                        cookies=cookies)
+                except PermissionError as ex:
+                    return self.error(403, str(ex))
+                except LookupError:
+                    return self.error(403, "the shared collection is unavailable")
+                except (ValueError, RecursionError):
+                    return self.error(400, "invalid request")
+                cookie = f"ps_session={token}; Max-Age={SESSION_AGE}; Path=/; HttpOnly; SameSite=Strict"
+                return self.send(b"{}", "application/json", headers=(("Set-Cookie", cookie),))
             if not self.gate(page=False):
                 return
             if self.guest_paused():
                 return self.paused_response()
             if share and not self.local():
                 return self.guest_post(path, raw)
+            if not self.local() and path not in GUEST_WRITES:
+                return self.error(403, "available on the Mac only")
+            if path in OWNER_ACTIONS or export_request(path, q):
+                try:
+                    body = json.loads(raw)
+                    if not isinstance(body, dict):
+                        raise ValueError("expected a JSON object")
+                    return self.owner_action(path, q, body)
+                except LookupError as ex:
+                    return self.error(404, str(ex))
+                except OSError:
+                    return self.error(404, "not found")
+                except (ValueError, TypeError, RecursionError, OverflowError):
+                    return self.error(400, "invalid request")
             if path == "/api/refine":
                 try:
                     body = json.loads(raw)
@@ -519,18 +683,11 @@ def make_server(a, *, on_ready=None, publish=False):
                         raise ValueError("Expected a search with photo examples.")
                     t = time.time()
                     res = api_refine(body)
-                except ValueError as ex:
+                except (ValueError, RecursionError) as ex:
                     return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 400)
                 return self.send(json.dumps(dict(results=res, ms=int((time.time()-t)*1000))).encode(), "application/json")
             if path == "/api/startup":
-                if not self.local():
-                    return self.send(json.dumps(dict(error="Search can only be restarted on the Mac.")).encode(),
-                                     "application/json", 403)
                 return self.send(json.dumps(dict(results=warmup.start(retry=True))).encode(), "application/json")
-            if path == "/api/memory" and not self.local():
-                return self.send(json.dumps(dict(error="Memory preferences are available on the Mac.")).encode(), "application/json", 403)
-            if path == "/api/keep_day" and not self.local():
-                return self.send(json.dumps(dict(error="Keep this day is available on the Mac.")).encode(), "application/json", 403)
             writes = {"/api/memory": lambda b: memory.change(con, b),
                       "/api/keep_day": lambda b: keepday.save_day(con, b),
                       "/api/album": lambda b: save_album(con, b), "/api/album_preview": lambda b: album_preview(con, b),
@@ -541,7 +698,7 @@ def make_server(a, *, on_ready=None, publish=False):
                       "/api/recreate": lambda b: recreate_post(con, b),
                       # family picks: from phones too, that's the point
                       "/api/pick": lambda b: pick(con, str(b.get("uuid", "")), b.get("who"), bool(b.get("on", True))),
-                      # a second judge for an experiment, on any device
+                      # a second judge for an experiment, on the Mac
                       "/api/eval_score": lambda b: dict(left=evals.record(str(b.get("name", "")), int(b.get("n", 0)), b.get("who"),
                                                                           b.get("x") or [], b.get("y") or [], b.get("first", "same"))),
                       "/api/portrait": lambda b: choose_portrait(con, str(b.get("name", "")), b.get("uuid") or None),
@@ -550,22 +707,20 @@ def make_server(a, *, on_ready=None, publish=False):
                       "/api/undated": lambda b: set_date(con, [str(u) for u in b["uuids"]][:2000], b["year"], b.get("month")),
                       "/api/undated_undo": lambda b: undo_dates(con, [str(u) for u in b["uuids"]][:2000])}
             if path in writes:
-                if path in ("/api/album_photos", "/api/dupes_send", "/api/clutter_send") and not self.local():
-                    return self.send(json.dumps(dict(error="copying into Photos only works on the Mac")).encode(), "application/json", 403)
-                if path == "/api/portrait" and not self.local():
-                    return self.send(json.dumps(dict(error="portraits can only be changed on the Mac")).encode(), "application/json", 403)
-                if path in ("/api/undated", "/api/undated_undo") and not self.local():
-                    return self.send(json.dumps(dict(error="dates can only be set on the Mac")).encode(), "application/json", 403)
                 try:
                     body = json.loads(raw)
-                    res = writes[path](body if isinstance(body, dict) else {})
-                except (ValueError, LookupError, AttributeError, TypeError) as ex:
-                    return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 400)
+                    if not isinstance(body, dict):
+                        raise ValueError("expected a JSON object")
+                    res = writes[path](body)
+                except (ValueError, LookupError, AttributeError, TypeError, RecursionError) as ex:
+                    return self.error(400, str(ex) if self.local() else "invalid request")
                 return self.send(json.dumps(dict(results=res)).encode(), "application/json")
             if path not in ("/api/story", "/api/sharp"):
                 return self.send(b"not found", "text/plain", 404)
             try:
                 body = json.loads(raw)
+                if not isinstance(body, dict):
+                    raise ValueError("expected a JSON object")
                 if path == "/api/sharp":  # fetch full-size copies of these photos from iCloud, in the background
                     uuids = [str(u)[:64] for u in body.get("uuids", [])][:200]
                     fetcher.add(uuids)
@@ -574,7 +729,7 @@ def make_server(a, *, on_ready=None, publish=False):
                 fetcher.add(uuids)
             except RevisionConflict as ex:
                 return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 409)
-            except (ValueError, LookupError, AttributeError, TypeError) as ex:
+            except (ValueError, LookupError, AttributeError, TypeError, RecursionError) as ex:
                 return self.send(json.dumps(dict(error=str(ex))).encode(), "application/json", 400)
             self.send(json.dumps(dict(results=res)).encode(), "application/json")
 
@@ -583,6 +738,23 @@ def make_server(a, *, on_ready=None, publish=False):
         # connections, the rest were reset: a photo or a whole script would go missing.
         request_queue_size = 128
         daemon_threads = True
+        slots = BoundedSemaphore(32)
+
+        def process_request(self, request, client_address):
+            if not self.slots.acquire(timeout=0.25):
+                self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request, client_address)
+            except BaseException:
+                self.slots.release()
+                raise
+
+        def process_request_thread(self, request, client_address):
+            try:
+                super().process_request_thread(request, client_address)
+            finally:
+                self.slots.release()
 
         def serve_forever(self, poll_interval=0.5):
             warmup.start()
@@ -607,7 +779,8 @@ def make_server(a, *, on_ready=None, publish=False):
         lan = LanAccess(port, a.new_passcode, scope=scope, fixed=fixed_album, refresh=refresh) if a.lan else None
         if fixed_album:
             share.fixed = lan.st["members"]
-        allowed = {f"localhost:{port}", f"127.0.0.1:{port}"} | (lan.hosts if lan else set())
+        owner_hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+        allowed = owner_hosts | (lan.hosts if lan else set())
     except BaseException:
         if httpd:
             httpd.server_close()
@@ -616,7 +789,7 @@ def make_server(a, *, on_ready=None, publish=False):
         raise
     print(f"http://localhost:{port}" + (f"  (presenter mode: {demo})" if demo else ""), flush=True)
     if lan:
-        print(f"Phones and tablets on this Wi-Fi: {lan.url}  passcode: {lan.st['passcode']}\n"
-              f"Sharing {'only ' + repr(title) if share else 'the full library'}. Scan the QR code under 📱 on the Mac's page.",
+        print(f"Phones and tablets on this Wi-Fi: {lan.url}\n"
+              f"Sharing {'only ' + repr(title) if share else 'the full library'}. Open 📱 on the Mac for the QR code and passcode.",
               flush=True)
     return httpd

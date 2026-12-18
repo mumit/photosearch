@@ -19,13 +19,15 @@ Everything is written to eval/<name>/ in the data folder: run.json, sheets/, jud
 Sheets can also be judged in the web page (Play → Judge a test) or by an AI agent (MCP), each judge under their own name.
 """
 import json, random, re, sqlite3, sys, time
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
 
 from . import embed
-from .config import DATA, THUMBS
-from .shared import held, write_json
+from .config import DATA
+from .images import indexed_preview, open_image, save_jpeg
+from .shared import atomic_write, held, managed_path, private_directory, write_json
 from .search import SEASONS as SEARCH_SEASONS
 from .store import db
 
@@ -37,7 +39,8 @@ TOP = 24  # results kept per search: one page
 def sample(con, n, seed):
     """The same random photos for the same index and seed. Only photos whose local preview is still on disk, so a
     variant can embed them again."""
-    rows = [r for r in con.execute("select uuid, src, vec from photos") if r[1] and Path(r[1]).exists()]
+    rows = [(u, path, vec) for u, src, revision, vec in con.execute("select uuid, src, revision, vec from photos")
+            if (path := indexed_preview(src, revision))]
     random.Random(seed).shuffle(rows)
     return rows[:n]
 
@@ -48,7 +51,6 @@ def unit(M):
 
 def embed_images(paths, tokens, batch=16):
     """Vectors for these images at `tokens` vision tokens, and the seconds the model took."""
-    from .images import open_image
     m = embed.model()
     embed.set_vision_tokens(m, tokens)
     vecs, secs = [], 0.0
@@ -76,8 +78,9 @@ def variant(spec, rows, con, speed):
         other = Path(arg) / "index.sqlite"
         if not other.exists():
             sys.exit(f"no index at {other}")
-        o = sqlite3.connect(f"file:{other}?mode=ro", uri=True)
-        vec = {u: v for u, v in o.execute("select uuid, vec from photos")}
+        with closing(sqlite3.connect(other.resolve().as_uri() + "?mode=ro", uri=True)) as o:
+            o.execute("pragma trusted_schema=off")
+            vec = {u: v for u, v in o.execute("select uuid, vec from photos")}
         missing = [r[0] for r in rows if r[0] not in vec]
         if missing:
             sys.exit(f"{len(missing)} of the sample's photos aren't in {other}; index them there first")
@@ -173,9 +176,16 @@ def agreement(a, b):
                 overlap10=len(set(a[:10]) & set(b[:10])), overlap24=len(set(a[:TOP]) & set(b[:TOP])))
 
 
+def run_directory(name):
+    name = str(name)
+    if not re.fullmatch(r"[\w-][\w.-]*", name):
+        raise ValueError("eval name must start with a letter, number, underscore or hyphen and contain no spaces or slashes")
+    return managed_path(EVALS.parent, EVALS.name, name)
+
+
 def run(name, b, a="index", n=2000, seed=7, k=5, queries=None, speed=0):
-    out = EVALS / name
-    if (out / "judgments.json").exists():
+    out = run_directory(name)
+    if managed_path(out, "judgments.json").exists():
         sys.exit(f"{out} has been judged already; pick another name")
     con = db()
     qs = [q.strip() for q in Path(queries or QUERIES).read_text().splitlines() if q.strip()]
@@ -208,12 +218,13 @@ def run(name, b, a="index", n=2000, seed=7, k=5, queries=None, speed=0):
         cos = (MA * MB).sum(1)
         summary["cos"] = dict(mean=round(float(cos.mean()), 4), p5=round(float(np.percentile(cos, 5)), 4),
                               min=round(float(cos.min()), 4))
-    out.mkdir(parents=True, exist_ok=True)
+    private_directory(out.parent, restrict_existing=True)
+    private_directory(out, restrict_existing=True)
     meta = dict(con.execute("select key, value from meta"))
     captions = a in SMART or b in SMART  # the filters are about when and what kind: judges need to see both
-    (out / "run.json").write_text(json.dumps(dict(a=a, b=b, photos=len(rows), whole=all(whole), seed=seed, k=k, index=meta, notes={a: na, b: nb},
-                                                  captions=captions, summary=summary, searches=per), indent=1))
-    sheets(out, per, k, con if captions else None)
+    write_json(managed_path(out, "run.json"), dict(a=a, b=b, photos=len(rows), whole=all(whole), seed=seed, k=k, index=meta,
+                                                  notes={a: na, b: nb}, captions=captions, summary=summary, searches=per), indent=1)
+    sheets(out, per, k, con, captions=captions)
     print(report(name))
 
 
@@ -222,17 +233,18 @@ def caption(info):
     return (info["date"][:7] if info.get("date") else "no date") + (" · video" if info.get("kind") == "video" else "")
 
 
-def sheets(out, per, k, con=None, cell=220):
+def sheets(out, per, k, con, cell=220, *, captions=False):
     """One JPEG per search: row X and row Y, each that variant's top k numbered 1..k. Which is which is in run.json.
-    With con, each photo has its month and whether it's a video under it."""
+    With captions, each photo has its month and whether it's a video under it."""
     from PIL import Image, ImageDraw, ImageFont
     from .store import media_root, photo_info
-    thumbs = media_root(con) / "thumbs" if con else THUMBS
-    d = out / "sheets"; d.mkdir(exist_ok=True)
+    thumbs = managed_path(media_root(con), "thumbs")
+    d = managed_path(out, "sheets")
+    private_directory(d, restrict_existing=True)
     font, small = ImageFont.load_default(size=24), ImageFont.load_default(size=18)
-    below = 26 if con else 0
+    below = 26 if captions else 0
     for i, p in enumerate(per, 1):
-        info = photo_info(con, p["A"][:k] + p["B"][:k]) if con else {}
+        info = photo_info(con, p["A"][:k] + p["B"][:k]) if captions else {}
         sheet = Image.new("RGB", (50 + k * (cell + 6), 44 + 2 * (cell + 6 + below)), "white")
         draw = ImageDraw.Draw(sheet)
         draw.text((8, 8), f"{i}. {p['q']}", fill="black", font=font)
@@ -242,21 +254,25 @@ def sheets(out, per, k, con=None, cell=220):
             side = p["x"] if row == "X" else "AB".replace(p["x"], "")
             for c, u in enumerate(p[side][:k]):
                 x = 50 + c * (cell + 6)
-                im = Image.open(thumbs / f"{u}.jpg"); im.thumbnail((cell, cell))
+                im = open_image(managed_path(thumbs, f"{u}.jpg"), cell)
                 sheet.paste(im, (x + (cell - im.width) // 2, y + (cell - im.height) // 2))
                 draw.rectangle((x, y, x + 26, y + 24), fill="black")
                 draw.text((x + 7, y + 2), str(c + 1), fill="white", font=small)
-                if con:
+                if captions:
                     draw.text((x + 4, y + cell + 4), caption(info.get(u, {})), fill="black", font=small)
-        sheet.save(d / f"{i:02d}.jpg", quality=80)
+        save_jpeg(sheet, managed_path(d, f"{i:02d}.jpg"), quality=80)
 
 
 def load(name):
-    out = EVALS / str(name)
-    if not re.fullmatch(r"[\w-][\w.-]*", str(name)) or not (out / "run.json").exists():
+    try:
+        out = run_directory(name)
+        run_file = managed_path(out, "run.json")
+        j = managed_path(out, "judgments.json")
+    except ValueError as ex:
+        raise LookupError(f"no eval called {name!r}") from ex
+    if not run_file.is_file():
         raise LookupError(f"no eval called {name!r}; start one with `photosearch eval run NAME VARIANT`")
-    run_ = json.loads((out / "run.json").read_text())
-    j = out / "judgments.json"
+    run_ = json.loads(run_file.read_text())
     return out, run_, json.loads(j.read_text()) if j.exists() else {}
 
 
@@ -309,7 +325,10 @@ def runs():
     variants they compare stays out until a judge is done, so the judging stays blind."""
     out = []
     for d in sorted(EVALS.glob("*/run.json"), key=lambda f: -f.stat().st_mtime) if EVALS.exists() else []:
-        _, run_, judged = load(d.parent.name)
+        try:
+            _, run_, judged = load(d.parent.name)
+        except LookupError:
+            continue
         out.append(dict(name=d.parent.name, searches=len(run_["searches"]), k=run_["k"],
                         judges={j: len(sc) for j, sc in judged.items()}))
     return out
@@ -406,13 +425,17 @@ def report(name):
                 lines += ["", f"{j1} and {j2} both judged {g['sheets']} sheets and called {g['same']} of "
                               f"{g['photos']} photos the same way ({g['same'] / g['photos']:.0%})."]
     text = "\n".join(lines) + "\n"
-    (out / "report.md").write_text(text)
+    with atomic_write(managed_path(out, "report.md"), "w") as f:
+        f.write(text)
     return text
 
 
 def cmd_eval(a):
     if a.what == "run":
-        run(a.name, a.b, a.a, a.photos, a.seed, a.k, a.queries, a.speed)
+        try:
+            run(a.name, a.b, a.a, a.photos, a.seed, a.k, a.queries, a.speed)
+        except ValueError as ex:
+            sys.exit(str(ex))
     elif a.what == "known-items":
         from . import known_items
         try:

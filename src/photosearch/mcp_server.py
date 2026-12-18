@@ -4,9 +4,9 @@ Any MCP client that starts local (stdio) servers and passes images to its model 
   claude mcp add photosearch -- uv run --directory /path/to/photosearch photosearch-mcp
 
 Reads the index built by `photosearch index`; only make_album changes anything in Photos (and it never removes).
-make_book and make_calendar write a PDF to print, by default in ~/Downloads.
+make_book and make_calendar write a PDF to the owner's export directory.
 """
-import json
+import json, os
 from collections import Counter
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -15,13 +15,15 @@ from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.types import ToolAnnotations
 
 from . import config, evals, explore, images, photos_app, search, startup, store, stories, watch
+from .shared import atomic_write, managed_path, private_directory
 
 mcp = MCPServer("photosearch", instructions="""\
 Search the user's Apple Photos library by what's in the pictures.
 The search model compares text to pixels: good at scenes, objects, activities and mood; weak at negation
 ("no people"), counting, and reading text. So search for the positive thing, put what to avoid in `exclude`,
 put names/places/dates in the filters (library_overview lists the names and places), then call view_photos on the candidates and keep only
-the ones that actually match before answering or making an album. Refer to photos by date and place, not uuid.""")
+the ones that actually match before answering or making an album. Refer to photos by date and place, not uuid.
+Ask the user before sharing photos or metadata beyond this conversation, and call write tools only at their request.""")
 con = store.db()
 READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 SHEET_MAX, CELL = 30, 200
@@ -87,7 +89,7 @@ def view_photos(uuids: list[str], size: Literal["sheet", "large"] = "sheet") -> 
     missing = [u for u in uuids if u not in info]
     uuids = [u for u in uuids if u in info]
     if size == "large":
-        out = [Image(data=images.photo_jpeg(con, u, 1024), format="jpeg") for u in uuids[:4]]
+        out = [Image(data=images.photo_jpeg(con, u, 1024, verified_only=True), format="jpeg") for u in uuids[:4]]
         return out + [json.dumps(tidy([info[u] for u in uuids[:4]]) + ([{"not indexed": missing}] if missing else []))]
     uuids = uuids[:SHEET_MAX]
     if not uuids:
@@ -112,9 +114,9 @@ def library_overview() -> dict:
     dates = sorted(r[1] for r in rows)
     return dict(indexed=len(rows), kinds=Counter(r[0] for r in rows), first=dates[0] if dates else None,
                 last=dates[-1] if dates else None, people=dict(people.most_common()), places=dict(places.most_common(40)),
-                coverage=store.coverage(con)["gaps"], data_folder=str(config.DATA), startup=startup.current(),
+                coverage=store.coverage(con)["gaps"], startup=startup.current(),
                 indexing={k: v for k, v in watch.progress(con).items()
-                          if k in ("stage", "job", "photos", "library", "error", "video", "source", "generation")})
+                          if k in ("stage", "job", "photos", "library", "hint", "video", "source", "generation")})
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True))
@@ -205,14 +207,30 @@ def save_story(story: str, title: str, intro: str, chapters: list[Chapter], outr
             f"`uv run photosearch review {story} --export {story}.html`")
 
 
-def print_to(folder, name):
-    """A path for a new file in folder (default ~/Downloads), "name (2).pdf" if name is taken."""
-    d = Path(folder).expanduser() if folder else Path.home() / "Downloads"
-    d.mkdir(parents=True, exist_ok=True)
-    f, n = d / name, 1
-    while f.exists():
-        n += 1; f = d / f"{Path(name).stem} ({n}){Path(name).suffix}"
-    return f
+def export_directory(folder):
+    """The MCP process owner selects a single directory for exports."""
+    configured = os.environ.get("PHOTOSEARCH_EXPORT_DIR")
+    d = Path(configured).expanduser() if configured else managed_path(config.DATA, "exports")
+    if folder is not None and Path(folder).expanduser().resolve() != d.resolve():
+        raise ValueError("Choose the configured Photosearch export directory or omit folder")
+    private_directory(d, restrict_existing=d == config.DATA / "exports")
+    return d
+
+
+def print_to(directory, name, data):
+    """Publish a new PDF, keeping any existing file with the same name."""
+    stem = Path(name).stem.encode("utf-8")[:180].decode("utf-8", "ignore")
+    n = 1
+    while True:
+        filename = f"{stem}.pdf" if n == 1 else f"{stem} ({n}).pdf"
+        path = directory / filename
+        try:
+            with atomic_write(path, replace=False) as f:
+                f.write(data)
+        except FileExistsError:
+            n += 1
+        else:
+            return path.absolute()
 
 
 def soft(low):
@@ -225,16 +243,16 @@ def soft(low):
 def make_book(story: str, size: Literal["a4", "letter"] = "a4", bleed: bool = False, folder: str | None = None) -> str:
     """Print a saved story (save_story first) as a photo book: a PDF of 300 dpi landscape pages, a cover, then each
     chapter opening on its title and first photo, the rest two to a page with captions, dates and places. Photos are
-    fitted, never cropped. Writes a new file to folder (default ~/Downloads) and returns its path, and the photos
+    fitted, never cropped. Writes a new file to the configured export directory and returns its path, and the photos
     that would print soft (under 150 dpi). Swap those for sharper look-alikes (similar_photos) and save the story
     again if there are better ones, then make the book again. Fetches full-size copies from iCloud first (~1 s a
     photo)."""
     from . import book
+    directory = export_directory(folder)
     r = stories.load_review(con, story)
     photos_app.fetch_in_subprocess(con, stories.story_uuids(r))
     data, low = book.book(con, r, size, bleed)
-    f = print_to(folder, book.book_name(r))
-    f.write_bytes(data)
+    f = print_to(directory, book.book_name(r), data)
     return json.dumps(dict(file=str(f), mb=round(len(data) / 1e6, 1), soft=soft(low)), ensure_ascii=False)
 
 
@@ -250,14 +268,14 @@ def make_calendar(year: int, months: list[Month] | None = None, title: str | Non
     its days (weeks start on Monday on A4, Sunday on Letter). months: twelve {uuid, caption}, January first; pick
     photos that suit each month (snow in January, not in July), mostly landscape, and look at them first. Captions,
     if any, say what's in the photo, with names only from its tagged people. Without months, it picks the best photo
-    of each month of photos_from (default: the year before). Writes a new file to folder (default ~/Downloads) and
+    of each month of photos_from (default: the year before). Writes a new file to the configured export directory and
     returns its path, and the photos that would print soft (under 150 dpi)."""
     from . import book
+    directory = export_directory(folder)
     months = months or book.month_picks(con, photos_from or year - 1)
     photos_app.fetch_in_subprocess(con, [m["uuid"] for m in months])
     data, low = book.wall_calendar(con, year, months, title, size, bleed)
-    f = print_to(folder, f"calendar-{year}.pdf")
-    f.write_bytes(data)
+    f = print_to(directory, f"calendar-{year}.pdf", data)
     return json.dumps(dict(file=str(f), mb=round(len(data) / 1e6, 1), soft=soft(low)), ensure_ascii=False)
 
 
@@ -276,7 +294,7 @@ def eval_sheet(test: str | None = None, n: int | None = None, judge: str | None 
     uuids = sh["x"] + sh["y"]
     if set(uuids) != store.indexed_ids(con, uuids):
         raise LookupError("this saved sheet includes photos that are no longer indexed")
-    image = (evals.EVALS / test / "sheets" / f"{sh['n']:02d}.jpg").read_bytes()  # rows X and Y, each numbered 1..k
+    image = managed_path(evals.run_directory(test), "sheets", f"{sh['n']:02d}.jpg").read_bytes()
     key = dict(test=test, n=sh["n"], of=sh["total"], left=sh["left"], search=sh["q"], already=sh["verdict"])
     return [Image(data=image, format="jpeg"), json.dumps(key)]
 

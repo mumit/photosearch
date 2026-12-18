@@ -104,12 +104,15 @@ def test_legacy_reconciliation_removes_hidden_and_trashed_assets_for_both_client
     source.db.write_text("hidden and trashed")
     assert {photo, video}.isdisjoint(store.library_uuids())
     run(only_new=True)
-    for headers in clients:
+    for position, headers in enumerate(clients):
         assert all(srv.get(path, headers=headers)[0] == 404 for path in media)
         assert srv.get(f"/thumb/{keep}.jpg", headers=headers)[1]["cache-control"] == "no-store"
         assert {photo, video}.isdisjoint(r["uuid"] for r in srv.json("/api/search?q=beach&k=120", headers=headers))
         assert photo not in srv.get(f"/review/{rid}", headers=headers)[2].decode()
-        assert srv.json(f"/api/story?id={rid}", headers=headers)["chapters"][0]["photos"][0]["uuid"] == keep
+        if position == 0:
+            assert srv.json(f"/api/story?id={rid}", headers=headers)["chapters"][0]["photos"][0]["uuid"] == keep
+        else:
+            assert srv.get(f"/api/story?id={rid}", headers=headers)[0] == 403
         row = next(r for r in srv.json("/api/stories", headers=headers) if r["id"] == rid)
         assert row["cover"] == keep and row["photos"] == 1
     assert stories.saved_review(rid) == story

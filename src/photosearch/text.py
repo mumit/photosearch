@@ -3,7 +3,10 @@ can find what the model only sees as shapes. Kept in this index, never in Photos
 import json, os, re, selectors, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
+from unicodedata import category
 
+from .images import indexed_preview
+from .shared import managed_path
 from .store import bump_generation, media_root
 
 MIN_CONF = 0.5  # Vision's confidence in a line; below it, most lines are a guess at a texture
@@ -39,7 +42,7 @@ def readings(jobs):
     queue, stuck = list(jobs), 0
     while queue:
         batch, queue = queue[:BATCH], queue[BATCH:]
-        proc = subprocess.Popen([*READER, *(str(f) for _, f in batch)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen([*READER, "--", *(str(f) for _, f in batch)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         sel, buf, done = selectors.DefaultSelector(), b"", 0
         sel.register(proc.stdout, selectors.EVENT_READ)
         try:
@@ -64,19 +67,17 @@ def readings(jobs):
 
 def read_all(con, limit=None, *, uuids=None):
     """Read pending photos, newest first, optionally restricted to the supplied IDs."""
-    todo = con.execute("select uuid, src from photos where kind='photo' and uuid not in (select uuid from texts) "
+    todo = con.execute("select uuid, src, revision from photos where kind='photo' and uuid not in (select uuid from texts) "
                        "order by date desc, rowid").fetchall()
     if uuids is not None:
-        todo = [(u, src) for u, src in todo if u in uuids]
+        todo = [row for row in todo if row[0] in uuids]
     todo = todo[:limit] if limit else todo
     print(f"text: {con.execute('select count(*) from texts').fetchone()[0]} read, {len(todo)} to go", flush=True)
     t0, n, found, searchable = time.time(), 0, 0, False
-    thumbs = media_root(con) / "thumbs"
+    thumbs = managed_path(media_root(con), "thumbs")
     jobs = []
-    for u, src in todo:
-        path = Path(src) if src else None
-        if not path or not path.is_file():
-            path = thumbs / f"{u}.jpg"
+    for u, src, revision in todo:
+        path = Path(src).resolve() if indexed_preview(src, revision) else managed_path(thumbs, f"{u}.jpg")
         if path.is_file():
             jobs.append((u, path))
     if missing := len(todo) - len(jobs):
@@ -145,10 +146,76 @@ def written(con):
     return cached[1]
 
 
+QUOTE_PAIRS = {
+    '"': '"', "“": "”", "„": "“”", "‟": "”", "＂": "＂",
+    "'": "'", "‘": "’", "‚": "‘’", "‛": "’", "＇": "＇",
+    "«": "»", "»": "«", "‹": "›", "›": "‹",
+    "「": "」", "『": "』", "《": "》", "〈": "〉", "〝": "〞〟", "｢": "｣",
+    "﹁": "﹂", "﹃": "﹄", "︽": "︾", "︿": "﹀", "❛": "❜", "❝": "❞",
+}
+QUOTE_CLOSERS = set("".join(QUOTE_PAIRS.values()))
+QUOTE_MARKS = set(QUOTE_PAIRS) | QUOTE_CLOSERS | set("`❟❠❮❯⹂🙶🙷🙸\U000e0022")
+APOSTROPHES = "'’＇"
+
+
+def _word_character(char):
+    return bool(char) and (char.isalnum() or category(char).startswith("M"))
+
+
+def split_quotes(query):
+    """Return OCR phrases, other words, and whether the split is safe for a remote reader."""
+    phrases, parts = [], []
+    start, opening = 0, None
+    safe = True
+    padded_pairs = {}
+    for i, mark in enumerate(query):
+        if mark not in QUOTE_MARKS and category(mark) not in {"Pi", "Pf"}:
+            continue
+        before = query[i - 1] if i else ""
+        after = query[i + 1:i + 2]
+        if mark in APOSTROPHES and _word_character(before) and _word_character(after):
+            continue
+        if before == "\\":
+            break
+        if opening is None:
+            if mark not in QUOTE_PAIRS:
+                break
+            if mark in QUOTE_CLOSERS and _word_character(before):
+                safe = False
+            parts.append(query[start:i])
+            opening = i
+        else:
+            opener = query[opening]
+            if mark not in QUOTE_PAIRS[opener]:
+                break
+            if phrase := query[opening + 1:i].strip():
+                phrases.append(phrase)
+            else:
+                safe = False
+            if mark in QUOTE_PAIRS:
+                if _word_character(after) or after in QUOTE_PAIRS:
+                    safe = False
+                if opener in QUOTE_PAIRS[mark]:
+                    # Repeated pairs with internal padding can also be read as a nested pair.
+                    pair = frozenset((opener, mark))
+                    padded = query[opening + 1:opening + 2].isspace() or before.isspace()
+                    if pair in padded_pairs and (padded or padded_pairs[pair]):
+                        safe = False
+                    padded_pairs[pair] = padded
+            start, opening = i + 1, None
+    else:
+        if opening is None:
+            parts.append(query[start:])
+            return phrases, " ".join(" ".join(parts).split()), safe
+
+    # An unmatched or nested delimiter leaves no defensible split. Keep the full query for local search.
+    return [], " ".join(query.split()), False
+
+
 def quoted(query):
     """(the phrases in quotes, the rest of the search)."""
-    q = r'["\u201c\u201d]([^"\u201c\u201d]+)["\u201c\u201d]'
-    return [p.strip() for p in re.findall(q, query) if p.strip()], " ".join(re.sub(q, " ", query).split())
+    phrases, text, _ = split_quotes(query)
+    return phrases, text
 
 
 def written_in(con, phrases):

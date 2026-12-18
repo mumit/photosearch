@@ -29,7 +29,7 @@ function keepDayRender() {
   $("keepdayending").disabled = !room;
   $("keepdayfound").innerHTML = choices.map(p => {
     const label = esc(keepDayPhotoLabel(p));
-    return `<button type="button" data-keep-photo="${p.uuid}" ${room && !selected.has(p.uuid) ? "" : "disabled"} aria-label="Add ${label}">
+    return `<button type="button" data-keep-photo="${esc(p.uuid)}" ${room && !selected.has(p.uuid) ? "" : "disabled"} aria-label="Add ${label}">
       <img src="${tileSrc(p)}" loading="lazy" alt=""><span>${label}</span></button>`;
   }).join("");
 }

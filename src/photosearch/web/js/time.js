@@ -46,7 +46,7 @@ async function runTime(q, person = "") {
   T.years = r.results.map(y => ({ ...y.results[0], year: y.year, weak: !!q && y.results[0].score < best - 0.08 }));
   $("tstatus").textContent = q ? `${T.years.length} years · faded ones are weak matches · ← →` : `${T.years.length} years of ${firstName(person)} · ← →`;
   $("strip").innerHTML = T.years.map((y, i) =>
-    `<div data-i="${i}" class="${y.weak ? "weak" : ""}"><img src="/thumb/${y.uuid}.jpg" data-i="${i}">${y.year}</div>`).join("");
+    `<div data-i="${i}" class="${y.weak ? "weak" : ""}"><img src="${mediaSrc("thumb", y.uuid)}" data-i="${i}">${y.year}</div>`).join("");
   showYear(T.years.findIndex(y => !y.weak));
 }
 function showYear(i) {
@@ -55,13 +55,13 @@ function showYear(i) {
   // two layers: the next year loads behind, then dissolves over the last one
   const back = [$("timg"), $("timg2")][1 - T.front], front = [$("timg"), $("timg2")][T.front];
   back.onload = () => { if (T.years[T.at] !== y) return; back.classList.add("on"); front.classList.remove("on"); T.front = 1 - T.front;
-                        $("tbg").style.backgroundImage = `url(/thumb/${y.uuid}.jpg)`; };
-  back.src = `/photo/${y.uuid}.jpg`; sharpen(back, y.uuid);
+                        $("tbg").style.backgroundImage = `url(${mediaSrc("thumb", y.uuid)})`; };
+  back.src = mediaSrc("photo", y.uuid); sharpen(back, y.uuid);
   $("tyear").textContent = y.year;
   $("tmeta").innerHTML = `${longDate(y.date, { month:"long", day:"numeric" })}<br>${esc(short(y.place))}<br>${esc(y.persons.slice(0, 4).join(", "))}`;
   document.querySelectorAll("#strip > div").forEach((d, j) => d.classList.toggle("cur", j === i));
   document.querySelector("#strip .cur")?.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
-  const nx = T.years[i + 1]; if (nx) new Image().src = `/photo/${nx.uuid}.jpg`;  // preload
+  const nx = T.years[i + 1]; if (nx) new Image().src = mediaSrc("photo", nx.uuid);  // preload
 }
 $("stage").onclick = e => { if (e.target.classList.contains("tl")) lightbox(T.years, T.at); };
 $("strip").onclick = e => { const i = e.target.closest("[data-i]")?.dataset.i; if (i != null) { stopPlay(); showYear(+i); } };

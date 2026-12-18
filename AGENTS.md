@@ -85,6 +85,10 @@ What to build next is in [ROADMAP.md](ROADMAP.md). Keep it current: move items t
 
 Update this section when something finishes or starts.
 
+- **Security review:** local hardening and regression tests on `fix/security-review`. Use synthetic data.
+  Cover nested OCR quotes, metadata in older cached images and guest access after restoring a tab.
+  Verify guest access, session rotation, offline maps, provider payloads and packaged assets before release.
+  See [Security and privacy](docs/security.md).
 - **0.4.0 release candidate:** [release notes](CHANGELOG.md). The upgrade test uses synthetic files from the
   0.3.0 tag. Keep real libraries out of upgrade and clean-install rehearsals. Publishing still requires approval.
 - **Refine search:** examples belong to the current search only. Keep them out of URLs, albums and remote checks.
