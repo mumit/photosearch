@@ -1,6 +1,6 @@
 # Release notes
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-18)
 
 ### Privacy on upgrade
 
@@ -50,6 +50,9 @@ use Tab to reach related photos and video frames. Closing the viewer returns foc
   a new query on a warm server took a median 129 ms to show the first row of thumbnails.
 - A first full-quality index on Apple silicon using MPS at 280 vision tokens publishes four photos at a time.
   Automatic first indexing in `serve` still starts in quick mode.
+- If a first index stops part way, for example when the model download fails, `serve` carries it on in quick
+  mode instead of starting again at full quality. Agents see the same indexing stage as the page in
+  `library_overview`.
 
 ### Upgrading from 0.3.0
 
