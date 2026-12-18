@@ -1,0 +1,218 @@
+# What's new in 0.4.0, the web part: Refine results (More like this), Around this photo and Keep this day, then
+# Surprise me, on the demo library in presenter mode. Runs the released 0.4.0 from PyPI (whats-new-0.4.0.toml).
+# Nothing is saved: Keep this day is opened to show the story it would make, and closed again.
+# Captions say what the tool does, never more.
+schema_version = 1
+id = "photosearch-0.4.0-web"
+url = "http://127.0.0.1:18768/#home"
+size = "1280x720@1.5"
+theme = "dark"
+seed = 7
+
+[caption]
+position = "bottom"
+min_seconds = 1.5
+
+[cursor]
+typing = 20
+
+# Search once before recording, so the model's first answer (slow after a fresh start) isn't on camera
+[[setup]]
+type = "wait"
+target = {css = "#home #hero"}
+timeout = 60000
+[[setup]]
+type = "type"
+target = {css = "#q"}
+text = "a lake"
+[[setup]]
+type = "click"
+target = {css = "#gobtn"}
+[[setup]]
+type = "wait"
+target = {css = "#grid .tile[data-i='0'] img"}
+timeout = 60000
+[[setup]]
+type = "navigate"
+url = "http://127.0.0.1:18768/#home"
+[[setup]]
+type = "wait"
+target = {css = "#home #hero"}
+
+# 1. Refine results: search for a scene, then show it what you mean
+[[beat]]
+id = "home"
+purpose = "Open on the home page"
+caption = "Find the photo you have in mind"
+sub = "search for a scene, then show it what you mean"
+hold = 1.6
+
+[[beat]]
+id = "type1"
+purpose = "A plain search for mountains"
+caption = "Find the photo you have in mind"
+sub = "search for a scene, then show it what you mean"
+hold = 0.4
+[[beat.action]]
+type = "type"
+target = {css = "#q"}
+text = "mountains"
+clear = true
+[[beat.expect]]
+type = "value"
+target = {css = "#q"}
+value = "mountains"
+
+[[beat]]
+id = "results"
+purpose = "Mountains from several trips: snow peaks, and a few across water at golden hour"
+caption = "Mountains, from every trip"
+hold = 2.2
+[[beat.action]]
+type = "click"
+target = {css = "#gobtn"}
+[[beat.expect]]
+type = "visible"
+target = {css = "#grid .tile[data-photo^='4B7EFCCE'] img"}
+timeout = 30000
+
+[[beat]]
+id = "refine"
+purpose = "Refine results opens the examples panel"
+caption = "Refine results"
+sub = "open a photo and say More like this or Less like this"
+hold = 1.4
+[[beat.action]]
+type = "click"
+target = {css = "#rftoggle"}
+[[beat.expect]]
+type = "visible"
+target = {css = "#rrefine"}
+
+[[beat]]
+id = "pick"
+purpose = "Open the golden-hour mountains across the water"
+caption = "Refine results"
+sub = "open a photo and say More like this or Less like this"
+hold = 1.4
+[[beat.action]]
+type = "click"
+target = {css = "#grid .tile[data-photo^='4B7EFCCE']"}
+[[beat.expect]]
+type = "visible"
+target = {css = "#lbrefplus"}
+timeout = 10000
+
+[[beat]]
+id = "more"
+purpose = "More like this: the golden-hour shots across water move to the front"
+caption = "More like this"
+sub = "the results follow · the example stays with this search"
+hold = 3.2
+[[beat.action]]
+type = "click"
+target = {css = "#lbrefplus"}
+[[beat.expect]]
+type = "text"
+target = {css = "#rfstatus"}
+contains = "1 example applied"
+timeout = 30000
+[[beat.expect]]
+type = "visible"
+target = {css = "#grid .tile[data-photo^='2341D366'] img"}
+
+# 2. Around this photo, and Keep this day
+[[beat]]
+id = "open2"
+purpose = "Open the Three Sisters at Canmore"
+caption = "Around this photo"
+sub = "what happened just before and after"
+hold = 1.0
+[[beat.action]]
+type = "click"
+target = {css = "#grid .tile[data-photo^='C2719BE5']"}
+[[beat.expect]]
+type = "visible"
+target = {css = "#lbaround"}
+timeout = 10000
+
+[[beat]]
+id = "around"
+purpose = "The same day: Lake Louise before, Calgary the morning after"
+caption = "Around this photo"
+sub = "what happened just before and after"
+hold = 2.6
+[[beat.action]]
+type = "click"
+target = {css = "#lbaround"}
+[[beat.action]]
+type = "click"
+target = {css = "#aroundranges [data-window='24h']"}
+[[beat.expect]]
+type = "text"
+target = {css = "#aroundstatus"}
+contains = "nearby items"
+timeout = 15000
+
+[[beat]]
+id = "keepday"
+purpose = "Keep this day picks moments from around the photo for a private story, without saving"
+caption = "Keep this day"
+sub = "the moments you choose, as a private story you can edit"
+hold = 3.0
+[[beat.action]]
+type = "click"
+target = {css = "#keepdayopen"}
+[[beat.expect]]
+type = "text"
+target = {css = "#keepdaystatus"}
+contains = "photos selected"
+timeout = 15000
+
+[[beat]]
+id = "close"
+purpose = "Back to the photo, then out of the viewer, without saving the story"
+hold = 0.4
+[[beat.action]]
+type = "click"
+target = {css = "#arounddialog form[method=dialog] button"}
+[[beat.action]]
+type = "click"
+target = {css = "#lbclose"}
+
+# 3. Surprise me
+[[beat]]
+id = "home2"
+purpose = "Back home, down to Surprise me"
+caption = "Surprise me"
+sub = "one photo from the past"
+hold = 0.8
+[[beat.action]]
+type = "navigate"
+url = "http://127.0.0.1:18768/#home"
+[[beat.action]]
+type = "scroll"
+target = {css = "#surprise"}
+[[beat.expect]]
+type = "visible"
+target = {css = "#surprise"}
+timeout = 15000
+
+[[beat]]
+id = "surprise"
+purpose = "An older photo opens full size"
+caption = "Surprise me"
+sub = "one photo from the past · leave out people, places or dates on the Mac"
+hold = 2.8
+[[beat.action]]
+type = "click"
+target = {css = "#surprise"}
+[[beat.expect]]
+type = "visible"
+target = {css = "#lb.on #lbimg"}
+timeout = 15000
+
+[[beat]]
+id = "end"
+purpose = "Hold on the photo before the cut"
+hold = 0.6

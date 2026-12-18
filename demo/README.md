@@ -16,6 +16,7 @@ anything is shared, and nothing is shared until a person has watched the result.
 | `edit.py` | Cuts web, Claude (8x while working) and the album in Photos into the videos and GIFs |
 | `finish.sh` | After a run: records only the Photos window showing the album, then cuts and checks the final |
 | `reshoot.toml` | The versioned project: app, takes, edit and check |
+| `whats-new-0.4.0.toml` | What's new in 0.4.0, from the released package: `storyboard-0.4.0.toml` (Refine results, Around and Keep this day, Surprise me), cut by `edit-0.4.0.py`. Nothing drives Photos or saves to the demo index. 0.3.0 has the same three files. |
 
 ## Once
 
